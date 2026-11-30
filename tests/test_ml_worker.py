@@ -338,10 +338,11 @@ class WorkerTests(unittest.TestCase):
 
     def test_download_retries_dropped_connection(self):
         broke = "requests.exceptions.ChunkedEncodingError: Connection broken: IncompleteRead"
+        with self.assertRaises(RuntimeError):  # gives up after HTTP_RETRIES more tries
+            self._fake_download([(1, self.PANIC), (1, broke)])
+        self.assertEqual(self.download_calls, [None, "1", "1", "1"])
         calls, res = self._fake_download([(1, self.PANIC), (1, broke), (0, "")])
         self.assertEqual(calls, [None, "1", "1"])
-        with self.assertRaises(RuntimeError):
-            self._fake_download([(1, self.PANIC), (1, broke)])
 
     def test_offline_mode(self):
         from strata_ml import models, util
