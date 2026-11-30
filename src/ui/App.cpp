@@ -93,9 +93,16 @@ App::App() {
     // playback read-ahead: a few frames at once, each on part of the machine
     const int hw = (int)std::max(1u, std::thread::hardware_concurrency());
     const int k = std::getenv("STRATA_NO_READAHEAD") ? 0 : std::clamp(hw / 4, 2, 6);
+    // Each read-ahead engine's tile cache holds what one frame needs: a temporal node at 4K (Denoise
+    // reads 5 frames, and their motion) needs well over a GB, and a smaller cache rendered the same
+    // upstream again and again - playback showed nothing for minutes while the CPU ran flat out (#46).
+    // About a fifth of RAM between them, 384 MB to 4 GB each (filled only as far as frames need).
+    long aheadMB = 384;
+    if (const char* e = std::getenv("STRATA_AHEAD_CACHE_MB"); e && *e) aheadMB = std::max(64L, std::atol(e));
+    else if (k > 0) aheadMB = (long)std::clamp(platform::physicalRamGB() * 0.2 * 1024 / k, 384.0, 4096.0);
     for (int i = 0; i < k; ++i) {
         EngineOptions ao;
-        ao.cacheBytes = size_t(384) << 20;
+        ao.cacheBytes = size_t(aheadMB) << 20;
         ao.threads = std::max(2, (hw + k - 1) / k);
         aheadEngines_.push_back(std::make_unique<Engine>(ao));
     }
@@ -405,6 +412,7 @@ void App::loadSettings() {
             uncPaths = j.value("unc_paths", uncPaths);
             autosaveSecs = j.value("autosave_seconds", autosaveSecs);
             rotoShowPoints = j.value("roto_show_points", rotoShowPoints);
+            floatNewPanels = j.value("float_new_panels", floatNewPanels);
             if (j.contains("ui_scale") && j["ui_scale"].is_number()) uiScaleSetting = j["ui_scale"].get<float>();
             if (j.contains("ui_theme") && j["ui_theme"].is_string()) {  // ("theme" was written by every save before: ignored)
                 themeName = j["ui_theme"].get<std::string>();
@@ -469,6 +477,7 @@ void App::saveSettings() {
     j["unc_paths"] = uncPaths;
     j["autosave_seconds"] = autosaveSecs;
     j["roto_show_points"] = rotoShowPoints;
+    j["float_new_panels"] = floatNewPanels;
     if (uiScaleSetting > 0) j["ui_scale"] = uiScaleSetting;
     else j.erase("ui_scale");
     if (themeChosen) j["ui_theme"] = themeName;
@@ -647,6 +656,7 @@ uint64_t App::viewStamp(Engine& eng, Node* n, Node* b, double f, double sc) {
 void App::revalidateFrames() {
     // Called with the comp locked for writing: no render is using engine_ now.
     ++editGen_;
+    playPrimed_ = false;  // playing on after an edit: the frame playback needs comes first again (#46)
     {
         std::lock_guard<std::mutex> l(resM_);
         if (frameCache_.empty()) return;
@@ -991,9 +1001,11 @@ void App::auxLoop() {
     }
 }
 
-void App::setViewWindow(const Box& region, double scale) {
+void App::setViewWindow(const Box& region, double scale, bool exact) {
     {
         std::lock_guard<std::mutex> l(reqM_);
+        if (viewExact_ != exact) aheadCv_.notify_all();
+        viewExact_ = exact;
         if (region == viewRegion_ && scale == viewScale_) return;
         viewRegion_ = region;
         viewScale_ = scale;
@@ -1003,6 +1015,7 @@ void App::setViewWindow(const Box& region, double scale) {
 
 void App::requestView(bool force) {
     if (viewPaused && !force) return;
+    if (!playing) playPrimed_ = false;
     if (!editsPending() && takeCached(viewed, frame)) {
         if (onResult) onResult();
         return;
@@ -1192,6 +1205,7 @@ void App::workerLoop() {
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
             if (takeCached(nodeName, f, gen)) {
+                playPrimed_ = true;
                 if (onResult) onResult();
                 continue;
             }
@@ -1211,6 +1225,37 @@ void App::workerLoop() {
             passes.push_back(target);
         }
 
+        // Playing: the frame playback waits for is this render's - the read-ahead leaves it alone instead of
+        // rendering it a second time, and while frames are slow it starts nothing new until this one is
+        // done, so the frame on screen next gets the whole machine (#46: with every read-ahead engine on
+        // its own frame, a slow node showed nothing for a long time after Play).
+        const bool claim = playing && std::fabs(f - std::round(f)) < 1e-9;
+        const std::pair<std::string, int> claimKey{nodeName, (int)std::lround(f)};
+        if (claim) {
+            std::lock_guard<std::mutex> l(resM_);
+            inflight_.insert(claimKey);
+        }
+        auto updateSlow = [&] {
+            auto pm = passMs_.find({nodeName, target});
+            slowFrames_ = pm != passMs_.end() && pm->second > 1000;
+        };
+        updateSlow();
+        if (!playing) playPrimed_ = false;  // (the next Play starts with the frame it needs)
+        mainPlayRender_ = claim;
+        struct Unclaim {
+            App* a;
+            bool on;
+            std::pair<std::string, int> k;
+            ~Unclaim() {
+                if (!on) return;
+                a->mainPlayRender_ = false;
+                {
+                    std::lock_guard<std::mutex> l(a->resM_);
+                    a->inflight_.erase(k);
+                }
+                a->aheadCv_.notify_all();
+            }
+        } unclaim{this, claim, claimKey};
         bool superseded = false;
         for (size_t pi = 0; pi < passes.size(); ++pi) {
             {
@@ -1292,6 +1337,8 @@ void App::workerLoop() {
             if (onResult) onResult();
         }
         busy_ = false;
+        updateSlow();
+        if (claim && !superseded) playPrimed_ = true;
         if (!superseded) {
             std::lock_guard<std::mutex> l(reqM_);
             if (doneGen_ < gen) doneGen_ = gen;
@@ -1538,8 +1585,16 @@ bool App::aheadFresh(const std::string& node, int f, double scale, const Box& re
     auto it = frameCache_.find({node, f});
     if (it == frameCache_.end()) return false;
     const CachedFrame& c = it->second;
-    return c.gen == editGen_ && c.scale == scale && (c.compare == compare || compare.empty()) &&
-           regionServes(c.r.whole, c.region, region);
+    if (!(c.gen == editGen_ && c.scale == scale && (c.compare == compare || compare.empty()) &&
+          regionServes(c.r.whole, c.region, region)))
+        return false;
+    // a region of interest: a frame holding far more (the whole image, cached before ROI went on) still
+    // shows, but is rendered again at the ROI's size, which plays faster (#126)
+    if (viewExact_ && !region.empty()) {
+        const Box have = c.region.empty() ? c.r.format.box() : c.region;
+        if ((double)have.area() > (double)region.area() * 1.5) return false;
+    }
+    return true;
 }
 
 void App::aheadLoop(int idx) {
@@ -1579,6 +1634,19 @@ void App::aheadLoop(int idx) {
             } else {
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
+            continue;
+        }
+        // slow frames: the frame playback waits for comes first, on the whole machine (#46)
+        if (play && slowFrames_ && (mainPlayRender_ || !playPrimed_)) {
+            if (std::getenv("STRATA_DEBUG_AHEAD") && idx == 0) {
+                static int64_t lastSay = 0;
+                if (nowMs() - lastSay > 1000) {
+                    lastSay = nowMs();
+                    std::fprintf(stderr, "ahead: waiting for the frame playback needs (%s)\n", mainPlayRender_ ? "rendering" : "not shown yet");
+                }
+            }
+            std::unique_lock<std::mutex> l(reqM_);
+            aheadCv_.wait_for(l, std::chrono::milliseconds(20));
             continue;
         }
         auto [ra, rb] = playRange();

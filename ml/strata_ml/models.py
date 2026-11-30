@@ -50,7 +50,8 @@ import sys, json
 from huggingface_hub import hf_hub_download, snapshot_download
 a = json.loads(sys.argv[1])
 if a.get("snapshot"):
-    snapshot_download(repo_id=a["repo"], local_dir=a["dir"], token=a.get("token"))
+    snapshot_download(repo_id=a["repo"], local_dir=a["dir"], token=a.get("token"),
+                      allow_patterns=a.get("allow_patterns") or None)
 else:
     for f in a["files"]:
         hf_hub_download(repo_id=a["repo"], filename=f, local_dir=a["dir"], token=a.get("token"))
@@ -119,7 +120,8 @@ def download(ctx, params):
         with open(os.path.join(dest, ".complete"), "w", encoding="utf-8") as f:
             json.dump({"repo": m["repo"], "commit": m.get("code", {}).get("commit"), "time": time.time()}, f)
         return {"message": f"downloaded {m['label']}"}
-    args = {"repo": m["repo"], "files": m.get("files", []), "snapshot": bool(m.get("snapshot")), "dir": dest, "token": token}
+    args = {"repo": m["repo"], "files": m.get("files", []), "snapshot": bool(m.get("snapshot")), "dir": dest, "token": token,
+            "allow_patterns": m.get("allow_patterns")}  # (a snapshot of only these files: ImageGen's Diffusers parts)
     ctx.log(f"downloading {m['repo']} -> {dest}")
     env = dict(os.environ)
     env.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "0")

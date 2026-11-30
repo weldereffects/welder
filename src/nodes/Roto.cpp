@@ -814,6 +814,24 @@ int featherType(const std::string& name) {
     return kFeatherSmooth;
 }
 
+namespace {
+// Signed distance from (px, py) (relative to the segment's start) to the hull of a circle of radius ra at
+// the start and one of radius rb at (bx, by): negative inside. (Inigo Quilez's uneven capsule.)
+double unevenCapsuleDist(double px, double py, double bx, double by, double h, double ra, double rb) {
+    if (h <= 1e-12) return std::hypot(px, py) - std::max(ra, rb);
+    const double b = ra - rb;
+    if (b * b >= h) {  // one end's circle holds the other: the bigger circle
+        return b > 0 ? std::hypot(px, py) - ra : std::hypot(px - bx, py - by) - rb;
+    }
+    const double qx = std::abs(px * by - py * bx) / h, qy = (px * bx + py * by) / h;
+    const double cx = std::sqrt(h - b * b), cy = b;
+    const double k = cx * qy - cy * qx, m = cx * qx + cy * qy, n = qx * qx + qy * qy;
+    if (k < 0.0) return std::sqrt(h * n) - ra;
+    if (k > cx) return std::sqrt(h * (n + 1.0 - 2.0 * qy)) - rb;
+    return m - ra;
+}
+}  // namespace
+
 void rasterizeOpen(const Pts& curve, double scale, const Region& r, double width, double feather, double falloff, std::vector<float>& cov,
                    int type, double grow) {
     const int W = r.x2 - r.x1, H = r.y2 - r.y1;
@@ -846,11 +864,14 @@ void rasterizeOpen(const Pts& curve, double scale, const Region& r, double width
                 const double cx = x + 0.5;
                 double t = len2 > 0 ? ((cx - a.x) * dx + (cy - a.y) * dy) / len2 : 0.0;
                 t = std::clamp(t, 0.0, 1.0);
-                const double d = std::hypot(a.x + t * dx - cx, a.y + t * dy - cy);
-                const double hh = half[k] + (half[k + 1] - half[k]) * t, f = fea[k] + (fea[k + 1] - fea[k]) * t;
+                // distance past the edge of the segment's tapered capsule: the hull of its two end circles.
+                // (Not the axis distance against the width at the nearest axis point: on a taper that bulges
+                // the wider end's circle out past the next segment, a lump at every point (#146).)
+                const double sd = unevenCapsuleDist(cx - a.x, cy - a.y, dx, dy, len2, half[k], half[k + 1]);
+                const double f = fea[k] + (fea[k + 1] - fea[k]) * t;
                 double v;
-                if (f > 0.5) v = d <= hh ? 1.0 : smooth01((hh + f - d) / f, falloff, type);
-                else v = std::clamp(hh + 0.5 - d, 0.0, 1.0);
+                if (f > 0.5) v = sd <= 0 ? 1.0 : smooth01((f - sd) / f, falloff, type);
+                else v = std::clamp(0.5 - sd, 0.0, 1.0);
                 float& o = out[x - r.x1];
                 o = std::max(o, (float)v);
             }

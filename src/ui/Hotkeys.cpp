@@ -100,13 +100,14 @@ const std::vector<Shortcut>& shortcuts() {
         {"Viewer", "W", "wipe on / off (A against B)", true},
         {"Viewer", "Backspace", "previous connected viewer pipe", true},
         {"Viewer", "Ctrl+I", "a new viewer (its own Viewer node and panel)", true},
-        {"Viewer", "Space / `", "maximize the panel under the mouse", true},
+        {"Viewer", "Space", "maximize the panel under the mouse", true},
+        {"Viewer", "`", "cinema mode: the image alone, full screen (` or Esc goes back)", true},
         {"Viewer", "Left / Right", "previous / next frame", true},
         {"Viewer", "Shift+Left / Shift+Right", "back / forward 10 frames", true},
         {"Viewer", "Alt+Left / Alt+Right", "previous / next keyframe", true},
         {"Viewer", "Ctrl+Left / Ctrl+Right", "halfway to the previous / next keyframe or end", true},
         {"Viewer", "Home / End", "in point (or first frame) / out point (or last frame)", true},
-        {"Viewer", "J / K / L", "play backward / stop / play forward", true},
+        {"Viewer", "J / K / L", "play backward / stop / play forward (J or L again stops)", true},
         {"Viewer", "I / O", "in / out point at this frame (again on the same frame: off)", true},
         {"Viewer", "Alt+drag, middle-drag", "pan", true},
         {"Viewer", "W / Shift+0-9", "wipe / reference inputs", false},
@@ -324,6 +325,7 @@ void handleHotkeys(App& app, UiState& ui) {
     if (key(ImGuiKey_F12, false, true)) { ui.resetWorkspace = true; return; }
     for (int i = 0; i < kWorkspaceSlots; ++i)  // Shift+F1-F6: the saved workspaces (#103)
         if (key((ImGuiKey)(ImGuiKey_F1 + i), false, true)) { ui.loadWorkspace = i + 1; return; }
+    if (ui.cinema && key(ImGuiKey_Escape)) { ui.toggleCinema = true; return; }
     if (key(ImGuiKey_F12)) { app.clearCaches(); return; }
     if (key(ImGuiKey_Space) && ImGui::GetFrameCount() - ui.imageGen.sheetHoverFrame <= 1) {  // ImageGen: 1:1 take
         ui.imageGen.spaceToggle = true;
@@ -332,6 +334,8 @@ void handleHotkeys(App& app, UiState& ui) {
     if (key(ImGuiKey_Space)) { ui.toggleMaximize = panel.empty() ? std::string("Viewer") : panel; return; }
     if (key(ImGuiKey_S, false, true)) { ui.showPrefs = true; return; }
     if (key(ImGuiKey_I, true)) { ui.newViewer = app.newViewer(); return; }
+    // ` over the viewer: cinema mode, the image alone on the whole screen (#145); over another panel it maximizes it
+    if (key(ImGuiKey_GraveAccent) && (ui.cinema || panel == "Viewer" || panel.empty())) { ui.toggleCinema = true; return; }
     if (key(ImGuiKey_GraveAccent) && panel != "Node Graph") { ui.toggleMaximize = panel.empty() ? std::string("Viewer") : panel; return; }
 
     // ---- frame navigation and playback (viewer and timeline)
@@ -367,8 +371,17 @@ void handleHotkeys(App& app, UiState& ui) {
         }
         if (key(ImGuiKey_Home)) { setFrame(app, inF); return; }
         if (key(ImGuiKey_End)) { setFrame(app, outF); return; }
-        if (key(ImGuiKey_L)) { app.playDir = 1; app.playing = true; return; }
-        if (key(ImGuiKey_J)) { app.playDir = -1; app.playing = true; return; }
+        // L / J play forwards / backwards; pressed again while playing that way, they stop (#149). K stops too.
+        if (key(ImGuiKey_L)) {
+            if (app.playing && app.playDir == 1) app.playing = false;
+            else { app.playDir = 1; app.playing = true; }
+            return;
+        }
+        if (key(ImGuiKey_J)) {
+            if (app.playing && app.playDir == -1) app.playing = false;
+            else { app.playDir = -1; app.playing = true; }
+            return;
+        }
         if (key(ImGuiKey_K)) { app.playing = false; return; }
         if (key(ImGuiKey_I) || key(ImGuiKey_O)) {
             toggleInOut(app, ImGui::IsKeyPressed(ImGuiKey_I));

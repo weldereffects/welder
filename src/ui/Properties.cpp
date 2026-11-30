@@ -3850,11 +3850,12 @@ void drawProperties(App& app, UiState& ui) {
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Close every panel in the properties bin");
         ImGui::SameLine();
-        kit::checkbox("float new panels", &app.floatNewPanels);
+        if (kit::checkbox("float new panels", &app.floatNewPanels)) app.saveSettings();  // kept between runs (#150)
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Locks the bin: nodes opened from now on get floating windows of their own instead\n"
-                              "(the panels already here stay). While Welder is in front, floating panels stay\n"
-                              "above its other windows.");
+                              "(the panels already here stay), opening just above the mouse. While Welder is in\n"
+                              "front, floating panels stay above its other windows. Welder remembers this: close\n"
+                              "the Properties panel and every node you open floats.");
         ImGui::Separator();
     }
     if (app.panels.empty()) ImGui::TextDisabled("Double-click a node to edit it. S over the node graph: project settings.");
@@ -3887,7 +3888,9 @@ void openFloatPanel(App& app, UiState& ui, const std::string& name) {
     if (!n) return;
     for (auto& f : ui.floatPanels)
         if (f.node == name) { f.focus = true; return; }
-    ui.floatPanels.push_back({name, n->params.data, true});
+    FloatPanel fp{name, n->params.data, true};
+    if (ImGui::IsMousePosValid()) fp.at = ImGui::GetMousePos();
+    ui.floatPanels.push_back(fp);
     app.panelsFloating.insert(name);  // (its viewer tools show from now, not from when it is first drawn)
     app.panelFocus = name;
 }
@@ -3899,7 +3902,28 @@ void drawFloatPanels(App& app, UiState& ui) {
     for (auto& f : ui.floatPanels) {
         Node* n = app.node(f.node);
         if (!n) { done.push_back(f.node); continue; }
-        ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 30, ImGui::GetFontSize() * 26), ImGuiCond_FirstUseEver);
+        const ImVec2 size(ImGui::GetFontSize() * 30, ImGui::GetFontSize() * 26);
+        ImGui::SetNextWindowSize(size, ImGuiCond_FirstUseEver);
+        if (f.at.x >= 0) {  // just above the mouse, on the monitor it is on (not where it was last time)
+            ImVec2 lo(0, 0), hi = ImGui::GetIO().DisplaySize;
+            if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
+                for (auto& m : ImGui::GetPlatformIO().Monitors) {
+                    if (f.at.x >= m.WorkPos.x && f.at.y >= m.WorkPos.y && f.at.x < m.WorkPos.x + m.WorkSize.x &&
+                        f.at.y < m.WorkPos.y + m.WorkSize.y) {
+                        lo = m.WorkPos;
+                        hi = ImVec2(m.WorkPos.x + m.WorkSize.x, m.WorkPos.y + m.WorkSize.y);
+                    }
+                }
+            } else {
+                lo = ImGui::GetMainViewport()->WorkPos;
+                hi = ImVec2(lo.x + ImGui::GetMainViewport()->WorkSize.x, lo.y + ImGui::GetMainViewport()->WorkSize.y);
+            }
+            ImVec2 p(f.at.x - size.x * 0.5f, f.at.y - size.y - ImGui::GetFontSize());
+            p.x = std::clamp(p.x, lo.x, std::max(lo.x, hi.x - size.x));
+            p.y = std::clamp(p.y, lo.y, std::max(lo.y, hi.y - size.y));
+            ImGui::SetNextWindowPos(p, ImGuiCond_Always);
+            f.at = ImVec2(-1, -1);
+        }
         if (f.focus) { ImGui::SetNextWindowFocus(); f.focus = false; }
         bool open = true;
         const std::string title = f.node + " (" + n->type + ")###float_" + f.node;

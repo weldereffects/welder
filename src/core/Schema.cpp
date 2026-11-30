@@ -875,7 +875,8 @@ std::vector<NodeDef> build() {
                   Width(C("boundary", "boundary", "pin edges", {"pin edges", "free"}), 110),
                   Width(C("filter", "filter", "cubic", {"impulse", "bilinear", "cubic", "lanczos4"}), 110)},
                  "Bends the image so source curves (A) land on destination curves (B). Draw curves with the roto tools; "
-                 "switch the panel between A and B to shape each."});
+                 "switch the panel between A and B to shape each. mask (optional): white warps, black stays put, soft "
+                 "edges warp part way."});
     d.push_back({"PowerRoto", "Draw", {},
                  "Roto with a fuller shape toolset: X-splines (smooth, corner or B-spline at each point), freehand and magnetic "
                  "freehand drawing that snaps to edges in the picture, magnetic and brush reshaping, snap points to edges, point "

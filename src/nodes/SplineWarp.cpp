@@ -145,8 +145,10 @@ struct Tps {
 
 class SplineWarpNode : public Node {
 public:
-    int maxInputs() const override { return 1; }
-    std::string inputLabel(int) const override { return "src"; }
+    // mask (optional, #100): how much each pixel moves - 0 (black) stays put, 1 (white) warps fully,
+    // soft edges in between. Its alpha, or its red when it has no alpha.
+    int maxInputs() const override { return 2; }
+    std::string inputLabel(int i) const override { return i == 1 ? "mask" : "src"; }
 
     const json& items() const {
         static const json empty = json::array();
@@ -171,7 +173,10 @@ public:
         if (!input(0)) return Box();
         return e.dod(input(0), f).unite(nodeFormat(e, this, input(0), f).box());
     }
-    Box roi(Engine& e, int, const Box&, double f) override { return input(0) ? e.dod(input(0), f) : Box(); }
+    Box roi(Engine& e, int idx, const Box& req, double f) override {
+        if (idx == 1) return req;  // the mask, where the output is
+        return input(0) ? e.dod(input(0), f) : Box();
+    }
 
     // Pairs of matching points (full-resolution pixels): where each output position (first)
     // takes its picture from (second).
@@ -266,6 +271,13 @@ public:
                     const V2 d = tps->eval(x, y);
                     grid[(size_t)j * GW + i] = {d.x * sc * mix, d.y * sc * mix};
                 }
+        ImagePtr mask = input(1) ? a.fetch(input(1), R) : nullptr;
+        int mc = -1;
+        if (mask) {
+            mc = mask->ch("A");
+            if (mc < 0) mc = mask->ch("R");
+            if (mc < 0 && mask->nch() > 0) mc = 0;
+        }
         for (int y = R.y1; y < R.y2; ++y) {
             const double gy = (y + 0.5) / G - gy0;
             const int j = std::clamp((int)std::floor(gy), 0, GH - 2);
@@ -276,8 +288,13 @@ public:
                 const double tx = gxf - i;
                 const V2 &d00 = grid[(size_t)j * GW + i], &d10 = grid[(size_t)j * GW + i + 1];
                 const V2 &d01 = grid[(size_t)(j + 1) * GW + i], &d11 = grid[(size_t)(j + 1) * GW + i + 1];
-                const double dx = (d00.x * (1 - tx) + d10.x * tx) * (1 - ty) + (d01.x * (1 - tx) + d11.x * tx) * ty;
-                const double dy = (d00.y * (1 - tx) + d10.y * tx) * (1 - ty) + (d01.y * (1 - tx) + d11.y * tx) * ty;
+                double dx = (d00.x * (1 - tx) + d10.x * tx) * (1 - ty) + (d01.x * (1 - tx) + d11.x * tx) * ty;
+                double dy = (d00.y * (1 - tx) + d10.y * tx) * (1 - ty) + (d01.y * (1 - tx) + d11.y * tx) * ty;
+                if (mask) {
+                    const double m = mc >= 0 ? std::clamp((double)mask->at(x, y, mc), 0.0, 1.0) : 0.0;
+                    dx *= m;
+                    dy *= m;
+                }
                 sample(*src, x + 0.5 + dx, y + 0.5 + dy, fl, out.px(x, y), map);
             }
         }

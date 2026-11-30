@@ -477,10 +477,14 @@ std::string findModel(const std::string& id) {
         fs::path d = P(base) / P(id);
         if (!fs::is_directory(d, ec)) continue;
         if (fs::exists(d / ".complete", ec)) return S(d);
-        if (info.value("snapshot", false)) {  // a Hugging Face model folder: the one with config.json
-            if (fs::exists(d / "config.json", ec)) return S(d);
+        if (info.value("snapshot", false)) {  // a Hugging Face model folder: config.json, or a Diffusers index
+            auto marked = [&](const fs::path& x) {
+                return fs::exists(x / "config.json", ec) || fs::exists(x / "model_index.json", ec) ||
+                       fs::exists(x / "modular_model_index.json", ec);
+            };
+            if (marked(d)) return S(d);
             for (auto& e : fs::directory_iterator(d, ec))
-                if (e.is_directory(ec) && fs::exists(e.path() / "config.json", ec)) return S(e.path());
+                if (e.is_directory(ec) && marked(e.path())) return S(e.path());
             continue;
         }
         const json files = info.value("files", json::array());
@@ -1240,6 +1244,22 @@ void rescanIfOld(bool force) {
             }
         }
     }
+    // FLUX models downloaded from ImageGen's Model card (#152): <ml home>/models/<id>, listed by their id
+    if (const json& reg = registry(); reg.contains("models") && reg["models"].is_object())
+        for (auto& [id, info] : reg["models"].items()) {
+            if (!info.is_object() || !info.value("imagegen", false)) continue;
+            const std::string where = findModel(id);
+            if (where.empty()) continue;
+            const fs::path idx = diffusersIndex(P(where));
+            if (idx.empty()) continue;
+            ModelFile m;
+            m.name = id;
+            m.path = where;
+            m.folder = true;
+            m.family = diffusersFamily(P(where), idx);
+            m.mtime = mtimeSeconds(idx);
+            ck.push_back(std::move(m));
+        }
     for (auto& r : d.loras) scanDir(r, false, 4, lo);
     // files in the checkpoints folders: text encoders and VAEs are parts, not checkpoints
     std::vector<ModelFile> keep;

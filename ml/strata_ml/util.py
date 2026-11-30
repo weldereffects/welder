@@ -254,10 +254,12 @@ def find_model(home, model_id):
         if os.path.exists(os.path.join(d, ".complete")):
             return d
         if info.get("snapshot"):
-            if os.path.exists(os.path.join(d, "config.json")):
+            # config.json (a transformers model), or a Diffusers index (ImageGen's FLUX folders)
+            marks = ("config.json", "model_index.json", "modular_model_index.json")
+            if any(os.path.exists(os.path.join(d, m)) for m in marks):
                 return d
             for e in sorted(os.listdir(d)):
-                if os.path.exists(os.path.join(d, e, "config.json")):
+                if any(os.path.exists(os.path.join(d, e, m)) for m in marks):
                     return os.path.join(d, e)
             continue
         files = info.get("files", [])

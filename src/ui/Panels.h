@@ -69,6 +69,7 @@ struct ViewerState {
     Box roi;              // full-res pixels
     Box reqRegion;        // last region requested from the renderer (full-res pixels)
     double reqScale = 0;
+    bool reqRoi = false;  // reqRegion was asked for with the ROI on (#126)
     float zoom = 1.0f;
     ImVec2 pan = {0, 0};  // image coordinate at the viewport centre
     bool fitPending = true;
@@ -415,6 +416,7 @@ struct FloatPanel {
     std::string node;
     json params;     // the knobs when it opened (what Cancel restores)
     bool focus = true;
+    ImVec2 at{-1, -1};  // where the mouse was when it opened: the window appears there (#150); <0: ImGui's place
 };
 
 struct UiState {
@@ -459,6 +461,8 @@ struct UiState {
     bool openGotoFrame = false;
     int gotoFrame = 1;
     std::string toggleMaximize;   // Space: panel to maximize (or restore)
+    // Cinema mode (#145): the viewer alone, full screen, no toolbars, timeline or overlays. ` or Esc.
+    bool cinema = false, toggleCinema = false;
     std::string newViewer;        // Ctrl+I made this Viewer node: dock its panel beside the main viewer
     // The viewer panels: ui.viewer is the state of the active viewer's panel (app.activeViewer);
     // the others keep theirs here, by Viewer node name.
@@ -680,6 +684,7 @@ void drawCamTrackerPanel(App& app, UiState& ui, Node* n);
 void drawMLPanel(App& app, UiState& ui, Node* n);  // ML nodes: worker, models, run
 // The ML worker's row (state, Set up ML, HF token); `needPkg`: a Python package the node needs.
 void drawMLWorker(App& app, const std::string& needPkg);
+void drawMLModelRow(App& app, const std::string& id);  // a model's ready / Download / install by hand row
 // ImageGen's panel (ImageGenPanel.cpp): Generate bar, contact sheet, source chip, mode, LoRA stack,
 // size presets. `knob` draws one of the node's schema knobs by name with the panel's own widgets.
 void drawImageGenPanel(App& app, UiState& ui, Node* n, const std::function<void(const char*)>& knob);

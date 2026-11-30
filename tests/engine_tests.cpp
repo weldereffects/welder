@@ -2694,6 +2694,44 @@ int main(int argc, char** argv) {
         CHECK_NEAR(d, 0.0, 1e-4);
     });
 
+    test("SplineWarp mask: black stays put, white warps (#100)", [] {
+        auto rect = [](double x1, double y1, double x2, double y2) {
+            return json::array({{x1, y1, 0, 0, 0, 0, 0, 0}, {x2, y1, 0, 0, 0, 0, 0, 0}, {x2, y2, 0, 0, 0, 0, 0, 0}, {x1, y2, 0, 0, 0, 0, 0, 0}});
+        };
+        json shape = {{"name", "Bezier1"}, {"kind", "bezier"}, {"closed", true}, {"points", rect(40, 40, 60, 60)}, {"points_b", rect(52, 40, 72, 60)}};
+        auto c = comp(json::array({
+            {{"name", "C"}, {"type", "Constant"}, {"params", {{"color", {1, 1, 1, 1}}}}},
+            {{"name", "K"}, {"type", "Crop"}, {"inputs", {"C"}}, {"params", {{"box", {40, 40, 60, 60}}}}},
+            {{"name", "Black"}, {"type", "Constant"}, {"params", {{"color", {0, 0, 0, 0}}}}},
+            {{"name", "White"}, {"type", "Constant"}, {"params", {{"color", {1, 1, 1, 1}}}}},
+            {{"name", "WK"}, {"type", "SplineWarp"}, {"inputs", {"K", "Black"}}, {"params", {{"shapes", json::array({shape})}}}},
+            {{"name", "WW"}, {"type", "SplineWarp"}, {"inputs", {"K", "White"}}, {"params", {{"shapes", json::array({shape})}}}},
+            {{"name", "W"}, {"type", "SplineWarp"}, {"inputs", {"K"}}, {"params", {{"shapes", json::array({shape})}}}},
+        }), 128, 100);
+        auto k = render(*c, "WK");
+        CHECK(px(k, 44, 50, "A") > 0.99f);  // not moved
+        CHECK(px(k, 68, 50, "A") < 0.01f);
+        auto ww = render(*c, "WW"), w = render(*c, "W");
+        CHECK_NEAR(px(ww, 68, 50, "A"), px(w, 68, 50, "A"), 1e-5);
+    });
+
+    test("open spline: a width that changes along it has no lumps at the points (#146)", [] {
+        // a straight line 100 px wide at the middle point, 20 at the ends: its edge is straight from end
+        // to middle, so halfway along it is about 30 px from the centre line - not the middle's 50
+        roto::Pts pts(3);
+        pts[0].x = 100, pts[0].y = 300;
+        pts[1].x = 400, pts[1].y = 300, pts[1].dw = 80;
+        pts[2].x = 700, pts[2].y = 300;
+        pts[0].rx = 100, pts[1].lx = -100, pts[1].rx = 100, pts[2].lx = -100;
+        roto::Region rg{0, 0, 800, 600};
+        std::vector<float> cov;
+        roto::rasterizeOpen(pts, 1.0, rg, 20, 0, 1, cov);
+        auto at = [&](int x, int y) { return cov[(size_t)y * 800 + x]; };
+        CHECK(at(400, 300 + 48) > 0.5f);  // the middle: 50 each side
+        CHECK(at(250, 300 + 25) > 0.5f);  // halfway: about 30
+        CHECK(at(250, 300 + 40) < 0.01f);  // (a lump here before)
+    });
+
     test("cache respects its byte budget", [] {
         auto c = comp(json::array({{{"name", "P"}, {"type", "TestPattern"}}}), 512, 512);
         EngineOptions o;

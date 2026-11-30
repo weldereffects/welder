@@ -686,7 +686,13 @@ void graphDropFiles(App& app, UiState& ui, const std::vector<std::string>& paths
             }
         });
         app.selection = std::set<std::string>(names.begin(), names.end());
-        if (make.size() == 1 && make[0].type == "Read") app.setViewed(names[0]);
+        // A dropped Read is viewed only when the viewer's pipe is empty: it never replaces what the
+        // viewer shows (#153). The number keys view it.
+        if (make.size() == 1 && make[0].type == "Read") {
+            bool pipeFree = true;
+            if (Node* v = app.viewerNode()) pipeFree = !v->input(App::pipeIndex((int)v->params.num("a_pipe", 0, 1)));
+            if (pipeFree) app.setViewed(names[0]);
+        }
         app.message("dropped: " + std::to_string(make.size()) + " node(s)");
         at.x += 130.0f * (float)make.size();  // anything pasted next goes beside them
     }

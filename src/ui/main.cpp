@@ -64,6 +64,7 @@ struct Options {
     bool quitAfterScript = false;
     double frame = -1;
     int width = 1600, height = 960;
+    bool sizeGiven = false;  // --size: that size, not the window's last size and position
     bool resetWorkspace = false;  // --reset-workspace: start with the default layout (forgets the saved one)
     bool safeMode = false;  // --safe-mode: no splash, no floating panels, the default layout (see main)
     int idScan = 0;  // --idscan <step px>: sweep the mouse over the window and report ImGui ID conflicts
@@ -95,6 +96,7 @@ Options parse(int argc, char** argv) {
         else if (a == "--size") {
             std::string s = next();
             std::sscanf(s.c_str(), "%dx%d", &o.width, &o.height);
+            o.sizeGiven = true;
         } else if (a == "--smoke") o.smoke = true;
         else if (o.smoke) o.smokeItems.push_back(a);
         else o.file = a;
@@ -103,6 +105,106 @@ Options parse(int argc, char** argv) {
 }
 
 std::string configDir() { return brand::configDir(); }
+
+// The main window's size, position and maximized state, kept between runs (#148) in <config>/window.json.
+// No file yet (the first start): the window opens maximized.
+struct WindowState {
+    bool have = false, maximized = true;
+    int x = 0, y = 0, w = 0, h = 0;
+};
+WindowState loadWindowState() {
+    WindowState s;
+    std::ifstream f(fs::path(configDir()) / "window.json");
+    if (!f) return s;
+    try {
+        json j = json::parse(f);
+        s.maximized = j.value("maximized", false);
+        s.x = j.value("x", 0);
+        s.y = j.value("y", 0);
+        s.w = j.value("w", 0);
+        s.h = j.value("h", 0);
+        s.have = s.w >= 320 && s.h >= 240;
+    } catch (...) {
+    }
+    return s;
+}
+void saveWindowState(GLFWwindow* win) {
+    if (glfwGetWindowAttrib(win, GLFW_ICONIFIED)) return;  // a minimized window: keep the last state
+    const bool maxed = glfwGetWindowAttrib(win, GLFW_MAXIMIZED) != 0;
+    json j = {{"maximized", maxed}};
+    if (maxed) {  // the size it restores to: what was saved before it was maximized
+        WindowState old = loadWindowState();
+        if (old.have) j.update({{"x", old.x}, {"y", old.y}, {"w", old.w}, {"h", old.h}});
+    } else {
+        int x = 0, y = 0, w = 0, h = 0;
+        glfwGetWindowPos(win, &x, &y);
+        glfwGetWindowSize(win, &w, &h);
+        j.update({{"x", x}, {"y", y}, {"w", w}, {"h", h}});
+    }
+    std::error_code ec;
+    fs::create_directories(configDir(), ec);
+    std::ofstream(fs::path(configDir()) / "window.json") << j.dump(1);
+}
+// Cinema mode (#145): a borderless window over the whole monitor it is on, the viewer alone in it.
+struct CinemaSaved {
+    int x = 0, y = 0, w = 0, h = 0;
+    bool maximized = false, overlays = true;
+    std::string maximizedPanel;
+};
+CinemaSaved gCinema;
+void setCinema(GLFWwindow* win, ui::UiState& ui, bool on) {
+    if (on == ui.cinema) return;
+    if (on) {
+        gCinema.maximized = glfwGetWindowAttrib(win, GLFW_MAXIMIZED) != 0;
+        if (gCinema.maximized) glfwRestoreWindow(win);
+        glfwGetWindowPos(win, &gCinema.x, &gCinema.y);
+        glfwGetWindowSize(win, &gCinema.w, &gCinema.h);
+        // the monitor under the window's centre
+        int n = 0;
+        GLFWmonitor** mons = glfwGetMonitors(&n);
+        GLFWmonitor* best = glfwGetPrimaryMonitor();
+        const int cx = gCinema.x + gCinema.w / 2, cy = gCinema.y + gCinema.h / 2;
+        for (int i = 0; i < n; ++i) {
+            int mx = 0, my = 0;
+            glfwGetMonitorPos(mons[i], &mx, &my);
+            const GLFWvidmode* m = glfwGetVideoMode(mons[i]);
+            if (m && cx >= mx && cx < mx + m->width && cy >= my && cy < my + m->height) best = mons[i];
+        }
+        int mx = 0, my = 0;
+        glfwGetMonitorPos(best, &mx, &my);
+        const GLFWvidmode* m = glfwGetVideoMode(best);
+        if (!m) return;
+        glfwSetWindowAttrib(win, GLFW_DECORATED, GLFW_FALSE);
+        glfwSetWindowPos(win, mx, my);
+        glfwSetWindowSize(win, m->width, m->height);
+        gCinema.maximizedPanel = ui.maximized;
+        gCinema.overlays = ui.viewer.overlays;
+        ui.maximized = "Viewer";
+        ui.viewer.overlays = false;
+    } else {
+        glfwSetWindowAttrib(win, GLFW_DECORATED, GLFW_TRUE);
+        glfwSetWindowPos(win, gCinema.x, gCinema.y);
+        glfwSetWindowSize(win, gCinema.w, gCinema.h);
+        if (gCinema.maximized) glfwMaximizeWindow(win);
+        ui.maximized = gCinema.maximizedPanel;
+        ui.viewer.overlays = gCinema.overlays;
+    }
+    ui.cinema = on;
+    ui.viewer.fitPending = true;
+    glfwPostEmptyEvent();
+}
+// The saved position, only when its title bar is on a monitor that is connected now.
+bool positionOnScreen(int x, int y, int w) {
+    int n = 0;
+    GLFWmonitor** mons = glfwGetMonitors(&n);
+    for (int i = 0; i < n; ++i) {
+        int mx = 0, my = 0, mw = 0, mh = 0;
+        glfwGetMonitorWorkarea(mons[i], &mx, &my, &mw, &mh);
+        const int cx = x + std::min(w, 200) / 2;
+        if (cx >= mx && cx < mx + mw && y + 10 >= my && y + 10 < my + mh) return true;
+    }
+    return false;
+}
 
 // classic default: viewer top-left with the timeline under it, node graph
 // below, properties on the right, node toolbar on the far left.
@@ -331,6 +433,19 @@ int main(int argc, char** argv) {
     glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
 #endif
     if (useSplash) glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);  // shown once loading is done
+    // An interactive start without --size reopens the window as it was left (maximized the first time).
+    const bool restoreWindow = interactive && !opt.sizeGiven && !safeMode;
+    const WindowState winState = restoreWindow ? loadWindowState() : WindowState{};
+    if (restoreWindow && winState.have) {
+        opt.width = winState.w;
+        opt.height = winState.h;
+    }
+    const bool placeWindow = restoreWindow && winState.have && positionOnScreen(winState.x, winState.y, winState.w);
+    if (placeWindow) {
+        glfwWindowHint(GLFW_POSITION_X, winState.x);
+        glfwWindowHint(GLFW_POSITION_Y, winState.y);
+    }
+    if (restoreWindow && winState.maximized) glfwWindowHint(GLFW_MAXIMIZED, GLFW_TRUE);
     GLFWwindow* win = glfwCreateWindow(opt.width, opt.height, "Welder", nullptr, nullptr);
     if (!win) {
         splash::close(nullptr, 0);
@@ -598,7 +713,7 @@ int main(int argc, char** argv) {
         lockTimelineHeight();  // only the viewer and node graph resize; the timeline keeps its height
         ImGui::DockSpaceOverViewport(dock, vp, ui.maximized.empty() ? 0 : ImGuiDockNodeFlags_KeepAliveOnly);
         mark("frame setup");
-        drawMenuBar(app, ui);
+        if (!ui.cinema) drawMenuBar(app, ui);
         mark("menu bar");
         {
             struct PanelFn { const char* name; void (*fn)(App&, UiState&); };
@@ -627,7 +742,7 @@ int main(int argc, char** argv) {
             }
             lastMax = ui.maximized;
             // a maximized viewer keeps the timeline under it
-            const bool viewerMax = ui.maximized == "Viewer";
+            const bool viewerMax = ui.maximized == "Viewer" && !ui.cinema;  // (cinema: no timeline)
             const float tlH = viewerMax ? std::min(timelineHeight() + ImGui::GetFrameHeight(), vp->WorkSize.y * 0.5f) : 0.0f;  // (+ its title bar)
             for (auto& p : kPanels) {
                 const bool timelineUnder = viewerMax && std::string(p.name) == "Timeline";
@@ -1850,7 +1965,10 @@ int main(int argc, char** argv) {
                 ui.viewer.checkOnScreen = false;
             }
             if (t0 < 0) playTest = true;  // (not done before it starts)
-            if (t0 < 0 && frameCount == 10) {
+            // STRATA_TEST_PLAY_SHOWN: Play only once the first frame is on screen (as a person would, #46)
+            static const bool waitShown = std::getenv("STRATA_TEST_PLAY_SHOWN") != nullptr;
+            if (waitShown && t0 < 0) ui.viewer.fullRes = true;  // (that frame in Full res)
+            if (t0 < 0 && (waitShown ? frameCount >= 10 && app.result().image && app.result().scale == 1 && !app.rendering() : frameCount == 10)) {
                 t0 = glfwGetTime();
                 app.frame = app.playRange().first;
                 app.playing = true;
@@ -2001,6 +2119,12 @@ int main(int argc, char** argv) {
                 glfwPostEmptyEvent();
                 break;
             }
+        if (ui.toggleCinema) {
+            ui.toggleCinema = false;
+            setCinema(win, ui, !ui.cinema);
+            ui.toggleMaximize.clear();
+        }
+        if (!ui.toggleMaximize.empty() && ui.cinema) ui.toggleMaximize.clear();  // (cinema keeps the viewer alone)
         if (!ui.toggleMaximize.empty()) {
             ui.maximized = ui.maximized.empty() ? ui.toggleMaximize : std::string();
             ui.hoverPanel = ui.maximized;  // the mouse is over the maximized panel
@@ -2252,6 +2376,8 @@ int main(int argc, char** argv) {
         }
     }
 
+    setCinema(win, ui, false);  // the window as it was before cinema mode, to save
+    if (restoreWindow) saveWindowState(win);
     startupDone();
     ui::ScriptRunner::instance().shutdown(app);  // a script still running is stopped
     ui::ScriptRunner::callbacks().shutdown(app);

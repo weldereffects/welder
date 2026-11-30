@@ -310,6 +310,7 @@ void modelRow(App& app, const std::string& id) {
 }  // namespace
 
 void drawMLWorker(App& app, const std::string& needPkg) { workerSection(app, needPkg); }
+void drawMLModelRow(App& app, const std::string& id) { modelRow(app, id); }
 
 void drawMLPanel(App& app, UiState& ui, Node* n) {
     (void)ui;

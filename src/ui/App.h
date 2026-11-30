@@ -197,7 +197,9 @@ public:
     bool rendering() const { return busy_; }
     // What the viewer shows: a region in full-resolution pixels (empty = the
     // whole format) and the render scale it needs. Re-renders when it changes.
-    void setViewWindow(const Box& region, double scale);
+    // exact: the viewer shows a region of interest (ROI): the read-ahead replaces cached frames that hold
+    // much more than it (the whole image, from before ROI went on) with ROI-sized ones (#126)
+    void setViewWindow(const Box& region, double scale, bool exact = false);
     // Called from the render thread when a new result is ready (wake the UI).
     std::function<void()> onResult;
     // Time of the last finished full-quality pass, for the status line.
@@ -555,6 +557,10 @@ private:
     Box viewRegion_;            // full-res pixels; empty = whole format
     double viewScale_ = 1.0;
     std::atomic<bool> busy_{false};
+    std::atomic<bool> viewExact_{false};  // setViewWindow's `exact`
+    std::atomic<bool> mainPlayRender_{false};  // the worker renders the frame playback waits for itself (#46)
+    std::atomic<bool> slowFrames_{false};      // the viewed node's frames take over a second at the view's scale
+    std::atomic<bool> playPrimed_{false};      // since Play, the worker has shown a frame (the read-ahead waits till then)
     std::atomic<bool> passIsRefine_{false};
     std::atomic<bool> passIsPreview_{false};
     std::atomic<bool> gesture_{false};

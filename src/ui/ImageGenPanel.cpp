@@ -783,6 +783,26 @@ void drawImageGenPanel(App& app, UiState& ui, Node* n, const std::function<void(
     }
     kit::endCard();
     if (kit::beginCard("##ig_model", "Model")) {
+        // No model yet (#152): say where they come from, and offer the downloads
+        const bool none = ml::checkpoints().empty();
+        if (none) {
+            const auto dirs = ml::imageGenDirs().checkpoints;
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.35f, 1.0f),
+                               "No image model found. Download one below (FLUX.2 [klein] 4B is the smallest and needs no "
+                               "licence), or put a Diffusers FLUX folder or .safetensors in %s.",
+                               dirs.empty() ? "the checkpoints folder" : dirs.front().c_str());
+            ImGui::PopTextWrapPos();
+        }
+        if (none) ImGui::SetNextItemOpen(true, ImGuiCond_Appearing);
+        if (ImGui::TreeNode("Download a model")) {
+            for (const char* id : {"flux2-klein-4b", "flux3-klein", "flux2-klein-9b", "flux2-dev"}) drawMLModelRow(app, id);
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextDisabled("Gated models: accept the licence on Hugging Face first, and set your Hugging Face "
+                                "token in the ML panel. The checkpoint menu lists a model once it has downloaded.");
+            ImGui::PopTextWrapPos();
+            ImGui::TreePop();
+        }
         knob("checkpoint");
         if (auto m = ml::findCheckpoint(g->params.str("checkpoint", "")); m && !m->folder) {
             knob("text_encoder");

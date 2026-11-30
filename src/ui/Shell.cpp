@@ -479,6 +479,7 @@ void drawMenuBar(App& app, UiState& ui) {
         ImGui::MenuItem("Matte Overlay", "M", &ui.viewer.matte);
         ImGui::Separator();
         if (ImGui::MenuItem("Fit", "F")) ui.viewer.fitPending = true;
+        if (ImGui::MenuItem("Cinema Mode", "`")) ui.toggleCinema = true;  // (#145)
         ImGui::MenuItem("Overlays", "Q", &ui.viewer.overlays);
         bool paused = app.viewPaused;
         if (ImGui::MenuItem("Pause", "P", paused)) app.viewPaused = !paused;
@@ -964,6 +965,11 @@ static void drawPreferences(App& app, UiState& ui) {
     if (kit::checkbox("Alt+drag cuts pipes", &app.altDragCuts,
                       "Alt+drag across pipes in the node graph to disconnect them (one undo step).\n"
                       "Off: Alt+drag pans the graph. The middle mouse button always pans."))
+        app.saveSettings();
+    if (kit::checkbox("Node properties float", &app.floatNewPanels,
+                      "Nodes you open get floating properties windows of their own, just above the mouse,\n"
+                      "instead of panels in the Properties bin. With this on you can close the Properties panel\n"
+                      "for good (save the workspace). The same as the bin's \"float new panels\" lock."))
         app.saveSettings();
     {
         static std::vector<std::string> blocked;

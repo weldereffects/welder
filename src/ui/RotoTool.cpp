@@ -3234,8 +3234,15 @@ static void rotoCurvesTable(App& app, UiState& ui, Node* n) {
     if (ImGui::BeginTable("##curves", 8, tf, ImVec2(0, tableH))) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch);
-        for (const char* c : {"vis", "lock", "inv", "col", "blend", "mb", "life"})
-            ImGui::TableSetupColumn(c, ImGuiTableColumnFlags_WidthFixed, std::string(c) == "blend" || std::string(c) == "life" ? 52.0f : 30.0f);
+        // SplineWarp / SplineFlow: their curves make no matte, so invert, colour, blend and motion blur do
+        // nothing there - not shown (#100)
+        const bool matte = n->type != "SplineWarp" && n->type != "SplineFlow";
+        for (const char* c : {"vis", "lock", "inv", "col", "blend", "mb", "life"}) {
+            const std::string cn = c;
+            const bool matteOnly = cn == "inv" || cn == "col" || cn == "blend" || cn == "mb";
+            ImGui::TableSetupColumn(c, ImGuiTableColumnFlags_WidthFixed | (matteOnly && !matte ? ImGuiTableColumnFlags_Disabled : 0),
+                                    cn == "blend" || cn == "life" ? 52.0f : 30.0f);
+        }
         ImGui::TableHeadersRow();
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImU32 ic = ImGui::GetColorU32(ImGuiCol_Text), dim = ImGui::GetColorU32(ImGuiCol_TextDisabled);
@@ -3453,7 +3460,7 @@ static void rotoCurvesTable(App& app, UiState& ui, Node* n) {
                                    : lt == "from" ? std::to_string((int)l.value("start", frame)) + "-"
                                    : std::to_string((int)l.value("start", frame)) + "-" + std::to_string((int)l.value("end", frame));
                 ImGui::TextDisabled("%s", text.c_str());
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("lifetime (the Lifetime tab)");
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip(matte ? "lifetime (the Lifetime tab)" : "lifetime (set below the list)");
             }
             ImGui::PopID();
         }
@@ -3767,6 +3774,8 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
         // ---- the selected shape: opacity, feather, keys, visible / locked
         if (cs >= 0 && !layer && !stroke) {
             ImGui::SeparatorText(s.value("name", "shape").c_str());
+            // SplineWarp / SplineFlow: their curves make no matte, so no opacity or feather (#100)
+            if (makesMatte) {
             number("opacity", "opacity", 1.0, 0, 1, "%.3f");
             const bool fOn = s.value("feather_on", true);
             ImGui::BeginDisabled(!fOn);
@@ -3806,6 +3815,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
                     ImGui::SetTooltip("The falloff's curve: linear, smooth, or eased at the outer (smooth0) / inner (smooth1) end");
             }
             ImGui::EndDisabled();
+            }  // (makesMatte)
             // spline key  N of M  |< >| + -
             row("spline key");
             {
@@ -4065,8 +4075,9 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
             }
             reset("closed");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Off: an open spline, drawn as a line `width` wide");
-            if (!closed) number("width", "width", 10.0, 0.5f, 1000, "%.1f px", true);
+            if (!closed && makesMatte) number("width", "width", 10.0, 0.5f, 1000, "%.1f px", true);
             if (s.value("kind", std::string()) == "bspline") number("tension", "tension", 0.0, 0, 1, "%.2f");
+            if (makesMatte) {  // (SplineWarp / SplineFlow curves make no matte: no feather, invert, blend or colour: #100)
             row("point feather");
             if (ImGui::SmallButton("reset selected")) {
                 editSelectedPoints(app, ui, n, [](Pts& pts, const json&, const std::vector<int>& idx) {
@@ -4107,6 +4118,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
                 if (ch) itemSet("color", json::array({col[0], col[1], col[2], 1.0}));
                 reset("color", false, false);
             }
+            }  // (makesMatte)
         }
     }
 

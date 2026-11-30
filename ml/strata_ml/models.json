@@ -422,6 +422,82 @@
    "license": "MIT (code); check the checkpoint's terms before use",
    "license_url": "https://github.com/linyiheng123/MEMatte",
    "install_note": "MEMatte isn't a Hugging Face download. By hand: clone https://github.com/linyiheng123/MEMatte into this folder (so it holds its configs/ folder), put its released .pth checkpoint anywhere inside it, install detectron2 into the ML environment's Python, then create an empty file named .complete here. TrackMask shows Guided Smooth until then."
+  },
+  "flux2-klein-4b": {
+   "label": "FLUX.2 [klein] 4B (smallest, Apache 2.0)",
+   "repo": "black-forest-labs/FLUX.2-klein-4B",
+   "snapshot": true,
+   "allow_patterns": [
+    "model_index.json",
+    "modular_model_index.json",
+    "transformer/*",
+    "text_encoder/*",
+    "tokenizer/*",
+    "vae/*",
+    "scheduler/*"
+   ],
+   "imagegen": true,
+   "size_gb": 16.0,
+   "gated": false,
+   "license": "Apache 2.0",
+   "license_url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4B"
+  },
+  "flux2-klein-9b": {
+   "label": "FLUX.2 [klein] 9B",
+   "repo": "black-forest-labs/FLUX.2-klein-9B",
+   "snapshot": true,
+   "allow_patterns": [
+    "model_index.json",
+    "modular_model_index.json",
+    "transformer/*",
+    "text_encoder/*",
+    "tokenizer/*",
+    "vae/*",
+    "scheduler/*"
+   ],
+   "imagegen": true,
+   "size_gb": 35.0,
+   "gated": true,
+   "license": "FLUX Non-Commercial License",
+   "license_url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-9B"
+  },
+  "flux3-klein": {
+   "label": "FLUX 3 [klein]",
+   "repo": "black-forest-labs/flux-3-image-klein",
+   "snapshot": true,
+   "allow_patterns": [
+    "model_index.json",
+    "modular_model_index.json",
+    "transformer/*",
+    "text_encoder/*",
+    "tokenizer/*",
+    "vae/*",
+    "scheduler/*"
+   ],
+   "imagegen": true,
+   "size_gb": 20.0,
+   "gated": true,
+   "license": "FLUX Kommunity License",
+   "license_url": "https://huggingface.co/black-forest-labs/flux-3-image-klein"
+  },
+  "flux2-dev": {
+   "label": "FLUX.2 [dev] 32B (very large)",
+   "repo": "black-forest-labs/FLUX.2-dev",
+   "snapshot": true,
+   "allow_patterns": [
+    "model_index.json",
+    "modular_model_index.json",
+    "transformer/*",
+    "text_encoder/*",
+    "tokenizer/*",
+    "vae/*",
+    "scheduler/*"
+   ],
+   "imagegen": true,
+   "size_gb": 105.0,
+   "gated": true,
+   "license": "FLUX Non-Commercial License",
+   "license_url": "https://huggingface.co/black-forest-labs/FLUX.2-dev"
   }
  },
  "ic_loras": {

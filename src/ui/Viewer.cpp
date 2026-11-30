@@ -463,7 +463,8 @@ static void wipeHandles(App& app, Node* vn, ViewerState& v, ImDrawList* dl, cons
 // it is the active viewer (main renderer, overlays, tools).
 static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, bool active, const std::string& winName) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
-    ImGui::Begin(winName.c_str(), nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::Begin(winName.c_str(), nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
+                                               (ui.cinema && active ? ImGuiWindowFlags_NoTitleBar : 0));
     ImGui::PopStyleVar();
     ui.noteHover("Viewer");
     const std::string vname = vn ? vn->name : "";
@@ -539,6 +540,9 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
         return;
     }
 
+    // Cinema mode (#145): the image alone on the whole window, no toolbars or info bar
+    const bool cinema = ui.cinema && active;
+    if (!cinema) {
     // ---- toolbar: grouped segments (what's viewed | channels | display | view), status on the right
     ImGui::SetCursorPos(ImVec2(8, ImGui::GetCursorPosY() + 6));
     ImDrawList* tdl = ImGui::GetWindowDrawList();
@@ -802,12 +806,14 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
         ImGui::SetCursorPosX(8);
         drawMarkupToolbar(app, ui);
     }
+    }  // (not cinema)
 
     // ---- image area
-    const float infoH = ImGui::GetFrameHeight() + 4;
+    const float infoH = cinema ? -4.0f : ImGui::GetFrameHeight() + 4;
     ImVec2 p0 = ImGui::GetCursorScreenPos();
-    p0.y += 4;
-    ImVec2 avail = ImGui::GetContentRegionAvail();
+    if (cinema) p0 = ImGui::GetWindowPos();
+    else p0.y += 4;
+    ImVec2 avail = cinema ? ImGui::GetWindowSize() : ImGui::GetContentRegionAvail();
     ImVec2 size(avail.x, std::max(50.0f, avail.y - infoH - 4));
     v.viewSize = size;
     ImGui::SetCursorScreenPos(p0);
@@ -815,7 +821,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     v.hovered = ImGui::IsItemHovered();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImVec2 p1(p0.x + size.x, p0.y + size.y);
-    dl->AddRectFilled(p0, p1, theme().viewerBg);
+    dl->AddRectFilled(p0, p1, cinema ? IM_COL32(0, 0, 0, 255) : theme().viewerBg);
     dl->PushClipRect(p0, p1, true);
 
     if (v.checkOnScreen && !v.fitPending && v.res.format.width > 0) {
@@ -894,7 +900,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
             visible = visible.intersect(v.roi);
             if (visible.empty()) visible = v.roi;
         }
-        bool covered = sc == v.reqScale && !v.reqRegion.empty() && visible.intersect(v.reqRegion) == visible;
+        bool covered = sc == v.reqScale && roi == v.reqRoi && !v.reqRegion.empty() && visible.intersect(v.reqRegion) == visible;
         if (!covered && !(active && app.viewPaused)) {
             int px = std::max(64, visible.width() / 3), py = std::max(64, visible.height() / 3);
             v.reqRegion = visible.pad(px, py);
@@ -907,7 +913,8 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
                 if (v.reqRegion.intersect(fb).area() * 10 >= fb.area() * 6) v.reqRegion = v.reqRegion.unite(fb.pad(vf.width / 4 + 2, vf.height / 4 + 2));
             }
             v.reqScale = sc;
-            if (active) app.setViewWindow(v.reqRegion, sc);
+            v.reqRoi = roi;
+            if (active) app.setViewWindow(v.reqRegion, sc, roi);
         }
         if (!active && vn) app.requestAuxView(vname, nodeA, nodeB, app.frame, v.reqRegion, v.reqScale);
     }
@@ -1135,7 +1142,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
         ViewXf xf{center, v.pan, v.zoom, vpar};
         drawCamTrackerViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
     }
-    if (!v.overlays) {  // Q hid the shapes and handles: say so, so a tool that ignores clicks isn't a mystery
+    if (!v.overlays && !cinema) {  // Q hid the shapes and handles: say so, so a tool that ignores clicks isn't a mystery
         const char* t = "overlays off [Q]";
         ImVec2 ts = ImGui::CalcTextSize(t);
         dl->AddText(ImVec2(p1.x - ts.x - 10, p1.y - ts.y - 8), IM_COL32(200, 200, 200, 150), t);
@@ -1150,7 +1157,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
 
     // ---- info bar: format, bbox, pixel under the cursor
     ImGui::SetCursorScreenPos(ImVec2(p0.x + 6, p1.y + 4));
-    if (res.image) {
+    if (res.image && !cinema) {
         ImGui::TextDisabled("%dx%d  bbox %d %d %d %d  %d ch  frame %g", res.format.width, res.format.height,
                             res.bbox.x1, res.bbox.y1, res.bbox.x2, res.bbox.y2, (int)res.image->channels.size(),
                             res.frame);
