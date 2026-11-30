@@ -7,6 +7,8 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+HTTP_RETRIES = 2  # extra plain-HTTP attempts after a dropped connection
+RETRY_WAIT = 5.0  # seconds
 
 
 def registry():
@@ -61,24 +63,76 @@ else:
 def _explain(err, m):
     url = m.get("license_url") or f"https://huggingface.co/{m['repo']}"
     low = err.lower()
+    if _refused(err):
+        if _no_space(err):
+            return "Not enough disk space for the model."
+        return (f"Hugging Face refused the download: {m['repo']} is gated. Open {url} while logged in, accept the "
+                f"licence, then paste a Read token (huggingface.co/settings/tokens) into Welder's ML panel.")
     if "proxyerror" in low or "connecterror" in low or "connectionerror" in low or "name resolution" in low \
             or "timed out" in low or "sslerror" in low:
         return "Couldn't reach huggingface.co (network, firewall or proxy). Check the connection and try again."
-    if "gated" in low or "401" in low or "403" in low or "restricted" in low or "access to model" in low:
-        return (f"Hugging Face refused the download: {m['repo']} is gated. Open {url} while logged in, accept the "
-                f"licence, then paste a Read token (huggingface.co/settings/tokens) into Welder's ML panel.")
-    if "no space" in low or "os error 112" in low or "disk full" in low:
-        return "Not enough disk space for the model."
+    if _rust_panic(err):
+        return ("Hugging Face's Xet downloader crashed: " + _error_line(err) + ". Click Download again: finished "
+                "files are kept. If it keeps failing, see the ML log.")
     if _xet_failed(err):
         return ("The download broke off while writing to disk. Check there is room for the whole model on the "
                 "drive Welder keeps models on, then click Download again: finished files are kept.")
-    tail = err.strip().splitlines()[-1] if err.strip() else "download failed"
-    return tail
+    return _error_line(err)
+
+
+_NOISE = ("note: run with `rust_backtrace", "note: some details are omitted", "stack backtrace:")
+
+
+def _error_line(err):
+    """The line of a failed download's output that says what went wrong.
+
+    The last line is usually the Python exception, but a Rust panic (hf_xet) ends with
+    "note: run with `RUST_BACKTRACE=1` ...", which says nothing; use the panic message instead."""
+    lines = [ln.strip() for ln in err.strip().splitlines() if ln.strip()]
+    for i, ln in enumerate(lines):
+        if " panicked at " in ln:  # thread 'x' panicked at src/file.rs:1:2:\n<message>  (or 'message', file:1:2)
+            head = ln.split(" panicked at ", 1)[1]
+            if head.startswith("'") and "'," in head:  # older Rust: panicked at 'message', src/file.rs:1:2
+                return head[1:head.index("',")]
+            for nxt in lines[i + 1:]:
+                if not nxt.lower().startswith(_NOISE):
+                    return nxt
+            return head.rstrip(":")
+    for ln in reversed(lines):
+        if not ln.lower().startswith(_NOISE) and not ln.startswith(("0:", "1:", "at ")):
+            return ln
+    return "download failed"
+
+
+def _no_space(err):
+    low = err.lower()
+    return "no space" in low or "os error 112" in low or "disk full" in low or "not enough space" in low
+
+
+def _refused(err):
+    """Errors another attempt can't fix: a gated repo without access, or a full disk."""
+    low = err.lower()
+    return _no_space(err) or "gated" in low or "401 client error" in low or "403 client error" in low \
+        or "restricted" in low or "access to model" in low
+
+
+def _rust_panic(err):
+    """hf_xet (Rust) panicked. Its output may not mention Xet at all, only the panic and the backtrace note."""
+    low = err.lower()
+    return " panicked at " in low or "rust_backtrace" in low or "panicexception" in low
 
 
 def _xet_failed(err):
     low = err.lower()
-    return "xet" in low or "reconstruction error" in low or "writer channel closed" in low
+    return "xet" in low or "reconstruction error" in low or "writer channel closed" in low or _rust_panic(err)
+
+
+def _network_broke(err):
+    low = err.lower()
+    return any(k in low for k in ("connection reset", "connectionreset", "incompleteread", "chunkedencodingerror",
+                                  "remotedisconnected", "connection aborted", "read timed out", "readtimeout",
+                                  "protocolerror", "connection broken", "timed out", "502 server error",
+                                  "503 server error", "504 server error"))
 
 
 def _run_download(ctx, args, env, dest, total, err_path):
@@ -124,14 +178,22 @@ def download(ctx, params):
             "allow_patterns": m.get("allow_patterns")}  # (a snapshot of only these files: ImageGen's Diffusers parts)
     ctx.log(f"downloading {m['repo']} -> {dest}")
     env = dict(os.environ)
-    env.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "0")
+    env["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
+    env.setdefault("RUST_BACKTRACE", "1")  # so a panic in hf_xet leaves a usable trace in the log
     err_path = os.path.join(ctx.jobdir, "download.err")
     returncode, err_text = _run_download(ctx, args, env, dest, total, err_path)
-    if returncode != 0 and _xet_failed(err_text) and env.get("HF_HUB_DISABLE_XET") != "1":
-        # hf_xet's writer sometimes dies on very large files ("Background writer channel closed").
+    if returncode != 0 and not _refused(err_text) and env.get("HF_HUB_DISABLE_XET") != "1":
+        # hf_xet sometimes dies on very large files: "Background writer channel closed", or a Rust panic
+        # whose output is only "thread ... panicked at ..." and "note: run with RUST_BACKTRACE=1".
         # Files already finished are kept; fetch the rest over plain HTTP, which resumes.
         ctx.log("the Xet downloader failed; retrying over plain HTTP:\n" + err_text)
         env["HF_HUB_DISABLE_XET"] = "1"
+        returncode, err_text = _run_download(ctx, args, env, dest, total, err_path)
+    for attempt in range(HTTP_RETRIES):  # a 70 GB download over HTTP can lose its connection; each try resumes
+        if returncode == 0 or not _network_broke(err_text):
+            break
+        ctx.log(f"the download lost its connection; trying again ({attempt + 1}/{HTTP_RETRIES}):\n" + err_text)
+        time.sleep(RETRY_WAIT)
         returncode, err_text = _run_download(ctx, args, env, dest, total, err_path)
     if returncode != 0:
         ctx.log(err_text)
