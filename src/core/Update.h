@@ -39,6 +39,9 @@ bool parseReleases(const std::string& json, std::vector<Release>& out, std::stri
 // version when there's none.
 Release newestAfter(const std::vector<Release>& releases, const std::string& current, const std::string& skipped = "");
 
+// The system's curl: Windows' own System32\curl.exe, else curl from PATH ("" when there is none).
+std::string curlPath();
+
 // True when WELDER_NO_UPDATE_CHECK is set (to anything but "" or "0").
 bool disabledByEnv();
 

@@ -18,6 +18,18 @@ UPDATES
   Models you put in the old folder's models\ by hand: move that folder across,
   or list it in WELDER_ML_MODELS.
 
+DEV MODE (a fix before it's released)
+  GitHub builds every pull request and every change to main. Edit >
+  Preferences > Dev mode installs one of those builds into this Welder folder:
+  save a GitHub token once (GitHub asks for a sign-in to download builds; a
+  classic token with no boxes ticked is enough), type a PR number, "main" or a
+  commit, and Find build. Welder checks the download against GitHub's SHA-256
+  and swaps in only the files that differ; the originals are kept in .dev\backup.
+  Only builds whose Windows job passed are offered. The title bar shows
+  [dev: PR #157 @ abc1234] while one is installed. Revert to <version> puts the
+  release's files back. If a dev build won't start, Welder-safe-mode.bat offers
+  the same, or run .dev\revert.bat. WELDER_GITHUB_TOKEN overrides the saved token.
+
 USER MANUAL
   Welder-Manual.html (open it in any browser, or Help > User Manual in Welder).
 

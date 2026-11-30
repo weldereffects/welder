@@ -878,6 +878,188 @@ void emptyFolder(const fs::path& p) {
 
 }  // namespace
 
+// ------------------------------------------------------------------ dev mode
+// Preferences > Dev mode: a PR's or main's CI build swapped into this install (core/DevMode.h).
+static void drawDevMode(App& app, UiState& ui) {
+    ImGui::SeparatorText("Dev mode");
+    ImGui::TextWrapped("Try a fix before it's released. GitHub builds every pull request and every change to main; dev mode "
+                       "downloads that build, checks it against GitHub's SHA-256, and swaps in only the files that differ. "
+                       "Revert puts this release's own files back.");
+    if (devmode::artifactName().empty()) {
+        ImGui::TextDisabled("(Windows and Linux only: GitHub builds the Mac version only for releases)");
+        return;
+    }
+    if (app.devRoot.empty()) {
+        ImGui::TextDisabled("(only for Welder unpacked from a release zip: this one runs from %s)", app.exeDir.c_str());
+        return;
+    }
+    static devmode::Installed cur;
+    static bool loaded = false, restartNeeded = false;
+    static int tokenState = -1;  // -1 not looked at yet, 0 none, 1 saved
+    static char tokBuf[256] = {}, srcBuf[256] = {};
+    if (!loaded) {
+        cur = devmode::loadInstalled(app.devRoot);
+        loaded = true;
+    }
+    if (tokenState < 0) tokenState = devmode::loadToken().empty() ? 0 : 1;
+    const ImVec4 warn(1.0f, 0.75f, 0.3f, 1.0f), bad(1.0f, 0.45f, 0.4f, 1.0f);
+    auto restartButton = [&] {
+        if (ImGui::Button("Restart Welder")) {
+            app.restartAfterQuit = true;
+            ui.requestQuit = true;  // (unsaved changes are asked about first)
+            ImGui::CloseCurrentPopup();
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Closes Welder (asking about unsaved changes) and opens it again with this comp");
+    };
+
+    // what's installed
+    if (cur.active()) {
+        ImGui::Text("Installed: %s", cur.label().c_str());
+        if (!cur.title.empty()) ImGui::TextWrapped("%s", cur.title.c_str());
+        ImGui::TextDisabled("on top of Welder %s, since %s (%d file%s)", cur.baseVersion.c_str(), cur.appliedAt.c_str(),
+                            (int)cur.files.size(), cur.files.size() == 1 ? "" : "s");
+        if (cur.requirementsChanged)
+            ImGui::TextColored(warn, "The AI nodes' Python packages changed: run bin\\ml\\setup-ml.bat again (Machine Learning panel > Setup).");
+        if (ImGui::Button(("Revert to Welder " + cur.baseVersion).c_str())) {
+            std::string err;
+            const bool program = std::any_of(cur.files.begin(), cur.files.end(),
+                                             [](const devmode::Installed::File& x) { return !devmode::liveFile(x.path); });
+            if (devmode::revert(app.devRoot, &err)) {
+                app.message("Dev mode: the files of Welder " + cur.baseVersion + " are back" +
+                            (program ? "; restart Welder to finish" : ""));
+                ml::stopWorker();  // the next AI job starts the release's worker
+                restartNeeded = program;
+                if (!program) app.devLabel.clear();
+            } else {
+                app.message("error: dev mode revert: " + err + " (close Welder and run .dev\\revert.bat)");
+            }
+            cur = devmode::loadInstalled(app.devRoot);
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Puts back the files dev mode replaced. If Welder won't start after a dev build,\n"
+                              "Welder-safe-mode.bat offers the same (or run .dev\\revert.bat in the Welder folder).");
+        if (!cur.runUrl.empty()) {
+            ImGui::SameLine();
+            if (ImGui::Button("Open CI run")) ml::openFolder(cur.runUrl);
+        }
+    }
+    if (restartNeeded) {
+        ImGui::TextColored(warn, "Restart Welder to use the new files.");
+        ImGui::SameLine();
+        restartButton();
+    }
+
+    // the token
+    kit::rowLabel("GitHub token");
+    if (devmode::tokenFromEnv()) {
+        ImGui::TextDisabled("from WELDER_GITHUB_TOKEN");
+    } else if (tokenState == 1) {
+        ImGui::TextUnformatted("saved");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Remove")) {
+            devmode::saveToken("", nullptr);
+            tokenState = -1;
+        }
+    } else {
+        const float bw = ImGui::CalcTextSize("Get a token...").x + ImGui::GetStyle().FramePadding.x * 2;
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - bw * 2 - ImGui::GetStyle().ItemSpacing.x * 2);
+        const bool enter = ImGui::InputTextWithHint("##devtok", "ghp_...", tokBuf, sizeof tokBuf,
+                                                    ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
+        ImGui::SameLine();
+        if ((ImGui::Button("Save", ImVec2(bw, 0)) || enter) && tokBuf[0]) {
+            std::string err;
+            if (devmode::saveToken(tokBuf, &err)) app.message("Dev mode: token saved");
+            else app.message("error: " + err);
+            std::memset(tokBuf, 0, sizeof tokBuf);
+            tokenState = -1;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Get a token...", ImVec2(bw, 0))) ml::openFolder(devmode::kNewTokenPage);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("GitHub asks for a sign-in to download builds, even from a public repository.\n"
+                              "A classic token with no boxes ticked is enough: it can only read public things.\n"
+                              "Welder keeps it in its settings folder, encrypted for your Windows account.");
+    }
+
+    // what to install
+    auto& f = app.devFetcher;
+    const auto st = f.state();
+    kit::rowLabel("build of");
+    ImGui::BeginDisabled(st == devmode::Fetcher::State::Busy || st == devmode::Fetcher::State::Ready);
+    const float fw = ImGui::CalcTextSize("Find build").x + ImGui::GetStyle().FramePadding.x * 2;
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - fw - ImGui::GetStyle().ItemSpacing.x);
+    const bool go = ImGui::InputTextWithHint("##devsrc", "a PR (157), main, or a commit", srcBuf, sizeof srcBuf,
+                                             ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine();
+    const devmode::Source src = devmode::parseSource(srcBuf);
+    ImGui::BeginDisabled(src.kind == devmode::Source::None);
+    if (ImGui::Button("Find build", ImVec2(fw, 0)) || (go && src.kind != devmode::Source::None))
+        f.start(src, app.devRoot, STRATA_VERSION);
+    ImGui::EndDisabled();
+    ImGui::EndDisabled();
+    if (srcBuf[0] && src.kind == devmode::Source::None) ImGui::TextDisabled("(a PR number or link, \"main\", or a commit)");
+
+    if (st == devmode::Fetcher::State::Busy) {
+        ImGui::TextUnformatted(f.step().c_str());
+        const double p = f.progress();
+        if (p >= 0) ImGui::ProgressBar((float)p, ImVec2(-1, 0));
+        if (ImGui::Button("Cancel##dev")) f.cancel();
+    } else if (st == devmode::Fetcher::State::Failed) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextColored(bad, "%s", f.error().c_str());
+        ImGui::PopTextWrapPos();
+        if (ImGui::Button("OK##devfail")) {
+            f.reset();
+            devmode::cleanup(app.devRoot);
+            tokenState = -1;
+        }
+    } else if (st == devmode::Fetcher::State::Ready) {
+        const devmode::Installed info = f.info();
+        const auto changes = f.changes();
+        ImGui::Text("%s @ %s", info.source.c_str(), info.sha.substr(0, 7).c_str());
+        if (!info.title.empty()) ImGui::TextWrapped("%s", info.title.c_str());
+        if (!info.runUrl.empty()) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton("CI run")) ml::openFolder(info.runUrl);
+        }
+        bool done = false;
+        if (changes.empty()) {
+            ImGui::TextDisabled("Every file is the same as this install's: nothing to swap.");
+            done = ImGui::Button("OK##devsame");
+        } else {
+            ImGui::Text("%d file%s differ%s from this install:", (int)changes.size(), changes.size() == 1 ? "" : "s",
+                        changes.size() == 1 ? "s" : "");
+            const float h = ImGui::GetTextLineHeightWithSpacing() * std::min<float>(8.5f, (float)changes.size() + 0.5f);
+            if (ImGui::BeginChild("##devfiles", ImVec2(0, h), ImGuiChildFlags_Borders)) {
+                for (const auto& c : changes) ImGui::Text("%s %s", c.added ? "new " : "     ", c.path.c_str());
+            }
+            ImGui::EndChild();
+            if (info.needsRestart) ImGui::TextDisabled("Program files change: Welder uses them after a restart.");
+            else ImGui::TextDisabled("Only the AI worker / docs change: used from the next AI job, no restart.");
+            if (ImGui::Button("Install")) {
+                std::string err;
+                if (devmode::apply(app.devRoot, f.newRoot(), changes, info, &err)) {
+                    cur = devmode::loadInstalled(app.devRoot);
+                    ml::stopWorker();  // the next AI job starts the new worker
+                    if (cur.needsRestart) restartNeeded = true;
+                    else app.devLabel = cur.label();
+                    app.message("Dev mode: " + cur.label() + " installed" + (cur.needsRestart ? ": restart Welder to use it" : ""));
+                } else {
+                    app.message("error: dev mode: " + err);
+                    cur = devmode::loadInstalled(app.devRoot);
+                }
+                done = true;
+            }
+            ImGui::SameLine();
+            done |= ImGui::Button("Cancel##devready");
+        }
+        if (done) {
+            f.reset();
+            devmode::cleanup(app.devRoot);
+        }
+    }
+}
+
 static void drawPreferences(App& app, UiState& ui) {
     struct Sizes {
         std::string root;
@@ -1117,6 +1299,8 @@ static void drawPreferences(App& app, UiState& ui) {
         app.saveSettings();
     ImGui::EndDisabled();
     if (update::disabledByEnv()) ImGui::TextDisabled("(off: WELDER_NO_UPDATE_CHECK is set)");
+    ImGui::Spacing();
+    drawDevMode(app, ui);
     ImGui::Spacing();
     ImGui::SeparatorText("Caches");
     ImGui::TextWrapped("One folder holds everything Welder caches: the disk cache of finished frames, BlenderRender's frames, "

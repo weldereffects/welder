@@ -31,6 +31,7 @@
 #include "core/DiskCache.h"
 #include "core/Engine.h"
 #include "core/Update.h"
+#include "core/DevMode.h"
 
 namespace strata::ui {
 
@@ -289,6 +290,11 @@ public:
     std::string updateSkip;       // "Skip this version": no banner until a newer one than this
     update::Release updateFound;  // the newest newer release the last check found (version "": none)
     update::Checker updateChecker;
+    // ---- dev mode: a PR's / main's CI build swapped into this install (core/DevMode.h; Preferences > Dev mode)
+    std::string devRoot;   // this install ("" when not running from an unpacked release)
+    std::string devLabel;  // the dev build installed ("PR #157 @ acf4067"; "": the release as shipped)
+    devmode::Fetcher devFetcher;
+    bool restartAfterQuit = false;  // start Welder again once it has closed (to use new files)
 
     // ------------------------------------------------------------ batch rendering
     // Render Write nodes for a frame range: all enabled ones, or only `names`.

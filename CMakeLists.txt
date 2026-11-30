@@ -93,6 +93,8 @@ add_library(strata_core STATIC
   src/core/Studio.cpp
   src/core/Brand.cpp
   src/core/Update.cpp
+  src/core/DevMode.cpp
+  src/core/Sha256.cpp
   src/nodes/BlenderNode.cpp
   src/nodes/NoiseLib.cpp
   src/nodes/DetailMask.cpp
@@ -174,7 +176,7 @@ add_library(strata_core STATIC
 target_include_directories(strata_core PUBLIC src)
 target_link_libraries(strata_core PUBLIC strata_thirdparty strata_openexr Threads::Threads ${CMAKE_DL_LIBS})
 if(WIN32)
-  target_link_libraries(strata_core PUBLIC shell32 dbghelp mpr ws2_32)
+  target_link_libraries(strata_core PUBLIC shell32 dbghelp mpr ws2_32 crypt32)
 endif()
 # a pre-release label ("beta.1"): shown in the app and in the packages' names; empty for a release.
 # (Each update raises the patch number instead: 0.1.1, 0.1.2 ... see docs/RELEASING.md.)

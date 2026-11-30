@@ -24,6 +24,7 @@
 #include <atomic>
 #include <thread>
 
+#include "core/Process.h"
 #include "GL.h"
 #include "Panels.h"
 #include "McpService.h"
@@ -518,6 +519,22 @@ int main(int argc, char** argv) {
         app.diskCacheMinMs = 0;  // every frame goes to disk
     }
     ml::setAppDir(app.exeDir);
+    // dev mode: this install, and the dev build on it (if any)
+    app.devRoot = devmode::installRoot(app.exeDir);
+    if (!app.devRoot.empty() && opt.screenshot.empty()) {
+        devmode::cleanup(app.devRoot);  // what the last swap couldn't remove while it was in use
+        const devmode::Installed dev = devmode::loadInstalled(app.devRoot);
+        if (dev.active()) app.devLabel = dev.label();
+    }
+    if (const char* d = std::getenv("STRATA_TEST_DEVMODE_DIR"); d && *d) {  // tests: GitHub's answers from files
+        devmode::Fetcher::setOfflineDir(d);
+        if (const char* f = std::getenv("STRATA_TEST_DEVMODE_FIND"); f && *f && !app.devRoot.empty())
+        {
+            app.devFetcher.start(devmode::parseSource(f), app.devRoot, STRATA_VERSION);
+            for (int i = 0; i < 1200 && app.devFetcher.state() == devmode::Fetcher::State::Busy; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));  // (a screenshot shows the result)
+        }
+    }
     std::string font = findFont(app.exeDir);
     // UI scale. Windows / Linux report a HiDPI display through the content scale (window units are
     // pixels there), so text and spacing are scaled up by it. macOS works in points: a Retina
@@ -2153,7 +2170,10 @@ int main(int argc, char** argv) {
                 ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();
-            if (ImGui::Button("Cancel", ImVec2(90, 0))) ImGui::CloseCurrentPopup();
+            if (ImGui::Button("Cancel", ImVec2(90, 0))) {
+                app.restartAfterQuit = false;  // (a Restart from Preferences > Dev mode is called off too)
+                ImGui::CloseCurrentPopup();
+            }
             ImGui::EndPopup();
         }
 
@@ -2369,7 +2389,7 @@ int main(int argc, char** argv) {
         }
 
         std::string title = "Welder - " + (app.compPath.empty() ? std::string("untitled") : fs::path(app.compPath).filename().string()) +
-                            (app.dirty ? " *" : "");
+                            (app.dirty ? " *" : "") + (app.devLabel.empty() ? "" : "  [dev: " + app.devLabel + "]");
         if (title != lastTitle) {
             glfwSetWindowTitle(win, title.c_str());
             lastTitle = title;
@@ -2389,5 +2409,14 @@ int main(int argc, char** argv) {
     tablet::shutdown();
     glfwDestroyWindow(win);
     glfwTerminate();
+    if (app.restartAfterQuit) {  // Preferences > Dev mode > Restart: this program's (possibly new) file, the same comp
+        std::vector<std::string> args{(fs::path(app.exeDir) / fs::path(argv[0]).filename()).string()};
+#ifdef _WIN32
+        if (fs::path(args[0]).extension().empty()) args[0] += ".exe";
+#endif
+        if (!app.compPath.empty()) args.push_back(app.compPath);
+        std::string err;
+        if (!Process::start(args, "", &err)) std::fprintf(stderr, "couldn't start Welder again: %s\n", err.c_str());
+    }
     return scanResult;
 }

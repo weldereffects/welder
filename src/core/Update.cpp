@@ -130,6 +130,18 @@ bool disabledByEnv() {
     return e && *e && std::string(e) != "0";
 }
 
+std::string curlPath() {
+#ifdef _WIN32
+    // Windows' own curl (10 1803 and later), not whatever a PATH entry calls curl
+    if (const char* sr = std::getenv("SystemRoot"); sr && *sr) {
+        std::error_code ec;
+        const fs::path c = fs::path(sr) / "System32" / "curl.exe";
+        if (fs::is_regular_file(c, ec)) return c.string();
+    }
+#endif
+    return Process::findInPath("curl");
+}
+
 // ------------------------------------------------------------ Checker
 Checker::~Checker() {
     if (thread_.joinable()) thread_.join();  // (at most curl's --max-time)
@@ -174,16 +186,7 @@ void Checker::run(std::string current, std::string tmpDir) {
     };
     std::string url = kReleasesApi;
     if (const char* e = std::getenv("WELDER_UPDATE_URL"); e && *e) url = e;
-    std::string curl;
-#ifdef _WIN32
-    // Windows' own curl (10 1803 and later), not whatever a PATH entry calls curl
-    if (const char* sr = std::getenv("SystemRoot"); sr && *sr) {
-        std::error_code ec;
-        const fs::path c = fs::path(sr) / "System32" / "curl.exe";
-        if (fs::is_regular_file(c, ec)) curl = c.string();
-    }
-#endif
-    if (curl.empty()) curl = Process::findInPath("curl");
+    const std::string curl = curlPath();
     if (curl.empty()) return finish({}, "curl isn't installed, so Welder can't ask GitHub for new versions");
     std::error_code ec;
     fs::create_directories(tmpDir, ec);

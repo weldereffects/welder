@@ -22,6 +22,8 @@
 #include "core/ThreadBudget.h"
 #include "core/NetPath.h"
 #include "core/Update.h"
+#include "core/DevMode.h"
+#include "core/Sha256.h"
 #include "core/Deep.h"
 #include "nodes/DeepNodes.h"
 #include "io/ExrIO.h"
@@ -289,6 +291,232 @@ int main(int argc, char** argv) {
         setenv("WELDER_NO_UPDATE_CHECK", "0", 1);
         CHECK(!update::disabledByEnv());
         unsetenv("WELDER_NO_UPDATE_CHECK");
+    });
+#endif
+
+    test("dev mode: SHA-256, sources and GitHub's answers", [] {
+        CHECK(Sha256::ofString("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        CHECK(Sha256::ofString("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        CHECK(Sha256::ofString("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") ==
+              "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+        {
+            Sha256 h;  // fed in pieces across block edges
+            const std::string a(1000, 'a');
+            for (int i = 0; i < 1000; ++i) h.update(a.data(), a.size());
+            CHECK(h.hex() == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+        }
+        using devmode::parseSource;
+        using devmode::Source;
+        CHECK(parseSource("157").kind == Source::PR && parseSource("157").ref == "157");
+        CHECK(parseSource(" #157 ").ref == "157" && parseSource("PR 157").kind == Source::PR && parseSource("pr#0157").ref == "157");
+        CHECK(parseSource("https://github.com/weldereffects/welder/pull/157/files").ref == "157");
+        CHECK(parseSource("Main").kind == Source::Main && parseSource("main").label() == "main");
+        CHECK(parseSource("acf4067").kind == Source::Commit && parseSource("ACF4067C4C").ref == "acf4067c4c");
+        CHECK(parseSource("https://github.com/weldereffects/welder/commit/acf4067c4c36dac507f3e20b7dea077d3907a53e").label() ==
+              "commit acf4067");
+        CHECK(parseSource("").kind == Source::None && parseSource("pr x").kind == Source::None && parseSource("hello").kind == Source::None);
+        CHECK(parseSource("157").label() == "PR #157");
+
+        devmode::Run run;
+        std::string err;
+        CHECK(devmode::pickRun(R"({"workflow_runs": [
+            {"id": 5, "path": ".github/workflows/secrets.yml", "status": "completed"},
+            {"id": 7, "path": ".github/workflows/build.yml", "status": "completed", "conclusion": "failure", "html_url": "https://github.com/r/7"},
+            {"id": 9, "path": ".github/workflows/build.yml", "status": "completed", "conclusion": "success", "event": "pull_request", "html_url": "https://github.com/r/9"}
+        ]})", run, &err));
+        CHECK(run.id == 9 && run.htmlUrl == "https://github.com/r/9");  // the newest build
+        CHECK(!devmode::pickRun(R"({"workflow_runs": [{"id": 5, "path": ".github/workflows/secrets.yml"}]})", run, &err));
+        CHECK(err.find("hasn't built") != std::string::npos);
+        CHECK(!devmode::pickRun(R"({"message": "Bad credentials"})", run, &err) && err == "Bad credentials");
+        const std::string jobs = R"({"jobs": [{"name": "linux", "status": "completed", "conclusion": "failure"},
+                                             {"name": "windows", "status": "completed", "conclusion": "success"},
+                                             {"name": "macos", "status": "in_progress", "conclusion": null}]})";
+        CHECK(devmode::jobProblem(jobs, "windows").empty());
+        CHECK(devmode::jobProblem(jobs, "linux").find("didn't pass") != std::string::npos);
+        CHECK(devmode::jobProblem(jobs, "macos").find("still running") != std::string::npos);
+        CHECK(devmode::jobProblem(jobs, "solaris").find("no solaris") != std::string::npos);
+        devmode::Artifact art;
+        const std::string arts = R"({"artifacts": [
+            {"id": 1, "name": "linux", "size_in_bytes": 10, "expired": false, "digest": "sha256:AB", "archive_download_url": "https://api.github.com/a/1/zip"},
+            {"id": 2, "name": "windows", "size_in_bytes": 103160318, "expired": false,
+             "digest": "sha256:B6A91F048234B748499B6757AD655AF6B2DE7D0345689418D8C606C53DD43AF5",
+             "archive_download_url": "https://api.github.com/repos/weldereffects/welder/actions/artifacts/2/zip"},
+            {"id": 3, "name": "old", "expired": true, "archive_download_url": "https://api.github.com/a/3/zip"},
+            {"id": 4, "name": "evil", "expired": false, "archive_download_url": "https://example.com/x.zip"}]})";
+        CHECK(devmode::pickArtifact(arts, "windows", art, &err));
+        CHECK(art.id == 2 && art.size == 103160318 && art.digest == "b6a91f048234b748499b6757ad655af6b2de7d0345689418d8c606c53dd43af5");
+        CHECK(devmode::pickArtifact(arts, "linux", art, &err) && art.digest.empty());  // a malformed digest: none
+        CHECK(!devmode::pickArtifact(arts, "old", art, &err) && err.find("expired") != std::string::npos);
+        CHECK(!devmode::pickArtifact(arts, "evil", art, &err));  // only GitHub's own API links
+        CHECK(!devmode::pickArtifact(arts, "macos", art, &err));
+        CHECK(devmode::redirectLocation("HTTP/1.1 302 Found\r\nLocation: https://blob.example/x?sig=1\r\n\r\n") ==
+              "https://blob.example/x?sig=1");
+        CHECK(devmode::redirectLocation("HTTP/2 200\r\nlocation: https://x\r\n\r\n").empty());
+        CHECK(devmode::redirectLocation("HTTP/1.1 401 Unauthorized\r\n\r\n").empty());
+    });
+
+    test("dev mode: swapping files in, stacking dev builds, reverting", [] {
+        namespace fs = std::filesystem;
+        const fs::path base = fs::temp_directory_path() / "welder_tests" / "devmode";
+        fs::remove_all(base);
+        const fs::path root = base / "welder-0.2.8-win64", nb1 = base / "b1", nb2 = base / "b2";
+        auto put = [](const fs::path& f, const std::string& text) {
+            fs::create_directories(f.parent_path());
+            std::ofstream(f, std::ios::binary) << text;
+        };
+        auto get = [](const fs::path& f) {
+            std::ifstream in(f, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(in), {});
+        };
+        put(root / "bin/welder_ui", "ui 0.2.8");
+        put(root / "bin/ml/strata_ml_worker.py", "worker");
+        put(root / "bin/ml/strata_ml/models.py", "models old");
+        put(root / "bin/ml/requirements.txt", "torch");
+        put(root / "models/sam/PUT_FILES_HERE.txt", "the user's notes");
+        put(root / "README.md", "readme");
+        CHECK(devmode::installRoot((root / "bin").string()) == root.string());
+        CHECK(devmode::installRoot((root / "tools").string()).empty());
+        CHECK(devmode::installRoot("").empty());
+        // build 1: only the AI worker changes (PR 157)
+        put(nb1 / "bin/welder_ui", "ui 0.2.8");
+        put(nb1 / "bin/ml/strata_ml_worker.py", "worker");
+        put(nb1 / "bin/ml/strata_ml/models.py", "models fixed");
+        put(nb1 / "bin/ml/strata_ml/__pycache__/models.cpython-311.pyc", "x");
+        put(nb1 / "bin/ml/requirements.txt", "torch");
+        put(nb1 / "models/sam/PUT_FILES_HERE.txt", "the default notes");
+        put(nb1 / "models/new/PUT_FILES_HERE.txt", "a new model folder");
+        put(nb1 / "README.md", "readme");
+        put(nb1 / ".dev/state.json", "{}");
+        auto ch = devmode::diffTrees(nb1.string(), root.string());
+        CHECK(ch.size() == 2);
+        if (ch.size() == 2) {
+            CHECK(ch[0].path == "bin/ml/strata_ml/models.py" && !ch[0].added);
+            CHECK(ch[1].path == "models/new/PUT_FILES_HERE.txt" && ch[1].added);  // models/: only added to
+        }
+        devmode::Installed info;
+        info.source = "PR #157";
+        info.sha = "acf4067c4c36dac507f3e20b7dea077d3907a53e";
+        info.baseVersion = "0.2.8";
+        std::string err;
+        CHECK(devmode::apply(root.string(), nb1.string(), ch, info, &err));
+        CHECK(err.empty());
+        CHECK(get(root / "bin/ml/strata_ml/models.py") == "models fixed");
+        CHECK(get(root / ".dev/backup/bin/ml/strata_ml/models.py") == "models old");
+        auto in = devmode::loadInstalled(root.string());
+        CHECK(in.active() && in.label() == "PR #157 @ acf4067" && in.baseVersion == "0.2.8");
+        CHECK(!in.needsRestart && !in.requirementsChanged);  // the AI worker only: no restart
+        CHECK(in.files.size() == 2);
+        // build 2 on top: the program and the requirements change too, models.py again
+        fs::copy(root, nb2, fs::copy_options::recursive);
+        fs::remove_all(nb2 / ".dev");
+        put(nb2 / "bin/welder_ui", "ui 0.2.9-dev");
+        put(nb2 / "bin/ml/strata_ml/models.py", "models fixed twice");
+        put(nb2 / "bin/ml/requirements.txt", "torch\nnumpy");
+        put(nb2 / "bin/new.dll", "new");
+        ch = devmode::diffTrees(nb2.string(), root.string());
+        CHECK(ch.size() == 4);
+        info.source = "main";
+        info.sha = "1111111111111111111111111111111111111111";
+        info.baseVersion = "0.2.9";  // the release underneath stays 0.2.8
+        CHECK(devmode::apply(root.string(), nb2.string(), ch, info, &err));
+        in = devmode::loadInstalled(root.string());
+        CHECK(in.baseVersion == "0.2.8" && in.source == "main");
+        CHECK(in.needsRestart && in.requirementsChanged);
+        CHECK(in.files.size() == 5);
+        CHECK(get(root / "bin/welder_ui") == "ui 0.2.9-dev");
+        CHECK(get(root / ".dev/backup/bin/ml/strata_ml/models.py") == "models old");  // the release's copy, kept once
+        const std::string bat = devmode::revertScript(in);
+        CHECK(bat.find("move /y \".dev\\backup\\bin\\welder_ui\" \"bin\\welder_ui\"") != std::string::npos);
+        CHECK(bat.find("del /f /q \"bin\\new.dll\"") != std::string::npos);
+        CHECK(bat.find("move /y \".dev\\backup\\bin\\new.dll\"") == std::string::npos);  // new: nothing to put back
+        // revert: the release exactly as it was
+        CHECK(devmode::revert(root.string(), &err));
+        CHECK(err.empty());
+        CHECK(get(root / "bin/welder_ui") == "ui 0.2.8");
+        CHECK(get(root / "bin/ml/strata_ml/models.py") == "models old");
+        CHECK(get(root / "bin/ml/requirements.txt") == "torch");
+        CHECK(get(root / "models/sam/PUT_FILES_HERE.txt") == "the user's notes");
+        CHECK(!fs::exists(root / "bin/new.dll") && !fs::exists(root / "models/new"  "/PUT_FILES_HERE.txt"));
+        CHECK(!fs::exists(root / ".dev"));
+        CHECK(!devmode::loadInstalled(root.string()).active());
+        // a record that tries to leave the install is ignored
+        put(root / ".dev/state.json", R"({"sha": "x", "files": [{"path": "../outside.txt"}, {"path": "/etc/passwd"}]})");
+        CHECK(devmode::loadInstalled(root.string()).files.empty());
+        fs::remove_all(root / ".dev");
+    });
+#ifndef _WIN32
+    test("dev mode: the fetcher finds, checks, unpacks and compares a build (offline)", [] {
+        namespace fs = std::filesystem;
+        const std::string py = Process::findInPath("python3"), tar = Process::findInPath("tar");
+        if (py.empty() || tar.empty() || devmode::artifactName() != "linux") {
+            std::printf("  (no python3 / tar: skipped)\n");
+            return;
+        }
+        const fs::path base = fs::temp_directory_path() / "welder_tests" / "devfetch";
+        fs::remove_all(base);
+        const fs::path root = base / "install", off = base / "github", pk = base / "pkg";
+        auto put = [](const fs::path& f, const std::string& text) {
+            fs::create_directories(f.parent_path());
+            std::ofstream(f, std::ios::binary) << text;
+        };
+        put(root / "bin/welder_ui", "ui");
+        put(root / "bin/ml/strata_ml/models.py", "old");
+        put(pk / "welder-0.2.8-linux-x86_64/bin/welder_ui", "ui");
+        put(pk / "welder-0.2.8-linux-x86_64/bin/ml/strata_ml/models.py", "new");
+        fs::create_directories(off);
+        auto sh = [](const std::vector<std::string>& args) {
+            std::string e;
+            auto p = Process::start(args, "", &e);
+            if (!p) return -1;
+            while (p->running()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return p->exitCode();
+        };
+        CHECK(sh({tar, "-czf", (off / "welder-0.2.8-linux-x86_64.tar.gz").string(), "-C", pk.string(), "welder-0.2.8-linux-x86_64"}) == 0);
+        CHECK(sh({tar, "-czf", (off / "welder-0.2.8-linux-x86_64-tests.tar.gz").string(), "-C", pk.string(), "welder-0.2.8-linux-x86_64"}) == 0);
+        CHECK(sh({py, "-c", "import zipfile,sys; z=zipfile.ZipFile(sys.argv[1],'w'); [z.write(f, f.split('/')[-1]) for f in sys.argv[2:]]",
+                  (off / "artifact.zip").string(), (off / "welder-0.2.8-linux-x86_64-tests.tar.gz").string(),
+                  (off / "welder-0.2.8-linux-x86_64.tar.gz").string()}) == 0);
+        const std::string digest = Sha256::ofFile((off / "artifact.zip").string());
+        const std::string sha(40, 'a');
+        put(off / "pulls_157.json", R"({"title": "Fix LTX download", "head": {"sha": ")" + sha + R"(", "repo": {"full_name": "weldereffects/welder"}}})");
+        put(off / "pulls_158.json", R"({"title": "x", "head": {"sha": ")" + sha + R"(", "repo": {"full_name": "someone/welder"}}})");
+        put(off / ("actions_runs_head_sha_" + sha + "_per_page_30.json"),
+            R"({"workflow_runs": [{"id": 42, "path": ".github/workflows/build.yml", "status": "completed", "html_url": "https://github.com/r/42"}]})");
+        put(off / "actions_runs_42_jobs_per_page_50.json", R"({"jobs": [{"name": "linux", "status": "completed", "conclusion": "success"}]})");
+        put(off / "actions_runs_42_artifacts_per_page_50.json",
+            R"({"artifacts": [{"id": 1, "name": "linux", "size_in_bytes": 1, "digest": "sha256:)" + digest +
+                R"(", "archive_download_url": "https://api.github.com/x/zip"}]})");
+        devmode::Fetcher::setOfflineDir(off.string());
+        auto wait = [](devmode::Fetcher& f) {
+            for (int i = 0; i < 400 && f.state() == devmode::Fetcher::State::Busy; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            return f.state();
+        };
+        devmode::Fetcher f;
+        f.start(devmode::parseSource("157"), root.string(), "0.2.8");
+        CHECK(wait(f) == devmode::Fetcher::State::Ready);
+        if (f.state() != devmode::Fetcher::State::Ready) std::printf("  fetcher: %s\n", f.error().c_str());
+        auto ch = f.changes();
+        CHECK(ch.size() == 1 && ch[0].path == "bin/ml/strata_ml/models.py");
+        auto info = f.info();
+        CHECK(info.title == "Fix LTX download" && info.sha == sha && info.runUrl == "https://github.com/r/42");
+        CHECK(info.source == "PR #157" && !info.needsRestart);
+        std::string err;
+        CHECK(devmode::apply(root.string(), f.newRoot(), ch, info, &err));
+        CHECK(devmode::revert(root.string(), &err));
+        f.reset();
+        f.start(devmode::parseSource("158"), root.string(), "0.2.8");  // a fork's PR
+        CHECK(wait(f) == devmode::Fetcher::State::Failed && f.error().find("someone/welder") != std::string::npos);
+        f.reset();
+        // a download that doesn't match GitHub's digest is refused
+        put(off / "actions_runs_42_artifacts_per_page_50.json",
+            R"({"artifacts": [{"id": 1, "name": "linux", "digest": "sha256:)" + std::string(64, '0') +
+                R"(", "archive_download_url": "https://api.github.com/x/zip"}]})");
+        f.start(devmode::parseSource("157"), root.string(), "0.2.8");
+        CHECK(wait(f) == devmode::Fetcher::State::Failed && f.error().find("SHA-256") != std::string::npos);
+        devmode::Fetcher::setOfflineDir("");
+        devmode::cleanup(root.string());
+        CHECK(!fs::exists(root / ".dev"));
     });
 #endif
 
