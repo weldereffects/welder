@@ -103,7 +103,9 @@ bool valueField(const char* id, double* v, float width, const char* prefix, bool
         }
     } pop;
     bool changed;
-    const ImGuiSliderFlags fl = ImGuiSliderFlags_NoRoundToFormat;
+    // Shift: 10x finer drags (ImGui's own Shift-faster / Alt-slower are off: Alt+click keys the knob)
+    const ImGuiSliderFlags fl = ImGuiSliderFlags_NoRoundToFormat | ImGuiSliderFlags_NoSpeedTweaks;
+    if (ImGui::GetIO().KeyShift) speed *= 0.1;
     if (isInt) {
         int iv = (int)std::lround(*v);
         int ilo = (int)lo, ihi = (int)hi;
@@ -120,6 +122,23 @@ bool valueField(const char* id, double* v, float width, const char* prefix, bool
     if (altClickItem()) {  // Alt+click: a keyframe, not an edit
         *v = before;
         changed = false;
+    }
+    // Shift+Up / Shift+Down over (or typing in) the field: a step up / down
+    {
+        const ImGuiIO& io = ImGui::GetIO();
+        const int dir = !io.KeyShift || io.KeyCtrl || io.KeyAlt ? 0
+                        : ImGui::IsKeyPressed(ImGuiKey_UpArrow) ? 1 : ImGui::IsKeyPressed(ImGuiKey_DownArrow) ? -1 : 0;
+        if (dir && (ImGui::IsItemHovered() || ImGui::IsItemActive())) {
+            const double sp = std::max(1e-6, speed * 10.0 * 20.0);  // (speed was cut 10x for the Shift above)
+            const double step = isInt ? 1.0 : std::pow(10.0, std::floor(std::log10(sp)));
+            double nv = std::round((*v + dir * step) / step) * step;
+            if (hi > lo) nv = std::clamp(nv, lo, hi);
+            if (ImGui::IsItemActive()) ImGui::ClearActiveID();
+            if (nv != *v) {
+                *v = nv;
+                changed = true;
+            }
+        }
     }
     if (prefix && *prefix && !ImGui::IsItemActive()) {
         ImVec2 a = ImGui::GetItemRectMin();

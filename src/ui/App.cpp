@@ -409,6 +409,10 @@ void App::loadSettings() {
             altDragCuts = j.value("graph_alt_drag_cuts", altDragCuts);
             sidePorts = j.value("graph_side_ports", sidePorts);
             graphSnapPx = std::clamp(j.value("graph_snap_px", graphSnapPx), 0.0f, 40.0f);
+            graphHorizontal = j.value("graph_horizontal", graphHorizontal);
+            curvedPipes = j.value("graph_curved_pipes", curvedPipes);
+            pipeChannels = j.value("graph_pipe_channels", pipeChannels);
+            nodeTimes = j.value("graph_node_times", nodeTimes);
             middleDragZooms = j.value("middle_drag_zooms", middleDragZooms);
             autoProxy = j.value("viewer_auto_proxy", autoProxy);
             uncPaths = j.value("unc_paths", uncPaths);
@@ -476,6 +480,10 @@ void App::saveSettings() {
     j["graph_alt_drag_cuts"] = altDragCuts;
     j["graph_side_ports"] = sidePorts;
     j["graph_snap_px"] = graphSnapPx;
+    j["graph_horizontal"] = graphHorizontal;
+    j["graph_curved_pipes"] = curvedPipes;
+    j["graph_pipe_channels"] = pipeChannels;
+    j["graph_node_times"] = nodeTimes;
     j["middle_drag_zooms"] = middleDragZooms;
     j["viewer_auto_proxy"] = autoProxy;
     j["unc_paths"] = uncPaths;

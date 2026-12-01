@@ -953,6 +953,27 @@ static void drawPreferences(App& app, UiState& ui) {
         }
     }
     ImGui::SeparatorText("Node Graph");
+    {
+        int flow = app.graphHorizontal ? 1 : 0;
+        ImGui::SetNextItemWidth(160);
+        if (ImGui::Combo("Flow", &flow, "Top to bottom\0Left to right\0")) {
+            app.graphHorizontal = flow == 1;
+            app.saveSettings();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Which way the graph runs. Left to right: inputs come in on a node's left edge and the output\n"
+                              "leaves on the right; A inputs and masks use the top and bottom edges. Press L in the graph\n"
+                              "to tidy the selected nodes (or all) into the chosen flow.");
+    }
+    if (kit::checkbox("Curved pipes", &app.curvedPipes, "Pipes drawn as smooth curves (over right-angle pipes, when both are on)"))
+        app.saveSettings();
+    if (kit::checkbox("Channels on pipes", &app.pipeChannels,
+                      "Each pipe names the channels flowing down it (rgba, rgb + depth, rgba + N + P ...), close up"))
+        app.saveSettings();
+    if (kit::checkbox("Render times on nodes", &app.nodeTimes,
+                      "Each node shows its own time in the viewer's last render (slow ones in orange and red).\n"
+                      "Turns on timing in the renderer, which costs a little."))
+        app.saveSettings();
     if (kit::checkbox("Right-angle pipes", &app.rightAnglePipes,
                       "Pipes run straight down and across with square corners, instead of in straight lines from node to node"))
         app.saveSettings();

@@ -74,6 +74,13 @@ const std::vector<Shortcut>& shortcuts() {
         {"Node Graph", "Y", "connect the first selected node to the output of the second", true},
         {"Node Graph", "Shift+Y", "connect the second selected node to the output of the first", true},
         {"Node Graph", "\\  /  Shift+\\", "snap all / selected nodes to the grid", true},
+        {"Node Graph", "L / Alt+Shift+A", "tidy: lay out the selected nodes (or all) as a clean tree, in the graph's flow", true},
+        {"Node Graph", "Alt+T", "thumbnail on / off for the selected nodes (any node; the Node tab has it too)", true},
+        {"Node Graph", "drag a pipe into empty space", "the node search: the node made there is wired to the pipe", true},
+        {"Node Graph", "click a port, click a node", "connect them (for nodes far apart; Esc cancels)", true},
+        {"Node Graph", "Ctrl+right-click a pipe", "disconnect it", true},
+        {"Node Graph", "double-click a backdrop", "its body: collapse it; its title: title, label size, colour", true},
+        {"Node Graph", "drop a node on a backdrop's edge", "the backdrop grows round it (Shift+Ctrl held: it doesn't)", true},
         {"Node Graph", "Middle-drag", "pan (Alt+drag too, when Preferences > Alt+drag cuts pipes is off)", true},
         {"Node Graph", "Alt+drag across pipes", "cut every pipe the stroke crosses (Preferences > Node Graph); Alt+drag a node: copies of the selection", true},
         {"Node Graph", "Ctrl while dragging a node", "no snapping into line with its pipes (a Dot made with Ctrl+drag snaps until Ctrl is pressed again)", true},
@@ -504,6 +511,8 @@ void handleHotkeys(App& app, UiState& ui) {
         if (key(ImGuiKey_O)) { createNode(app, ui, "Roto"); return; }
         if (key(ImGuiKey_P)) { createNode(app, ui, "RotoPaint"); return; }
         if (key(ImGuiKey_A, false, true, true)) { graphAutoAlign(app, ui); return; }  // Alt+Shift+A
+        if (key(ImGuiKey_L)) { graphAutoAlign(app, ui); return; }  // L: tidy (the selection, or everything)
+        if (key(ImGuiKey_T, false, false, true)) { graphToggleStamps(app); return; }  // Alt+T: thumbnails
         if (key(ImGuiKey_A, false, true)) { unavailable(app, "AddMix"); return; }
         if (key(ImGuiKey_Enter) || key(ImGuiKey_KeypadEnter)) {
             for (auto& s : app.selection) app.openPanel(s);

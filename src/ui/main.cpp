@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <atomic>
 #include <thread>
@@ -325,6 +326,46 @@ bool savePng(const std::string& path, int w, int h) {
     return stbi_write_png(path.c_str(), w, h, 4, flipped.data(), w * 4) != 0;
 }
 
+// Node names, labels, notes and text in any language the OS can write: the system's own fonts
+// for scripts Roboto lacks (CJK, Korean, Arabic, Hebrew, Thai, Indic ...), merged behind it.
+// Glyphs load on demand (ImGui's dynamic atlas), so only the characters used cost anything.
+// Each file is read once and shared by the three UI fonts. WELDER_NO_LANG_FONTS=1 turns it off.
+static void mergeLanguageFonts(ImGuiIO& io, float size) {
+    if (const char* e = std::getenv("WELDER_NO_LANG_FONTS"); e && *e == '1') return;
+    static std::vector<std::vector<char>> files;
+    static bool loaded = false;
+    if (!loaded) {
+        loaded = true;
+        const char* candidates[] = {
+#if defined(_WIN32)
+            "C:/Windows/Fonts/segoeui.ttf",  "C:/Windows/Fonts/msyh.ttc",   "C:/Windows/Fonts/YuGothM.ttc",
+            "C:/Windows/Fonts/malgun.ttf",   "C:/Windows/Fonts/Nirmala.ttf", "C:/Windows/Fonts/LeelawUI.ttf",
+            "C:/Windows/Fonts/seguisym.ttf",
+#elif defined(__APPLE__)
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf", "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/System/Library/Fonts/AppleSDGothicNeo.ttc", "/System/Library/Fonts/Supplemental/Arial.ttf",
+#else
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf", "/usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+#endif
+        };
+        for (const char* c : candidates) {
+            std::ifstream f(c, std::ios::binary);
+            if (!f) continue;
+            std::vector<char> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            if (d.size() > 1024) files.push_back(std::move(d));
+        }
+    }
+    for (auto& d : files) {
+        ImFontConfig m;
+        m.MergeMode = true;
+        m.FontDataOwnedByAtlas = false;  // (shared by the three fonts; lives as long as the program)
+        io.Fonts->AddFontFromMemoryTTF(d.data(), (int)d.size(), size, &m);
+    }
+}
+
 std::string findFont(const std::string& exeDir) {
     for (fs::path p : {fs::path(exeDir) / "fonts", fs::path(exeDir) / ".." / "fonts", fs::path(exeDir) / ".." / "Resources" / "fonts",
                        fs::path(STRATA_SOURCE_DIR) / "third_party" / "fonts", fs::path(STRATA_SOURCE_DIR) / "third_party" / "imgui" / "fonts"}) {
@@ -542,8 +583,11 @@ int main(int argc, char** argv) {
         ImFontConfig cfg;
         cfg.OversampleH = 2;
         theme().regular = io.Fonts->AddFontFromFileTTF(haveRegular ? regular.c_str() : font.c_str(), 14.5f * scale, &cfg);
+        mergeLanguageFonts(io, 14.5f * scale);
         theme().medium = io.Fonts->AddFontFromFileTTF(font.c_str(), 14.5f * scale, &cfg);
+        mergeLanguageFonts(io, 14.5f * scale);
         theme().small = io.Fonts->AddFontFromFileTTF(font.c_str(), 11.5f * scale, &cfg);
+        mergeLanguageFonts(io, 11.5f * scale);
     }
     theme().uiScale = scale;
     applyTheme(app.themeName);
@@ -1510,6 +1554,20 @@ int main(int argc, char** argv) {
                         app.rightAnglePipes = arg == "1";
                     } else if (what == "sideports") {  // Preferences: A and mask inputs on the side on (1) / off (0)
                         app.sidePorts = arg == "1";
+                    } else if (what == "horizontal") {  // Preferences: the graph flows left to right (1) / top to bottom (0)
+                        app.graphHorizontal = arg == "1";
+                    } else if (what == "curved") {  // Preferences: curved pipes on (1) / off (0)
+                        app.curvedPipes = arg == "1";
+                    } else if (what == "gat") {  // gat=x,y: the mouse to that node graph point (then click / dclick / rclick)
+                        float gx = 0, gy = 0;
+                        std::sscanf(arg.c_str(), "%f,%f", &gx, &gy);
+                        const GraphState& g = ui.graph;
+                        tio.AddMousePosEvent(g.canvasOrigin.x + (gx - g.pan.x) * g.zoom, g.canvasOrigin.y + (gy - g.pan.y) * g.zoom);
+                    } else if (what == "bdrop") {  // a backdrop's place and size
+                        if (Node* n = app.node(arg))
+                            std::printf("KEYS bdrop %s %g,%g %gx%g collapsed %d label '%s'\n", arg.c_str(), n->ui.value("x", 0.0), n->ui.value("y", 0.0),
+                                        n->ui.value("w", 0.0), n->ui.value("h", 0.0), (int)n->ui.value("collapsed", false),
+                                        n->params.str("label", "").c_str());
                     } else if (what == "ports") {  // where a node's inputs come in (side and graph position)
                         std::printf("KEYS ports %s: %s\n", arg.c_str(), graphPortsText(app, arg).c_str());
                     } else if (what == "inputs") {  // a node's inputs, by name

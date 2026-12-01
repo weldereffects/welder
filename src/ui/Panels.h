@@ -199,6 +199,16 @@ struct GraphState {
     bool createAtValid = false;
     std::vector<GizmoEntry> gizmos;  // listed when a menu opens
     double gizmosListedAt = -1e9;
+    // a pipe let go in empty space: the node search opens, and the node made there is wired to it
+    // (wireFrom: its input takes this node's output; wireTo/wireToInput: it feeds that input)
+    bool wirePending = false;
+    std::string wireFrom, wireTo;
+    int wireToInput = -1;
+    // click-click connect: a port clicked (not dragged) carries a pipe until the next click
+    bool clickLink = false;
+    // backdrop styling popup (on create, or a double-click on its title)
+    std::string styleBackdrop;
+    bool openBackdropStyle = false;
 };
 
 // Roto / RotoPaint tools in the viewer (active while such a node's properties are open).
@@ -588,6 +598,9 @@ void graphCopy(App& app, bool cut);
 void graphPaste(App& app, UiState& ui);
 void graphDuplicate(App& app, bool branch, GraphState* dragCopies = nullptr);  // dragCopies: Alt+drag (copies in place, dragged)
 void graphAutoAlign(App& app, UiState& ui);
+void graphToggleStamps(App& app);
+// The node's postage stamp texture (GL name), when it shows one; false otherwise.
+bool graphStampTexture(App& app, const Node* n, unsigned* tex, int* w, int* h);  // Alt+T: a thumbnail on the selected nodes, or off
 void runNodeButton(App& app, UiState& ui, Node* n, const std::string& action);  // a knob button, as if clicked (tests)  // Alt+Shift+A: lay the selection out as a tidy tree, no overlaps
 void graphToggleBackdrop(App& app, Node* backdrop);  // collapse a backdrop to a node's size (with its nodes) / open it
 void graphToggleDisable(App& app);
