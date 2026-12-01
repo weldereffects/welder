@@ -46,6 +46,9 @@ public:
         // the viewed node's input range, or a range of the user's own.
         std::string timelineRange = "global";
         double customFirst = 1, customLast = 100;
+        // Context variables for ${name} in file paths: shot, sequence, version... (the environment's
+        // WELDER_<NAME> wins over these; see expandVars)
+        std::map<std::string, std::string> vars;
     } project;
     std::filesystem::path baseDir;  // relative file paths resolve against this
     std::vector<std::unique_ptr<Node>> nodes;
@@ -75,6 +78,10 @@ public:
     bool dependsOn(const Node* n, const Node* upstream) const;
     std::vector<Node*> nodesOfType(const std::string& type) const;
     std::string resolvePath(const std::string& p) const;
+    // ${name} in a path or text: the environment's WELDER_<NAME>, then the project's context
+    // variables, then the built-ins (comp: the script's name, version: its v###, user, date:
+    // YYYYMMDD, project), then the environment's own NAME. Unknown names stay as they are.
+    std::string expandVars(const std::string& s) const;
     // The file a new Write starts with: the comp's own name as an EXR sequence
     // (TGU_001_0069_comp_CAD_v006.weld -> "TGU_001_0069_comp_CAD_v006.####.exr",
     // relative, so it lands beside the comp / in the project dir). "" while unsaved.

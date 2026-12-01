@@ -994,6 +994,18 @@ static void drawPreferences(App& app, UiState& ui) {
                       "and so does holding the middle button and the left (a pen's button with its tip down) in the node graph.\n"
                       "Alt+left-drag still pans."))
         app.saveSettings();
+    {
+        static const char* navs[] = {"Maya style", "Blender style"};
+        int cur = app.nav3d == "blender" ? 1 : 0;
+        ImGui::SetNextItemWidth(160);
+        if (ImGui::Combo("3D viewer mouse", &cur, navs, 2)) {
+            app.nav3d = cur == 1 ? "blender" : "maya";
+            app.saveSettings();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Maya style: Alt+left orbits, Alt+middle pans, Alt+right zooms; a plain middle drag pans.\n"
+                              "Blender style: a middle drag orbits, Shift+middle pans, Ctrl+middle zooms (Alt+buttons still work).");
+    }
     if (kit::checkbox("Alt+drag cuts pipes", &app.altDragCuts,
                       "Alt+drag a stroke across pipes in the node graph to disconnect every pipe it crosses (one undo step).\n"
                       "Off: Alt+drag pans the graph. The middle mouse button always pans."))

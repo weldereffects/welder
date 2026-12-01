@@ -558,6 +558,33 @@ int main(int argc, char** argv) {
         cv.erase("post_count");
         CHECK_NEAR(params::evalCurve(cv, 95), 0.5, 1e-9);   // no count: forever
     });
+    test("context variables expand in paths", [] {
+        auto c = comp(json::array({{{"name", "C"}, {"type", "Constant"}}}));
+        c->project.vars["shot"] = "sh010";
+        c->scriptPath = "/tmp/sh010_comp_v007.weld";
+        CHECK(c->expandVars("/x/${shot}/${comp}_v${version}.exr") == "/x/sh010/sh010_comp_v007_v007.exr");
+        CHECK(c->expandVars("${nope}/a") == "${nope}/a");
+        CHECK(c->resolvePath("/r/${shot}.exr") == "/r/sh010.exr");
+    });
+    test("Write: also write a second file from the same render", [] {
+        auto dir = std::filesystem::temp_directory_path() / "welder_tests" / "also_write";
+        std::filesystem::create_directories(dir);
+        const std::string a = (dir / "a.####.exr").string(), b = (dir / "b.####.png").string();
+        auto c = comp(json::array({
+            {{"name", "C"}, {"type", "Constant"}, {"params", {{"color", {0.5, 0.25, 0.125, 1}}}}},
+            {{"name", "W"}, {"type", "Write"}, {"inputs", {"C"}}, {"params", {{"file", a}, {"also_write", b}}}},
+        }));
+        Engine e;
+        c->find("W")->execute(e, 3);
+        ExrFile ea = readImage((dir / "a.0003.exr").string());
+        ExrFile eb = readImage((dir / "b.0003.png").string());
+        CHECK(ea.image && eb.image);
+        if (ea.image && eb.image) {
+            CHECK_NEAR(px(ea.image, 5, 5, "R"), 0.5, 1e-3);
+            CHECK_NEAR(px(eb.image, 5, 5, "R"), 0.5, 0.01);  // (8-bit, sRGB encoded and read back to linear)
+        }
+        std::filesystem::remove_all(dir);
+    });
     test("merge over (premultiplied)", [] {
         auto c = comp(json::array({
             {{"name", "B"}, {"type", "Constant"}, {"params", {{"color", {0, 0, 1, 1}}}}},

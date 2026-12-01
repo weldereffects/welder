@@ -1457,10 +1457,18 @@ void drawViewer3DPane(App& app, UiState& ui, ImVec2 p0, ImVec2 size, bool intera
     // Without Alt a middle drag works like the node graph (issue #104, pens): it pans, middle + left
     // zooms, and holding Ctrl rotates. Preferences > Middle-drag zooms makes the plain drag zoom (#23).
     static bool graphNav = false;
+    static bool blenderNav = false;  // the Blender-style middle drag: orbit, Shift pans, Ctrl zooms
     if (hovered && !alt && s.nav == View3DState::Nav::None && ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) {
-        s.nav = app.middleDragZooms ? View3DState::Nav::Dolly : View3DState::Nav::Track;
-        graphNav = true;
+        if (app.nav3d == "blender") {
+            s.nav = io.KeyShift ? View3DState::Nav::Track : io.KeyCtrl ? View3DState::Nav::Dolly : View3DState::Nav::Tumble;
+            blenderNav = true;
+        } else {
+            s.nav = app.middleDragZooms ? View3DState::Nav::Dolly : View3DState::Nav::Track;
+            graphNav = true;
+        }
     }
+    if (s.nav == View3DState::Nav::None) blenderNav = false;
+    if (blenderNav && !ImGui::IsMouseDown(ImGuiMouseButton_Middle)) s.nav = View3DState::Nav::None;
     if (s.nav == View3DState::Nav::None) graphNav = false;
     if (s.nav != View3DState::Nav::None && interactive) {
         bool down = ImGui::IsMouseDown(ImGuiMouseButton_Left) || ImGui::IsMouseDown(ImGuiMouseButton_Middle) ||
@@ -1472,7 +1480,7 @@ void drawViewer3DPane(App& app, UiState& ui, ImVec2 p0, ImVec2 size, bool intera
             double dx = io.MouseDelta.x, dy = io.MouseDelta.y;
             View3DState::Nav nav = s.nav;
             // left + middle together dollies, like Maya
-            if (nav == View3DState::Nav::Tumble && ImGui::IsMouseDown(ImGuiMouseButton_Middle)) nav = View3DState::Nav::Dolly;
+            if (nav == View3DState::Nav::Tumble && ImGui::IsMouseDown(ImGuiMouseButton_Middle) && !blenderNav) nav = View3DState::Nav::Dolly;
             if (graphNav && ImGui::IsMouseDown(ImGuiMouseButton_Middle)) {
                 if (io.KeyCtrl) nav = View3DState::Nav::Tumble;
                 else if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) nav = View3DState::Nav::Dolly;

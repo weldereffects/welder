@@ -233,6 +233,10 @@ std::vector<NodeDef> build() {
                   Width(C("file_type", "file type", "exr", {"exr", "dpx", "tiff", "png", "jpeg", "targa", "bmp", "hdr", "mov", "mxf", "mkv", "avi", "mp4"}), 90),
                   Width(CS("colorspace", "Output Transform", "default", {"default", "working"}), 200),
                   Same(B("raw", "raw data", false)),
+                  [] { KnobDef k = File("also_write", "also write"); k.tip =
+                    "A second output from the same render (an EXR sequence and a QuickTime, say). Its type comes from its extension; "
+                    "a movie uses the codec settings below"; return k; }(),
+                  Width(CS("also_colorspace", "its Output Transform", "default", {"default", "working"}), 200),
                   Div("@ext Options"),
                   When(B("deep", "deep", false,
                          "Writes the input's deep samples (DeepRead, DeepMerge, ScanlineRender ...) as a deep scanline EXR: "
