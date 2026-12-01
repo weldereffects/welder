@@ -543,6 +543,21 @@ int main(int argc, char** argv) {
         Format f = c->find("R")->format(e, 1);
         CHECK(f.width == 320 && f.height == 180);
     });
+    test("curves: loop / ping-pong repeat counts, then hold", [] {
+        json cv = {{"keys", json::array({json::array({0, 0}), json::array({10, 1})})}, {"interp", "linear"}, {"post", "loop"}, {"post_count", 2}};
+        CHECK_NEAR(params::evalCurve(cv, 15), 0.5, 1e-9);   // first repeat
+        CHECK_NEAR(params::evalCurve(cv, 25), 0.5, 1e-9);   // second
+        CHECK_NEAR(params::evalCurve(cv, 40), 1.0, 1e-6);   // after: holds where the last repeat ended
+        cv["post"] = "pingpong";
+        CHECK_NEAR(params::evalCurve(cv, 15), 0.5, 1e-9);
+        CHECK_NEAR(params::evalCurve(cv, 40), 1.0, 1e-6);   // two repeats: back, then forth again
+        cv["pre"] = "loop";
+        cv["pre_count"] = 1;
+        CHECK_NEAR(params::evalCurve(cv, -5), 0.5, 1e-9);
+        CHECK_NEAR(params::evalCurve(cv, -30), 0.0, 1e-9);
+        cv.erase("post_count");
+        CHECK_NEAR(params::evalCurve(cv, 95), 0.5, 1e-9);   // no count: forever
+    });
     test("merge over (premultiplied)", [] {
         auto c = comp(json::array({
             {{"name", "B"}, {"type", "Constant"}, {"params", {{"color", {0, 0, 1, 1}}}}},
