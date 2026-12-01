@@ -79,6 +79,7 @@ add_library(strata_core STATIC
   src/core/Expr.cpp
   src/core/NkExport.cpp
   src/core/Comp.cpp
+  src/core/Audio.cpp
   src/core/NetPath.cpp
   src/io/ExrIO.cpp
   src/io/ImageIO.cpp
@@ -458,6 +459,7 @@ if(STRATA_BUILD_UI)
     src/ui/McpService.cpp
     src/ui/ScriptEditor.cpp
     src/ui/Timeline.cpp
+    src/ui/AudioTracks.cpp
     src/ui/PanelKit.cpp
     src/ui/FileBrowser.cpp
     src/ui/ProjectPanel.cpp

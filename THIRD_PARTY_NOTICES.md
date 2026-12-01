@@ -26,6 +26,7 @@ licence texts are in the `licenses/` folder next to this file.
 | nlohmann/json | | MIT | `licenses/nlohmann-json.txt` |
 | ufbx (FBX import) | 0.21.3 | MIT or public domain (either) | `licenses/ufbx.txt` |
 | stb_image, stb_image_write | 2.30 | Public domain or MIT (either) | in the headers, `third_party/stb` |
+| miniaudio | 0.11.21 | Public domain or MIT No Attribution (either) | `third_party/miniaudio` |
 | Vulkan headers | 1.3.275 | Apache-2.0 or MIT | headers only; Vulkan is loaded at run time |
 | NVIDIA nv-codec-headers (FFmpeg's NVENC loader) | 12.1.14.0 | MIT | `licenses/nv-codec-headers.txt` |
 | AMD AMF headers (FFmpeg's AMF encoder) | 1.4.36 | MIT | `licenses/AMF.txt` |

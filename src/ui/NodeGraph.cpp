@@ -15,6 +15,7 @@
 #include "core/Brand.h"
 #include "core/Crash.h"
 #include "App.h"
+#include "core/Audio.h"
 #include "GL.h"
 #include "Panels.h"
 #include "core/NetPath.h"
@@ -858,6 +859,7 @@ void graphDropFiles(App& app, UiState& ui, const std::vector<std::string>& paths
             return;  // a folder's other files: ignored
         } else if (e == ".nk" || e == ".nkind" || e == ".nknc") nkFiles.push_back(p);
         else if (brand::isCompFile(p)) comps.push_back(p);
+        else if (audio::isAudioFile(p)) addAudioTrack(app, p);  // a sound: onto the timeline
         else if (e == ".obj") make.push_back({"ReadGeo", {{"file", p}}});
         else if (e == ".ply") make.push_back({"ReadSplat", {{"file", p}}});
         else if (luts.count(e)) make.push_back({"OCIOFileTransform", {{"file", p}}});

@@ -49,6 +49,14 @@ public:
         // Context variables for ${name} in file paths: shot, sequence, version... (the environment's
         // WELDER_<NAME> wins over these; see expandVars)
         std::map<std::string, std::string> vars;
+        // Audio on the timeline (src/core/Audio.h): played in sync while the viewer plays forwards
+        struct AudioTrack {
+            std::string path;     // wav / flac / mp3 (resolved like any file path)
+            double start = 1;     // the frame the sound's first sample lines up with
+            double gainDb = 0;
+            bool mute = false;
+        };
+        std::vector<AudioTrack> audio;
     } project;
     std::filesystem::path baseDir;  // relative file paths resolve against this
     std::vector<std::unique_ptr<Node>> nodes;

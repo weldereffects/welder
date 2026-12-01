@@ -88,6 +88,16 @@ std::unique_ptr<Comp> Comp::fromJson(const json& j, const std::filesystem::path&
         if (p.contains("context") && p["context"].is_object())
             for (auto& [k, v] : p["context"].items())
                 if (v.is_string()) c->project.vars[k] = v.get<std::string>();
+        if (p.contains("audio") && p["audio"].is_array())
+            for (const json& a : p["audio"]) {
+                if (!a.is_object() || !a.contains("path")) continue;
+                Project::AudioTrack t;
+                t.path = a.value("path", "");
+                t.start = a.value("start", 1.0);
+                t.gainDb = a.value("gain_db", 0.0);
+                t.mute = a.value("mute", false);
+                c->project.audio.push_back(std::move(t));
+            }
         if (p.contains("color") && p["color"].is_object()) {
             const json& cm = p["color"];
             c->project.ocioConfig = cm.value("config", c->project.ocioConfig);
@@ -221,6 +231,16 @@ json Comp::toJson() const {
     if (project.proxyScale != 0.5) p["proxy_scale"] = project.proxyScale;
     if (!project.projectDir.empty()) p["project_directory"] = project.projectDir;
     if (!project.vars.empty()) p["context"] = project.vars;
+    if (!project.audio.empty()) {
+        json a = json::array();
+        for (const auto& t : project.audio) {
+            json e = {{"path", t.path}, {"start", t.start}};
+            if (t.gainDb != 0) e["gain_db"] = t.gainDb;
+            if (t.mute) e["mute"] = true;
+            a.push_back(std::move(e));
+        }
+        p["audio"] = std::move(a);
+    }
     p["color"] = {{"config", project.ocioConfig}, {"working", project.workingSpace}, {"integer", project.integerSpace},
                   {"display", project.viewerDisplay}, {"view", project.viewerView}};
     if (project.hasInOut) p["in_out"] = {project.inPoint, project.outPoint};

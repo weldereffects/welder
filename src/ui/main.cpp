@@ -2218,6 +2218,7 @@ int main(int argc, char** argv) {
         drawDialogs(app, ui);
         mark("dialogs");
         tickPlayback(app, ui);
+        tickAudio(app, ui);
         handleHotkeys(app, ui);
         mark("playback and hotkeys");
         ui.hoverPanel = ui.hoverNext;

@@ -245,6 +245,9 @@ void drawProjectPanel(App& app, UiState& ui, bool* keepOpen) {
         }
     }
 
+    ImGui::SeparatorText("audio");
+    drawAudioSection(app, ui);
+
     ImGui::SeparatorText("color (OpenColorIO)");
     {
         std::string cfg = color::configOf(&c);

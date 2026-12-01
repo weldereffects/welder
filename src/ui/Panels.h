@@ -543,6 +543,8 @@ struct UiState {
     int timeFormat = 0;
     int frameIncrement = 10;
     double measuredFps = 0, lastAdvance = 0;
+    float audioLaneH = 34;   // the timeline's audio lanes (drag a lane's bottom edge)
+    bool audioMute = false;  // Project > audio > mute all
     // Window name for a panel. A maximized panel is drawn as a separate floating
     // window so the docked layout stays exactly as it was.
     std::string win(const char* panel) const {
@@ -580,6 +582,13 @@ void keepDockResizable();
 void drawCurveEditor(App& app, UiState& ui);
 void drawDopeSheet(App& app, UiState& ui);
 void tickPlayback(App& app, UiState& ui);
+// Audio tracks (AudioTracks.cpp): kept in sync with playback; lanes under the timeline; the Project panel's section
+void tickAudio(App& app, UiState& ui);
+void addAudioTrack(App& app, const std::string& path);
+float audioLanesHeight(const App& app, const UiState& ui);
+void drawAudioLanes(App& app, UiState& ui, ImVec2 labelPos, float labelW, float x0, float x1, float y, int first, int last,
+                    float margin);
+void drawAudioSection(App& app, UiState& ui);
 void drawNodeGraph(App& app, UiState& ui);
 void drawProperties(App& app, UiState& ui);
 void openFloatPanel(App& app, UiState& ui, const std::string& name);  // issue #25

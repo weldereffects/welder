@@ -230,9 +230,13 @@ std::vector<double> openKeys(App& app, const UiState& ui) {
 
 }  // namespace
 
+namespace {
+float gAudioExtra = 0;  // the audio lanes' height (AudioTracks.cpp), as of the last timeline drawn
+}
+
 float timelineHeight() {
     const ImGuiStyle& st = ImGui::GetStyle();
-    return std::round(6 * 2 + rulerHeight() + st.ItemSpacing.y + ImGui::GetFrameHeight());
+    return std::round(6 * 2 + rulerHeight() + st.ItemSpacing.y + ImGui::GetFrameHeight() + gAudioExtra);
 }
 
 // Called before the dockspace each frame: the timeline's node keeps its height when the
@@ -298,6 +302,7 @@ void lockTimelineHeight() {
 }
 
 void drawTimeline(App& app, UiState& ui) {
+    gAudioExtra = audioLanesHeight(app, ui);  // audio lanes make it taller
     // floating: the same fixed height; under a maximized viewer: that plus its title bar
     const float H = timelineHeight() + (ui.maximized == "Viewer" ? ImGui::GetFrameHeight() : 0.0f);
     ImGui::SetNextWindowSizeConstraints(ImVec2(160, H), ImVec2(FLT_MAX, FLT_MAX));  // at least tall enough; taller when dragged
@@ -681,6 +686,9 @@ void drawTimeline(App& app, UiState& ui) {
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip(c.project.hasInOut ? "%d frames (in / out: %d)" : "%d frames", last - first + 1, outF - inF + 1);
     }
+    // audio lanes, lined up with the ruler
+    if (gAudioExtra > 0)
+        drawAudioLanes(app, ui, origin, fieldW, r0.x, r0.x + rw, y2 + ImGui::GetFrameHeight() + st.ItemSpacing.y, first, last, margin);
     ImGui::End();
 }
 

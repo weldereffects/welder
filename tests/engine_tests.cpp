@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "core/Comp.h"
+#include "core/Audio.h"
 #include "core/Studio.h"
 #include "core/DiskCache.h"
 #include "core/Expr.h"
@@ -565,6 +566,55 @@ int main(int argc, char** argv) {
         CHECK(c->expandVars("/x/${shot}/${comp}_v${version}.exr") == "/x/sh010/sh010_comp_v007_v007.exr");
         CHECK(c->expandVars("${nope}/a") == "${nope}/a");
         CHECK(c->resolvePath("/r/${shot}.exr") == "/r/sh010.exr");
+    });
+    test("audio: a WAV decodes, its peaks and the mix line up with time, tracks save", [] {
+        auto dir = std::filesystem::temp_directory_path() / "welder_tests" / "audio";
+        std::filesystem::create_directories(dir);
+        const auto wav = dir / "tone.wav";
+        {  // 1 s of 16-bit mono at 8 kHz: silent for the first half, then a square wave at half scale
+            const int rate = 8000, n = rate;
+            std::ofstream o(wav, std::ios::binary);
+            auto u32 = [&](uint32_t v) { o.write((const char*)&v, 4); };
+            auto u16 = [&](uint16_t v) { o.write((const char*)&v, 2); };
+            o.write("RIFF", 4); u32(36 + n * 2); o.write("WAVEfmt ", 8); u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16);
+            o.write("data", 4); u32(n * 2);
+            for (int i = 0; i < n; ++i) u16((uint16_t)(int16_t)(i < n / 2 ? 0 : ((i / 20) % 2 ? 16384 : -16384)));
+        }
+        std::string err;
+        auto clip = audio::load(wav, &err);
+        CHECK(clip != nullptr);
+        if (!clip) { std::printf("  %s\n", err.c_str()); return; }
+        CHECK(clip->rate == 8000 && clip->channels == 1 && clip->frames() == 8000);
+        CHECK_NEAR(clip->seconds(), 1.0, 1e-9);
+        CHECK(audio::peak(*clip, 0.0, 0.45) < 1e-4);
+        CHECK_NEAR(audio::peak(*clip, 0.6, 0.7), 0.5, 1e-3);
+        // the mix: silent before the clip starts and in its quiet half, the tone (both channels) after
+        std::vector<audio::Player::Source> src{{clip, 2.0, 1.0f}};
+        std::vector<float> out(2 * 64);
+        audio::Player::mix(src, 1.0, 48000, out.data(), 64);
+        CHECK(*std::max_element(out.begin(), out.end()) == 0.0f);
+        audio::Player::mix(src, 2.8, 48000, out.data(), 64);
+        float m = 0;
+        for (float v : out) m = std::max(m, std::fabs(v));
+        CHECK_NEAR(m, 0.5, 1e-3);
+        CHECK(out[0] == out[1]);  // mono plays on both sides
+        // tracks save and load with the comp
+        auto c = comp(json::array({{{"name", "C"}, {"type", "Constant"}}}));
+        Comp::Project::AudioTrack t;
+        t.path = wav.string();
+        t.start = 12;
+        t.gainDb = -6;
+        c->project.audio.push_back(t);
+        auto c2 = Comp::fromJson(c->toJson(), dir);
+        CHECK(c2->project.audio.size() == 1);
+        if (!c2->project.audio.empty()) {
+            CHECK(c2->project.audio[0].path == wav.string());
+            CHECK(c2->project.audio[0].start == 12);
+            CHECK(c2->project.audio[0].gainDb == -6);
+            CHECK(!c2->project.audio[0].mute);
+        }
+        CHECK(audio::isAudioFile("a/B.WAV") && audio::isAudioFile("x.mp3") && !audio::isAudioFile("x.exr"));
+        std::filesystem::remove_all(dir);
     });
     test("Write: also write a second file from the same render", [] {
         auto dir = std::filesystem::temp_directory_path() / "welder_tests" / "also_write";
