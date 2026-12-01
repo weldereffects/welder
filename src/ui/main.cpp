@@ -1472,7 +1472,18 @@ int main(int argc, char** argv) {
                 const int step = (frameCount - start) / per, k = (frameCount - start) % per;
                 const std::string& t = toks[step];
                 const size_t eq = t.find('=');
-                const std::string what = t.substr(0, eq), arg = eq == std::string::npos ? "" : t.substr(eq + 1);
+                std::string what = t.substr(0, eq), arg = eq == std::string::npos ? "" : t.substr(eq + 1);
+                // gclick / gdclick / grclick / gctrlclick / gshiftclick=x,y: the same, at a node graph point
+                if (what.size() > 1 && what[0] == 'g' && (what.substr(1) == "click" || what.substr(1) == "dclick" || what.substr(1) == "rclick" ||
+                                                          what.substr(1) == "ctrlclick" || what.substr(1) == "shiftclick")) {
+                    float gx = 0, gy = 0;
+                    std::sscanf(arg.c_str(), "%f,%f", &gx, &gy);
+                    const GraphState& g = ui.graph;
+                    char sb[64];
+                    std::snprintf(sb, sizeof sb, "%f,%f", g.canvasOrigin.x + (gx - g.pan.x) * g.zoom, g.canvasOrigin.y + (gy - g.pan.y) * g.zoom);
+                    what = what.substr(1);
+                    arg = sb;
+                }
                 if (k == 0) {
                     if (what == "at") {
                         float x = 0, y = 0;

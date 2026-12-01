@@ -102,6 +102,16 @@ struct ViewerState {
     std::string deepNode;
     bool deepAsked = false;
     DeepPtr deepAt;
+    // Shift+O: pixels outside the format shown (overscan) or hidden
+    bool overscan = true;
+    // D: this node twice, beside itself (1) or above (2), the second copy in its own channels
+    // (Shift+D: channelB, -1 = as the first); also B's channels when comparing side by side
+    int dual = 0;
+    int channelB = -1;
+    // Pixel Analyzer (its panel open: Shift+Ctrl+drag a box in the viewer)
+    Box analyzeBox;  // full-res pixels
+    bool analyzeDrag = false;
+    ImVec2 analyzeStart;
 };
 
 // The Viewer's 3D mode (Tab): Maya-style navigation and manipulators.
@@ -440,6 +450,8 @@ struct UiState {
         bool spaceToggle = false;   // Space was pressed there (the panel consumes it)
     } imageGen;
     ViewerState viewer;
+    bool showScopes = false, showAnalyzer = false;  // Viewer > Scopes / Pixel Analyzer panels
+    int scopeMode = 0;                              // 0 waveform, 1 RGB parade, 2 vectorscope, 3 histogram
     CurveEditorState curves;
     DopeSheetState dope;
     GraphState graph;
@@ -750,6 +762,8 @@ std::string graphPortsText(App& app, const std::string& node);
 
 bool typingInText();
 void viewerUpload(ViewerState& v);  // rebuild the display texture
+void drawScopesPanel(App& app, UiState& ui);    // Viewer > Scopes (the active viewer's image)
+void drawAnalyzerPanel(App& app, UiState& ui);  // Viewer > Pixel Analyzer
 void viewerFit(ViewerState& v, ImVec2 size);
 // Make `name` the active viewer: its panel's state moves into ui.viewer, it drives the main render.
 void activateViewer(App& app, UiState& ui, const std::string& name);

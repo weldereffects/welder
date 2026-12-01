@@ -2898,7 +2898,7 @@ void drawNodeGraph(App& app, UiState& ui) {
                 g.drag = GraphState::Drag::FromInput;
                 g.dragNode = hoverHandle->node->name;
                 g.dragInput = hoverHandle->input;
-            } else if (EdgeHit e = edgeAt(io.MousePos); e.node && !io.KeyCtrl && !io.KeyShift &&
+            } else if (EdgeHit e = edgeAt(io.MousePos); e.node && !(e.bottom && e.node == hoverOut) && !io.KeyCtrl && !io.KeyShift &&
                                                          !ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
                 g.drag = e.bottom ? GraphState::Drag::FromOutput : GraphState::Drag::FromInput;
                 g.dragNode = e.node->name;

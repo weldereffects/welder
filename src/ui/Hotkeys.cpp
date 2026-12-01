@@ -100,6 +100,11 @@ const std::vector<Shortcut>& shortcuts() {
         {"Viewer", "Ctrl+1-9, Ctrl+0 / Alt+1-9, Alt+0", "zoom presets", true},
         {"Viewer", ", / .", "gain down / up", true},
         {"Viewer", "Q", "show / hide all overlays: roto shapes, transform handles, trackers, format and bbox", true},
+        {"Viewer", "Shift+O", "overscan: show or hide the pixels outside the format box", true},
+        {"Viewer", "D", "dual view: the image twice, side by side, then stacked, then off", true},
+        {"Viewer", "Shift+D", "dual view: cycle the second copy's channels (also B's when comparing side by side)", true},
+        {"Viewer", "Shift+Ctrl+drag", "pixel analyzer region (with Analyze on in the toolbar)", true},
+        {"Viewer", "Shift+rotate", "rotation handles snap to 5 degree steps", true},
         {"Viewer", "S", "viewer settings", true},
         {"Viewer", "P", "pause updates", true},
         {"Viewer", "U", "update once while paused", true},
@@ -446,6 +451,9 @@ void handleHotkeys(App& app, UiState& ui) {
         if (key(ImGuiKey_Comma, false, false, false, true)) { v.fstop -= 0.5f; return; }
         if (key(ImGuiKey_Period, false, false, false, true)) { v.fstop += 0.5f; return; }
         if (key(ImGuiKey_Q)) { v.overlays = !v.overlays; return; }
+        if (key(ImGuiKey_O, false, true)) { v.overscan = !v.overscan; return; }
+        if (key(ImGuiKey_D)) { v.dual = (v.dual + 1) % 3; v.fitPending = true; return; }
+        if (key(ImGuiKey_D, false, true)) { v.channelB = v.channelB >= 5 ? -1 : v.channelB + 1; return; }
         if (key(ImGuiKey_S)) { v.openSettings = true; return; }
         if (key(ImGuiKey_P)) { app.viewPaused = !app.viewPaused; if (!app.viewPaused) app.requestView(); return; }
         if (key(ImGuiKey_U)) { app.requestView(true); return; }

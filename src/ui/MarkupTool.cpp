@@ -30,8 +30,9 @@ namespace fs = std::filesystem;
 
 namespace {
 
-enum class Tool { Select, Paint, Box, Circle, Text };
-const char* kToolNames[] = {"Select", "Paint", "Box", "Circle", "Text"};
+enum class Tool { Select, Paint, Box, Circle, Text, Line, Arrow };
+constexpr int kToolCount = 7;
+const char* kToolNames[] = {"Select", "Paint", "Box", "Circle", "Text", "Line", "Arrow"};
 
 // The settings new items get (for the session, shared by every Markup).
 struct Brush {
@@ -403,7 +404,7 @@ void drawMarkupToolbar(App& app, UiState&) {
     if (!n) return;
     syncNode(app, n);
     ImGui::PushID("markup_tools");
-    for (int t = 0; t < 5; ++t) {
+    for (int t = 0; t < kToolCount; ++t) {
         if (t) ImGui::SameLine(0, 2);
         const bool on = (int)gM.tool == t;
         if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(kit::accent()));
@@ -512,6 +513,8 @@ void drawMarkupViewer(App& app, UiState&, ImDrawList* dl, ImVec2 p0, ImVec2 p1, 
                     break;
                 case Tool::Box:
                 case Tool::Circle:
+                case Tool::Line:
+                case Tool::Arrow:
                     gM.drag = MarkupState::Drag::Shape;
                     gM.start = gM.last = mi;
                     break;
@@ -561,6 +564,31 @@ void drawMarkupViewer(App& app, UiState&, ImDrawList* dl, ImVec2 p0, ImVec2 p1, 
         }
         case MarkupState::Drag::Shape: {
             ImVec2 b = mi;
+            if (gM.tool == Tool::Line || gM.tool == Tool::Arrow) {  // a straight line (Shift: 45 degree steps)
+                if (io.KeyShift) {
+                    const float dx = b.x - gM.start.x, dy = b.y - gM.start.y, len = std::hypot(dx, dy);
+                    const float a = std::round(std::atan2(dy, dx) / 0.78539816f) * 0.78539816f;
+                    b = ImVec2(gM.start.x + len * std::cos(a), gM.start.y + len * std::sin(a));
+                }
+                json it = newItem("stroke", items);
+                it["points"] = {{r2(gM.start.x), r2(gM.start.y)}, {r2(b.x), r2(b.y)}};
+                if (gM.tool == Tool::Arrow) it["arrow"] = true;
+                std::vector<ImVec2> sp;
+                for (auto& p : markup::strokePoints(it)) sp.push_back(xf.toScreen(p[0], p[1]));
+                const float w = std::max(1.0f, gBrush.strokeWidth * xf.zoom);
+                if (sp.size() > 1) dl->AddPolyline(sp.data(), (int)sp.size(), brushCol, 0, w);
+                if (!down) {
+                    gM.drag = MarkupState::Drag::None;
+                    const ImVec2 s0 = xf.toScreen(gM.start.x, gM.start.y);
+                    if (std::hypot(mouse.x - s0.x, mouse.y - s0.y) >= 3) addItem(app, n, it);
+                    else {
+                        const int hit = pick(items, mouse, xf, gM.sel);
+                        setSel(hit);
+                        if (hit >= 0) brushFromItem(items[hit]);
+                    }
+                }
+                break;
+            }
             if (io.KeyShift) {  // square / round
                 const float d = std::max(std::fabs(b.x - gM.start.x), std::fabs(b.y - gM.start.y));
                 b = ImVec2(gM.start.x + (b.x >= gM.start.x ? d : -d), gM.start.y + (b.y >= gM.start.y ? d : -d));
@@ -685,6 +713,8 @@ void drawMarkupViewer(App& app, UiState&, ImDrawList* dl, ImVec2 p0, ImVec2 p1, 
                        : gM.tool == Tool::Paint  ? "MARKUP paint: drag to draw"
                        : gM.tool == Tool::Box    ? "MARKUP box: drag (Shift: square)"
                        : gM.tool == Tool::Circle ? "MARKUP circle: drag (Shift: round)"
+                       : gM.tool == Tool::Line   ? "MARKUP line: drag (Shift: 45 degree steps)"
+                       : gM.tool == Tool::Arrow  ? "MARKUP arrow: drag from tail to tip (Shift: 45 degree steps)"
                                                  : "MARKUP text: click where it goes and type (click a text to retype it)";
     dl->AddText(ImVec2(p0.x + 10, p1.y - 22), IM_COL32(255, 170, 150, 255), hint);
     dl->PopClipRect();
@@ -710,7 +740,7 @@ bool markupHotkeys(App& app, UiState&) {
 // UI tests (STRATA_TEST_MARKUP): where an image position is on screen, pick a tool by name.
 ImVec2 markupTestScreen(double x, double y) { return gLastXf.toScreen(x, y); }
 void markupTestTool(const std::string& name) {
-    for (int t = 0; t < 5; ++t)
+    for (int t = 0; t < kToolCount; ++t)
         if (name == kToolNames[t]) gM.tool = (Tool)t;
 }
 int markupTestSelected() { return gM.sel; }

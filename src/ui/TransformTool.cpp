@@ -301,7 +301,7 @@ void drawTransformViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec
         case Transform2DState::Drag::Rotate: {
             double a0 = std::atan2(st.startImg.y - ccy, st.startImg.x - ccx), a1 = std::atan2(mi.y - ccy, mi.x - ccx);
             double da = std::remainder((a1 - a0) * 180 / M_PI, 360.0);
-            writeParam(app, name, "rotate", 1, -1, st.r0 + da, f, {0});
+            writeParam(app, name, "rotate", 1, -1, io.KeyShift ? std::round((st.r0 + da) / 5.0) * 5.0 : st.r0 + da, f, {0});  // Shift: 5-degree steps
             break;
         }
         case Transform2DState::Drag::Scale: {

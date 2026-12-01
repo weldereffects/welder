@@ -181,7 +181,7 @@ struct Ctx {
     Node* node;
     double frame;
     Format fmt;
-    std::string wideText;  // a text field's whole value to show under its row (Ctrl+double-click)
+    std::string wideText{};  // a text field's whole value to show under its row (Ctrl+double-click)
 };
 
 std::vector<double> defaults(const KnobDef& k, int n, const Format& f) {

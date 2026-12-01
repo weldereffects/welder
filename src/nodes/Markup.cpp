@@ -39,8 +39,24 @@ std::vector<P2> strokePts(const json& item) {
     if (!item.contains("points") || !item["points"].is_array()) return pts;
     for (const auto& p : item["points"])
         if (p.is_array() && p.size() >= 2 && p[0].is_number() && p[1].is_number()) pts.push_back({p[0].get<double>(), p[1].get<double>()});
+    // an arrow: a head at the last point, its barbs drawn as two more segments from the tip
+    if (item.value("arrow", false) && pts.size() >= 2) {
+        const P2 tip = pts.back(), from = pts[pts.size() - 2];
+        const double dx = tip.x - from.x, dy = tip.y - from.y, len = std::hypot(dx, dy);
+        if (len > 1e-6) {
+            const double w = std::max(0.5, item.contains("width") && item["width"].is_number() ? item["width"].get<double>() : 6.0);
+            const double head = std::min(len * 0.6, std::max(12.0, w * 4.0));
+            const double ux = dx / len, uy = dy / len, c = std::cos(0.45), s = std::sin(0.45);
+            const P2 l = {tip.x - head * (ux * c - uy * s), tip.y - head * (uy * c + ux * s)};
+            const P2 r = {tip.x - head * (ux * c + uy * s), tip.y - head * (uy * c - ux * s)};
+            pts.push_back(l);
+            pts.push_back(tip);
+            pts.push_back(r);
+        }
+    }
     return pts;
 }
+
 
 double lineWidth(const json& item) { return std::max(0.5, numOr(item, "width", item.value("kind", "") == "stroke" ? 6.0 : 4.0)); }
 
@@ -72,6 +88,12 @@ inline float lineCov(double d, double halfW) { return (float)std::clamp(halfW + 
 inline double span(double p, double lo, double hi) { return std::clamp(std::min(p + 0.5, hi) - std::max(p - 0.5, lo), 0.0, 1.0); }
 
 }  // namespace
+
+std::vector<std::array<double, 2>> strokePoints(const json& item) {
+    std::vector<std::array<double, 2>> out;
+    for (const P2& p : strokePts(item)) out.push_back({p.x, p.y});
+    return out;
+}
 
 std::array<double, 4> itemColor(const json& item) {
     std::array<double, 4> c = {1, 0, 0, 1};
