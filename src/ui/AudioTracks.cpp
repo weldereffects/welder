@@ -9,6 +9,7 @@
 #include "App.h"
 #include "Panels.h"
 #include "core/Audio.h"
+#include "nodes/NodeUtils.h"
 #include "imgui.h"
 
 namespace strata::ui {
@@ -224,6 +225,105 @@ void drawAudioSection(App& app, UiState& ui) {
     ImGui::SameLine();
     ImGui::Checkbox("mute all", &ui.audioMute);
     ImGui::TextDisabled("Plays while the viewer plays forwards. Dropping a sound file on the window adds it too.");
+}
+
+// ---------------------------------------------------------------- edit mode
+// The viewed shot (its play range) cut between the shots before and after it, as an AppendClip the
+// viewer shows with the timeline on its range. Leaving takes those nodes out and puts the view back.
+void toggleEditMode(App& app, UiState& ui) {
+    Comp& c = *app.comp;
+    if (ui.editMode) {
+        ui.editMode = false;
+        const std::string back = ui.editPrevViewed, range = ui.editPrevRange;
+        const bool io = ui.editPrevInOut;
+        app.checkpoint();
+        app.edit([range, io](Comp& cc) {
+            removeEditCut(cc);
+            cc.project.timelineRange = range;
+            cc.project.hasInOut = io;
+        });
+        if (!back.empty()) app.setViewed(back);
+        app.message("Edit mode off");
+        return;
+    }
+    if (c.project.editBefore.empty() && c.project.editAfter.empty()) {
+        app.message("Edit mode: add the shots before and after this one in Project > edit mode first");
+        return;
+    }
+    Node* cur = app.node(app.viewed);
+    if (!cur) {
+        app.message("Edit mode: view this shot's result first");
+        return;
+    }
+    auto [a, b] = app.playRange();
+    const std::string shot = app.viewed;
+    const double x = cur->ui.value("x", 0.0) + 300, y = cur->ui.value("y", 0.0);
+    ui.editPrevViewed = shot;
+    ui.editPrevRange = c.project.timelineRange;
+    ui.editPrevInOut = c.project.hasInOut;
+    std::string cut;
+    for (int k = 1; cut.empty(); ++k)
+        if (!app.node("EditCut" + std::to_string(k))) cut = "EditCut" + std::to_string(k);
+    app.checkpoint();
+    app.edit([shot, a = a, b = b, x, y, cut](Comp& cc) {
+        removeEditCut(cc);
+        if (!buildEditCut(cc, shot, a, b, x, y, cut).empty()) {
+            cc.project.timelineRange = "input";
+            cc.project.hasInOut = false;
+        }
+    });
+    ui.editMode = true;
+    app.setViewed(cut);
+    app.frame = 1;
+    app.requestView();
+    app.message("Edit mode: playing " + shot + " with the shots around it (Viewer > Edit Mode again to leave)");
+}
+
+void drawEditSection(App& app, UiState& ui) {
+    Comp& c = *app.comp;
+    for (int side = 0; side < 2; ++side) {
+        const auto& list = side == 0 ? c.project.editBefore : c.project.editAfter;
+        ImGui::PushID(side);
+        for (size_t i = 0; i < list.size(); ++i) {
+            ImGui::PushID((int)i);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled(side == 0 ? "before" : "after");
+            ImGui::SameLine(70);
+            ImGui::TextUnformatted(std::filesystem::path(list[i]).filename().string().c_str());
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", list[i].c_str());
+            ImGui::SameLine();
+            if (ImGui::SmallButton("x")) {
+                app.checkpoint();
+                app.edit([side, i](Comp& cc) {
+                    auto& l = side == 0 ? cc.project.editBefore : cc.project.editAfter;
+                    if (i < l.size()) l.erase(l.begin() + (long)i);
+                });
+            }
+            ImGui::PopID();
+        }
+        ImGui::PopID();
+    }
+    auto pick = [&](bool before) {
+        openFileDialog(ui, before ? "Shot before this one" : "Shot after this one", false, {}, [&app, before](const std::string& p) {
+            const std::string f = sequencePatternFor(p);
+            app.checkpoint();
+            app.edit([f, before](Comp& cc) { (before ? cc.project.editBefore : cc.project.editAfter).push_back(f); });
+        });
+    };
+    if (ImGui::SmallButton("+ shot before")) pick(true);
+    ImGui::SameLine();
+    if (ImGui::SmallButton("+ shot after")) pick(false);
+    ImGui::SameLine();
+    int h = c.project.editHandles;
+    ImGui::SetNextItemWidth(90);
+    ImGui::InputInt("frames of each (0 = all)", &h);
+    if (ImGui::IsItemDeactivatedAfterEdit() && h >= 0) {
+        app.checkpoint();
+        app.edit([h](Comp& cc) { cc.project.editHandles = h; });
+    }
+    if (ImGui::Button(ui.editMode ? "Leave edit mode" : "Play in edit mode")) toggleEditMode(app, ui);
+    ImGui::SameLine();
+    ImGui::TextDisabled("the viewed shot's play range, cut between these (Viewer > Edit Mode)");
 }
 
 }  // namespace strata::ui

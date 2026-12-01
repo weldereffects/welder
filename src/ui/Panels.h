@@ -545,6 +545,10 @@ struct UiState {
     double measuredFps = 0, lastAdvance = 0;
     float audioLaneH = 34;   // the timeline's audio lanes (drag a lane's bottom edge)
     bool audioMute = false;  // Project > audio > mute all
+    // Edit mode (Viewer > Edit Mode): the viewed shot cut between its neighbours; what to go back to
+    bool editMode = false;
+    std::string editPrevViewed, editPrevRange;
+    bool editPrevInOut = false;
     // Window name for a panel. A maximized panel is drawn as a separate floating
     // window so the docked layout stays exactly as it was.
     std::string win(const char* panel) const {
@@ -589,6 +593,9 @@ float audioLanesHeight(const App& app, const UiState& ui);
 void drawAudioLanes(App& app, UiState& ui, ImVec2 labelPos, float labelW, float x0, float x1, float y, int first, int last,
                     float margin);
 void drawAudioSection(App& app, UiState& ui);
+// Edit mode (AudioTracks.cpp): play the viewed shot with the shots before and after it (Project > edit mode)
+void toggleEditMode(App& app, UiState& ui);
+void drawEditSection(App& app, UiState& ui);
 void drawNodeGraph(App& app, UiState& ui);
 void drawProperties(App& app, UiState& ui);
 void openFloatPanel(App& app, UiState& ui, const std::string& name);  // issue #25

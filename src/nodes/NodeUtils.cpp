@@ -1,4 +1,5 @@
 #include "NodeUtils.h"
+#include "../core/Comp.h"
 #include "../core/Parallel.h"
 #include "../gpu/Gpu.h"
 
@@ -389,6 +390,51 @@ std::optional<std::pair<double, double>> nodeFrameRange(Node* n) {
         return r;
     };
     return rec(n);
+}
+
+
+std::string buildEditCut(Comp& c, const std::string& shot, double first, double last, double x, double y,
+                         const std::string& cutName) {
+    Node* cur = c.find(shot);
+    const auto& pr = c.project;
+    if (!cur || (pr.editBefore.empty() && pr.editAfter.empty())) return "";
+    auto uniq = [&](const std::string& base) {
+        for (int k = 1;; ++k)
+            if (!c.find(base + std::to_string(k))) return base + std::to_string(k);
+    };
+    auto mark = [&](double dx, double dy) { return json{{"x", x + dx}, {"y", y + dy}, {"edit_mode", true}}; };
+    std::vector<Node*> clips;
+    const int h = std::max(0, pr.editHandles);
+    auto neighbour = [&](const std::string& file, bool before, double dx) {
+        Node* r = c.addNode("Read", uniq(before ? "EditBefore" : "EditAfter"), {{"file", file}}, mark(dx, 0));
+        updateReadRange(r);
+        r->paramsChanged();
+        Node* out = r;
+        auto rr = nodeFrameRange(r);
+        if (h > 0 && rr && rr->second - rr->first + 1 > h) {  // only the frames next to the cut
+            const double a = before ? rr->second - h + 1 : rr->first, b = before ? rr->second : rr->first + h - 1;
+            out = c.addNode("FrameRange", uniq("EditTrim"), {{"first_frame", a}, {"last_frame", b}}, mark(dx, 90));
+            c.setInput(out, 0, r);
+        }
+        clips.push_back(out);
+    };
+    double dx = 0;
+    for (const auto& f : pr.editBefore) neighbour(c.resolvePath(f), true, (dx += 130) - 130);
+    Node* sh = c.addNode("FrameRange", uniq("EditShot"), {{"first_frame", first}, {"last_frame", last}}, mark(dx, 90));
+    c.setInput(sh, 0, cur);
+    clips.push_back(sh);
+    dx += 130;
+    for (const auto& f : pr.editAfter) neighbour(c.resolvePath(f), false, (dx += 130) - 130);
+    Node* cut = c.addNode("AppendClip", !cutName.empty() && !c.find(cutName) ? cutName : uniq("EditCut"), {{"firstFrame", 1}}, mark(dx * 0.5 - 65, 200));
+    for (size_t i = 0; i < clips.size(); ++i) c.setInput(cut, (int)i, clips[i]);
+    return cut->name;
+}
+
+void removeEditCut(Comp& c) {
+    std::vector<Node*> gone;
+    for (auto& n : c.nodes)
+        if (n->ui.value("edit_mode", false)) gone.push_back(n.get());
+    for (Node* n : gone) c.removeNode(n);
 }
 
 }  // namespace strata

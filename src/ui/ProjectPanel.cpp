@@ -245,6 +245,9 @@ void drawProjectPanel(App& app, UiState& ui, bool* keepOpen) {
         }
     }
 
+    ImGui::SeparatorText("edit mode");
+    drawEditSection(app, ui);
+
     ImGui::SeparatorText("audio");
     drawAudioSection(app, ui);
 

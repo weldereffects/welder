@@ -483,6 +483,8 @@ void drawMenuBar(App& app, UiState& ui) {
         ImGui::MenuItem("Overlays", "Q", &ui.viewer.overlays);
         bool paused = app.viewPaused;
         if (ImGui::MenuItem("Pause", "P", paused)) app.viewPaused = !paused;
+        if (ImGui::MenuItem("Edit Mode", nullptr, ui.editMode)) toggleEditMode(app, ui);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Play the viewed shot with the shots before and after it (Project > edit mode)");
         ImGui::Separator();
         if (ImGui::BeginMenu("Compare (A / B)")) {
             Node* vn = app.viewerNode();
@@ -1522,7 +1524,7 @@ static void drawMatchProject(App& app, UiState& ui) {
     if (app.matchArmed && app.comp) {
         Node* first = nullptr;
         for (auto& n : app.comp->nodes)
-            if (n->type == "Read" && !n->params.str("file", "").empty()) {
+            if (n->type == "Read" && !n->params.str("file", "").empty() && !n->ui.value("edit_mode", false)) {  // (not edit mode's)
                 first = n.get();
                 break;
             }

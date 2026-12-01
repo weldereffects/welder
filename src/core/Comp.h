@@ -57,6 +57,10 @@ public:
             bool mute = false;
         };
         std::vector<AudioTrack> audio;
+        // Edit mode: the shots cut before and after this one (movies / sequences), played around it.
+        // handles: how many of their frames to show next to the cut (0 = all of them)
+        std::vector<std::string> editBefore, editAfter;
+        int editHandles = 24;
     } project;
     std::filesystem::path baseDir;  // relative file paths resolve against this
     std::vector<std::unique_ptr<Node>> nodes;

@@ -616,6 +616,42 @@ int main(int argc, char** argv) {
         CHECK(audio::isAudioFile("a/B.WAV") && audio::isAudioFile("x.mp3") && !audio::isAudioFile("x.exr"));
         std::filesystem::remove_all(dir);
     });
+    test("edit mode: the shot cut between the shots before and after it", [] {
+        auto dir = std::filesystem::temp_directory_path() / "welder_tests" / "editcut";
+        std::filesystem::create_directories(dir);
+        auto shotFiles = [&](const std::string& stem, int a, int b, std::vector<double> col) {
+            auto src = comp(json::array({{{"name", "K"}, {"type", "Constant"}, {"params", {{"color", col}}}}}));
+            ImagePtr im = render(*src, "K");
+            for (int f = a; f <= b; ++f) {
+                char nm[64];
+                std::snprintf(nm, sizeof nm, "%s.%04d.exr", stem.c_str(), f);
+                writeImage((dir / nm).string(), *im, src->format);
+            }
+            return (dir / (stem + ".####.exr")).string();
+        };
+        const std::string before = shotFiles("before", 1, 30, {1, 0, 0, 1}), after = shotFiles("after", 101, 130, {0, 0, 1, 1});
+        auto c = comp(json::array({{{"name", "C"}, {"type", "Constant"}, {"params", {{"color", {0, 1, 0, 1}}}}}}));
+        c->project.editBefore = {before};
+        c->project.editAfter = {after};
+        c->project.editHandles = 10;
+        const std::string cut = buildEditCut(*c, "C", 5, 24, 0, 0, "EditCut1");
+        CHECK(cut == "EditCut1");
+        auto r = nodeFrameRange(c->find(cut));
+        CHECK(r && r->first == 1 && r->second == 40);  // 10 before + 20 of the shot + 10 after
+        CHECK_NEAR(px(render(*c, cut, 3), 2, 2, "R"), 1, 1e-4);   // the end of the shot before
+        CHECK_NEAR(px(render(*c, cut, 15), 2, 2, "G"), 1, 1e-4);  // this shot
+        CHECK_NEAR(px(render(*c, cut, 35), 2, 2, "B"), 1, 1e-4);  // the start of the shot after
+        // the cut's nodes are marked, and go again
+        size_t marked = 0;
+        for (auto& n : c->nodes) marked += n->ui.value("edit_mode", false) ? 1 : 0;
+        CHECK(marked == 6);  // 2 Reads, 2 trims, the shot's range, the AppendClip
+        removeEditCut(*c);
+        CHECK(c->nodes.size() == 1 && c->find("C"));
+        // edit settings save with the comp
+        auto c2 = Comp::fromJson(c->toJson(), dir);
+        CHECK(c2->project.editBefore.size() == 1 && c2->project.editAfter.size() == 1 && c2->project.editHandles == 10);
+        std::filesystem::remove_all(dir);
+    });
     test("Write: also write a second file from the same render", [] {
         auto dir = std::filesystem::temp_directory_path() / "welder_tests" / "also_write";
         std::filesystem::create_directories(dir);
