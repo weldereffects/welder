@@ -221,6 +221,11 @@ Fit pinSolve(const json& tracks, double ref, double frame, const std::vector<int
 // trackerTransform for the 2D modes; for "corner pin match-move" / "corner pin stabilize"
 // the corner pin (or its inverse). Identity for "none" or when nothing solves.
 H9 trackerMatrix(const json& params, double frame);
+// Match-move modes: the input placed on the track (the viewer's placement gizmo). params "place":
+// {"from": [x0, y0, ... x3, y3], "to": [...]}: the input's corners, and where they go on the reference
+// frame. Identity in the other modes or without one. The Tracker renders trackerMatrix * placement.
+inline bool isMatchMoveMode(const std::string& m) { return m == "match-move" || m == "match-move 1pt" || m == "corner pin match-move"; }
+H9 placementMatrix(const json& params);
 
 // ------------------------------------------------------------------ gap filling
 // Fill frames where a track lost its feature: gaps between tracked frames, and (optionally)

@@ -1,5 +1,9 @@
 #include "CamSolve.h"
 
+#include <climits>
+
+#include <limits>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -1158,12 +1162,18 @@ Solution solve(const std::vector<Track>& tracks, int W, int H, const Options& o)
     pb.H = H;
     pb.thr = o.threshold > 0 ? o.threshold : std::max(0.5, W / 1500.0);
     if (o.lensMode == "known") pb.lens = o.lens;
-    for (auto& t : tracks) {
+    // linked tracks (one feature seen in several runs) are solved as one
+    const std::vector<Track> merged = mergeLinked(tracks, o.links);
+    for (auto& t : merged) {
         int a = std::max(t.first, o.first), b = std::min(t.last(), o.last);
-        if (b - a + 1 < std::max(2, o.minLength)) continue;
+        std::vector<int> seen;
+        double x, y;
+        for (int f = a; f <= b; ++f)
+            if (t.at(f, x, y)) seen.push_back(f);
+        if ((int)seen.size() < std::max(2, o.minLength)) continue;
         int i = (int)pb.tracks.size();
         pb.tracks.push_back(&t);
-        for (int f = a; f <= b; ++f) pb.frameTracks[f].push_back(i);
+        for (int f : seen) pb.frameTracks[f].push_back(i);
     }
     std::vector<int> frames;
     for (auto& [f, v] : pb.frameTracks) frames.push_back(f);
@@ -1176,8 +1186,10 @@ Solution solve(const std::vector<Track>& tracks, int W, int H, const Options& o)
     std::vector<std::pair<double, bool>> tries;
     if (o.focalMode == "known") tries = {{fpx(o.focal), false}};
     else if (o.focalMode == "approximate") tries = {{fpx(o.focal), true}};
-    else
+    else {
+        if (o.guideFocal > 0) tries.push_back({fpx(o.guideFocal), true});  // the guides' vanishing points first
         for (double fov : {55.0, 35.0, 80.0}) tries.push_back({W * 0.5 / std::tan(fov * M_PI / 360), true});
+    }
     Recon best;
     std::string why;
     for (size_t i = 0; i < tries.size(); ++i) {
@@ -1217,7 +1229,19 @@ Solution solve(const std::vector<Track>& tracks, int W, int H, const Options& o)
         c.key = best.keys.count(fr) > 0;
         out.cams.push_back(c);
     }
-    for (auto& [t, X] : best.pts) out.points.push_back({pb.tracks[t]->id, X, best.ptErr[t]});
+    std::map<int, std::vector<int>> linkedTo;  // a group's first id -> the others
+    for (const auto& g : o.links) {
+        std::vector<int> ids(g.begin(), g.end());
+        std::sort(ids.begin(), ids.end());
+        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+        if (ids.size() > 1) linkedTo[ids[0]].assign(ids.begin() + 1, ids.end());
+    }
+    for (auto& [t, X] : best.pts) {
+        const int id = pb.tracks[t]->id;
+        out.points.push_back({id, X, best.ptErr[t]});
+        if (auto it = linkedTo.find(id); it != linkedTo.end())
+            for (int other : it->second) out.points.push_back({other, X, best.ptErr[t]});
+    }
     normalizeScene(out);
     measure(out, tracks);
     out.ok = true;
@@ -1334,6 +1358,282 @@ Solution fromJson(const json& j) {
     }
     s.ok = !s.cams.empty();
     return s;
+}
+
+// ----------------------------------------------------------------- after the solve
+std::vector<Track> mergeLinked(const std::vector<Track>& tracks, const std::vector<std::vector<int>>& links) {
+    std::map<int, int> group;  // id -> its group's first id
+    for (const auto& g : links) {
+        if (g.size() < 2) continue;
+        const int lead = *std::min_element(g.begin(), g.end());
+        for (int id : g) group[id] = lead;
+    }
+    std::vector<Track> out;
+    std::map<int, std::vector<const Track*>> parts;
+    for (const auto& t : tracks) {
+        auto it = group.find(t.id);
+        if (it == group.end()) out.push_back(t);
+        else parts[it->second].push_back(&t);
+    }
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    for (auto& [lead, ts] : parts) {
+        int a = INT_MAX, b = INT_MIN;
+        for (const Track* t : ts)
+            if (t->length() > 0) a = std::min(a, t->first), b = std::max(b, t->last());
+        if (a > b) continue;
+        Track m;
+        m.id = lead;
+        m.first = a;
+        m.xy.assign(2 * (size_t)(b - a + 1), nan);
+        for (const Track* t : ts)  // (where two overlap, the lower id's position stays)
+            for (int f = t->first; f <= t->last(); ++f) {
+                double x, y;
+                const size_t i = 2 * (size_t)(f - a);
+                if (m.xy[i] == m.xy[i] || !t->at(f, x, y)) continue;
+                m.xy[i] = (float)x;
+                m.xy[i + 1] = (float)y;
+            }
+        out.push_back(std::move(m));
+    }
+    return out;
+}
+
+namespace {
+cam3d::Camera cameraOf(const Solution& s, const Cam& c) {
+    cam3d::Camera k;
+    k.R = c.R;
+    k.C = c.C;
+    k.focal = s.focal;
+    k.haperture = s.haperture;
+    k.vaperture = s.vaperture;
+    return k;
+}
+// The world ray through a plate pixel (distorted, as tracked) on a solved frame.
+V3 plateRay(const Solution& s, const Cam& c, double x, double y) {
+    if (!s.lens.none()) s.lens.undistort(x, y, s.width, s.height, x, y);
+    return normalize(cameraOf(s, c).ray(x, y, s.width, s.height));
+}
+}  // namespace
+
+bool triangulateTrack(const Solution& s, const Track& t, Point& out) {
+    if (s.width <= 0 || s.height <= 0) return false;
+    // the point nearest every ray (least squares): sum (I - d d^T) X = sum (I - d d^T) C
+    std::vector<double> A(9, 0.0), b(3, 0.0);
+    std::vector<std::pair<const Cam*, V3>> rays;
+    for (int f = t.first; f <= t.last(); ++f) {
+        double x, y;
+        const Cam* c = s.at(f);
+        if (!c || !t.at(f, x, y)) continue;
+        const V3 d = plateRay(s, *c, x, y);
+        rays.push_back({c, d});
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) {
+                const double m = (i == j ? 1.0 : 0.0) - d[i] * d[j];
+                A[i * 3 + j] += m;
+                b[i] += m * c->C[j];
+            }
+    }
+    if (rays.size() < 2) return false;
+    double widest = 0;  // the widest angle between two rays (degrees)
+    for (size_t i = 0; i < rays.size(); i += std::max<size_t>(1, rays.size() / 20))
+        for (size_t j = i + 1; j < rays.size(); ++j)
+            widest = std::max(widest, std::acos(std::clamp(dot(rays[i].second, rays[j].second), -1.0, 1.0)) * 180 / M_PI);
+    if (widest < 0.5 || !choleskySolve(3, A, b)) return false;
+    const V3 X(b[0], b[1], b[2]);
+    double e2 = 0;
+    int n = 0;
+    for (int f = t.first; f <= t.last(); ++f) {
+        double x, y, u, v;
+        const Cam* c = s.at(f);
+        if (!c || !t.at(f, x, y)) continue;
+        if (!cameraOf(s, *c).project(X, s.width, s.height, u, v)) return false;  // behind a camera
+        if (!s.lens.none()) s.lens.distort(u, v, s.width, s.height, u, v);
+        e2 += (u - x) * (u - x) + (v - y) * (v - y);
+        ++n;
+    }
+    out.track = t.id;
+    out.X = X;
+    out.error = n ? std::sqrt(e2 / n) : 0;
+    return true;
+}
+
+int addPoints(Solution& s, const std::vector<Track>& tracks, const std::vector<std::vector<int>>& links) {
+    std::set<int> have;
+    for (auto& p : s.points) have.insert(p.track);
+    std::map<int, std::vector<int>> members;  // a group's first id -> all its ids
+    for (const auto& g : links) {
+        if (g.size() < 2) continue;
+        const int lead = *std::min_element(g.begin(), g.end());
+        for (int id : g) members[lead].push_back(id);
+    }
+    std::set<int> present;
+    for (auto& t : tracks) present.insert(t.id);
+    int added = 0;
+    for (auto& t : mergeLinked(tracks, links)) {
+        std::vector<int> ids = members.count(t.id) ? members[t.id] : std::vector<int>{t.id};
+        std::vector<int> missing;
+        for (int id : ids)
+            if (present.count(id) && !have.count(id)) missing.push_back(id);
+        if (missing.empty()) continue;
+        Point p;
+        if (!triangulateTrack(s, t, p)) continue;
+        for (int id : missing) {
+            p.track = id;
+            s.points.push_back(p);
+            ++added;
+        }
+    }
+    return added;
+}
+
+std::vector<std::vector<int>> linksFromJson(const json& j) {
+    std::vector<std::vector<int>> out;
+    if (!j.is_array()) return out;
+    for (auto& g : j) {
+        if (!g.is_array()) continue;
+        std::vector<int> ids;
+        for (auto& id : g)
+            if (id.is_number()) ids.push_back(id.get<int>());
+        if (ids.size() > 1) out.push_back(std::move(ids));
+    }
+    return out;
+}
+
+std::vector<Guide> guidesFromJson(const json& j) {
+    std::vector<Guide> g;
+    if (!j.is_array()) return g;
+    for (auto& e : j) {
+        if (!e.is_array() || e.size() < 6) continue;
+        Guide x;
+        x.frame = e[0].get<int>();
+        x.axis = std::clamp(e[1].get<int>(), 0, 2);
+        x.x0 = e[2].get<double>();
+        x.y0 = e[3].get<double>();
+        x.x1 = e[4].get<double>();
+        x.y1 = e[5].get<double>();
+        g.push_back(x);
+    }
+    return g;
+}
+
+json guidesToJson(const std::vector<Guide>& g) {
+    json j = json::array();
+    auto r3 = [](double v) { return std::round(v * 1000) / 1000; };
+    for (auto& x : g) j.push_back({x.frame, x.axis, r3(x.x0), r3(x.y0), r3(x.x1), r3(x.y1)});
+    return j;
+}
+
+bool guideAxis(const Solution& s, const std::vector<Guide>& g, int axis, V3& dir) {
+    // each line and its camera centre span a plane holding the axis direction: the direction is the
+    // one most nearly in all of them
+    double M[9] = {0};
+    int n = 0;
+    V3 sign;  // which way the first line runs
+    for (auto& x : g) {
+        if (x.axis != axis) continue;
+        const Cam* c = s.at(x.frame);
+        if (!c) continue;
+        const V3 d0 = plateRay(s, *c, x.x0, x.y0), d1 = plateRay(s, *c, x.x1, x.y1);
+        const V3 nrm = normalize(cross(d0, d1));
+        if (norm(nrm) < 0.5) continue;
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) M[i * 3 + j] += nrm[i] * nrm[j];
+        if (!n) sign = d1 - d0;
+        ++n;
+    }
+    if (n < 2) return false;
+    double w[3], V[9];
+    eigenSym(3, M, w, V);
+    if (w[1] < 1e-6 * (w[0] + w[1] + w[2])) return false;  // all the lines in one plane: no direction
+    dir = normalize(V3(V[0], V[3], V[6]));  // the eigenvector of the smallest eigenvalue (a column)
+    if (dot(dir, sign) < 0) dir = -dir;
+    return true;
+}
+
+bool orientFromGuides(const Solution& s, const std::vector<Guide>& g, M3& R) {
+    V3 d[3];
+    bool have[3];
+    for (int a = 0; a < 3; ++a) have[a] = guideAxis(s, g, a, d[a]);
+    if (!have[0] && !have[1] && !have[2]) return false;
+    // axes in the solve's coordinates: y first, then x (made square to it), then z
+    V3 x, y, z;
+    auto ortho = [](V3 v, const V3& to) { return normalize(v - to * dot(v, to)); };
+    if (have[1]) {
+        y = d[1];
+        if (have[0]) x = ortho(d[0], y), z = cross(x, y);
+        else if (have[2]) z = ortho(d[2], y), x = cross(y, z);
+        else {  // y alone: the smallest turn taking it to +Y
+            const V3 up(0, 1, 0);
+            V3 k = cross(y, up);
+            const double sn = norm(k), cs = dot(y, up);
+            if (sn < 1e-12) {
+                R = cs > 0 ? M3() : M3::diag(1, -1, -1);
+                return true;
+            }
+            k = k * (1.0 / sn);
+            const M3 K = skew(k);
+            R = M3();
+            const M3 K2 = K * K;
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j) R.m[i][j] += sn * K.m[i][j] + (1 - cs) * K2.m[i][j];
+            return true;
+        }
+    } else if (have[0] && have[2]) {
+        x = d[0];
+        z = ortho(d[2], x);
+        y = cross(z, x);
+    } else {  // one of x / z alone: keep the solve's up, turn about it
+        const int a = have[0] ? 0 : 2;
+        V3 v = d[a];
+        v.y = 0;
+        if (norm(v) < 1e-9) return false;
+        v = normalize(v);
+        y = V3(0, 1, 0);
+        if (a == 0) x = v, z = cross(x, y);
+        else z = v, x = cross(y, z);
+    }
+    for (int k = 0; k < 3; ++k) {  // rows: the new axes in the solve's coordinates
+        R.m[0][k] = x[k];
+        R.m[1][k] = y[k];
+        R.m[2][k] = z[k];
+    }
+    return true;
+}
+
+double focalFromGuides(const std::vector<Guide>& g, int W, int H, double haperture) {
+    if (W <= 0) return 0;
+    // per frame and axis: the vanishing point of its lines (centred pixels)
+    std::map<std::pair<int, int>, std::vector<V3>> lines;
+    for (auto& x : g) {
+        const V3 a(x.x0 - W * 0.5, x.y0 - H * 0.5, 1), b(x.x1 - W * 0.5, x.y1 - H * 0.5, 1);
+        V3 l = cross(a, b);
+        const double n2 = std::hypot(l.x, l.y);
+        if (n2 < 1e-9) continue;
+        lines[{x.frame, x.axis}].push_back(l * (1.0 / n2));
+    }
+    std::map<int, std::vector<std::pair<int, V3>>> vps;  // frame -> (axis, vanishing point)
+    for (auto& [key, ls] : lines) {
+        if (ls.size() < 2) continue;
+        double M[9] = {0};
+        for (auto& l : ls)
+            for (int i = 0; i < 3; ++i)
+                for (int j = 0; j < 3; ++j) M[i * 3 + j] += l[i] * l[j];
+        double w[3], V[9];
+        eigenSym(3, M, w, V);
+        const V3 vp(V[0], V[3], V[6]);
+        if (std::fabs(vp.z) < 1e-9) continue;  // parallel on the plate: at infinity
+        vps[key.first].push_back({key.second, vp * (1.0 / vp.z)});
+    }
+    std::vector<double> fs;
+    for (auto& [fr, v] : vps)
+        for (size_t i = 0; i < v.size(); ++i)
+            for (size_t j = i + 1; j < v.size(); ++j) {
+                const double f2 = -(v[i].second.x * v[j].second.x + v[i].second.y * v[j].second.y);
+                if (f2 > 0) fs.push_back(std::sqrt(f2));
+            }
+    if (fs.empty()) return 0;
+    std::sort(fs.begin(), fs.end());
+    return fs[fs.size() / 2] / W * haperture;
 }
 
 }  // namespace strata::camsolve

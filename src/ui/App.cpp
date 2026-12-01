@@ -2819,6 +2819,8 @@ void App::startCameraSolve(const std::string& name) {
                  {"lens_mode", n->params.str("lens_mode", "none")},
                  {"k1", n->params.num("k1", 0, 0)},
                  {"k2", n->params.num("k2", 0, 0)}};
+    if (n->params.data.contains("links")) opts["links"] = n->params.data["links"];
+    if (n->params.data.contains("guides")) opts["guides"] = n->params.data["guides"];
     checkpoint();
     {
         std::lock_guard<std::mutex> l(trackM_);
@@ -2883,6 +2885,11 @@ void App::camSolveLoop(std::string name, json tracksJ, json opts, int w, int h) 
         o.lensMode = lm == "solve k1" ? "k1" : lm == "solve k1 k2" ? "k1k2" : lm == "known" ? "known" : "none";
         o.lens.k1 = opts.value("k1", 0.0);
         o.lens.k2 = opts.value("k2", 0.0);
+        if (opts.contains("links")) o.links = camsolve::linksFromJson(opts["links"]);
+        if (opts.contains("guides")) {
+            o.guideFocal = camsolve::focalFromGuides(camsolve::guidesFromJson(opts["guides"]), w, h, o.haperture);
+            if (o.guideFocal > 0 && o.focalMode == "unknown") say(name + ": the guides give a focal length of about " + std::to_string((int)std::lround(o.guideFocal)) + " mm; trying it first");
+        }
         o.cancelled = [this] { return trackCancel_.load(); };
         o.progress = [this](double t, const std::string& s) {
             {

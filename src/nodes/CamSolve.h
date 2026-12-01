@@ -42,6 +42,10 @@ struct Options {
     std::string lensMode = "none";
     lens::Lens lens;
     int first = INT_MIN, last = INT_MAX;
+    // Tracks that are one feature (it left the frame, or went behind something, and came back):
+    // each group is solved as one 3D point; every track in it gets that point.
+    std::vector<std::vector<int>> links;
+    double guideFocal = 0;  // mm, from guides (focalFromGuides): tried first when the focal is unknown
     std::function<void(double, const std::string&)> progress;
     std::function<bool()> cancelled;
 };
@@ -78,6 +82,34 @@ Solution fromJson(const json& j);
 // Re-measure every point's error (and the cameras' and the total) from the
 // tracks, e.g. after tracks were deleted.
 void measure(Solution& s, const std::vector<camtrack::Track>& tracks);
+
+// ---- after the solve
+// Linked tracks as one track each (the group's first id; NaN where none of them is seen).
+std::vector<camtrack::Track> mergeLinked(const std::vector<camtrack::Track>& tracks, const std::vector<std::vector<int>>& links);
+// A 3D point for a track from the solved cameras (custom tracks added after the solve). False when
+// fewer than two solved frames see it or their rays are too close to parallel (a nodal pan).
+bool triangulateTrack(const Solution& s, const camtrack::Track& t, Point& out);
+// Points for the tracks that have none yet (custom tracks, tracks the solve left out), linked tracks
+// triangulated together. Returns how many were added.
+int addPoints(Solution& s, const std::vector<camtrack::Track>& tracks, const std::vector<std::vector<int>>& links = {});
+std::vector<std::vector<int>> linksFromJson(const json& j);
+
+// Guides: lines drawn on the plate along a world axis (0 x, 1 y, 2 z), from its negative end towards
+// its positive end, on any frames. In a CameraTracker, "guides" is [[frame, axis, x0, y0, x1, y1], ...].
+struct Guide {
+    int frame = 0, axis = 1;
+    double x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+};
+std::vector<Guide> guidesFromJson(const json& j);
+json guidesToJson(const std::vector<Guide>& g);
+// The world direction of an axis from its guides and the solved cameras (needs two guides that aren't
+// in one plane with the camera: two frames apart, or two lines on one frame). False when there's not enough.
+bool guideAxis(const Solution& s, const std::vector<Guide>& g, int axis, V3& dir);
+// The rotation turning the solve so its guided axes line up with x / y / z (y first). False with no axis.
+bool orientFromGuides(const Solution& s, const std::vector<Guide>& g, M3& R);
+// The focal length (mm) from vanishing points: two or more axes with two or more lines each on one
+// frame. 0 when the guides don't give one.
+double focalFromGuides(const std::vector<Guide>& g, int W, int H, double haperture);
 
 // ---- small dense linear algebra (exposed for tests)
 // Symmetric eigen-decomposition (Jacobi): A = V diag(w) V^T, eigenvalues ascending.

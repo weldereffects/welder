@@ -488,7 +488,7 @@ public:
     Mat3 matrixAt(Engine& e, double f) override {
         Mat3 M;
         if (mode() == "none") return M;
-        return toRenderScale(track::trackerMatrix(params.data, f), e.scale());
+        return toRenderScale(track::trackerMatrix(params.data, f) * track::placementMatrix(params.data), e.scale());
     }
     // A full-resolution 3x3 at render scale: S H S^-1.
     static Mat3 toRenderScale(const track::H9& H, double sc) {

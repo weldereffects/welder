@@ -16,6 +16,7 @@
 #include "PanelKit.h"
 #include "nodes/CamExport.h"
 #include "nodes/CameraTrackerNode.h"
+#include "nodes/Track.h"
 #include "nodes/SceneMove.h"
 #include "nodes/Scene3D.h"
 
@@ -217,8 +218,58 @@ void drawCamTrackerViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVe
         dl->AddText(ImVec2(p0.x + 10, p0.y + 8), IM_COL32(140, 200, 255, 230), label);
     }
 
-    // ---- selection
+    // ---- guides: lines along the world axes, drawn on any frames (orientation, focal length)
+    static const ImU32 kAxis[3] = {IM_COL32(240, 80, 80, 255), IM_COL32(90, 220, 90, 255), IM_COL32(90, 140, 255, 255)};
     const bool inViewport = mouse.x >= p0.x && mouse.x < p1.x && mouse.y >= p0.y && mouse.y < p1.y;
+    {
+        const auto guides = camsolve::guidesFromJson(n->params.data.value("guides", json::array()));
+        auto arrow = [&](ImVec2 a, ImVec2 b, ImU32 col) {
+            dl->AddLine(a, b, col, 2);
+            const float dx = b.x - a.x, dy = b.y - a.y, l = std::max(1.0f, std::hypot(dx, dy));
+            const ImVec2 u(dx / l, dy / l), v(-u.y, u.x);
+            dl->AddTriangleFilled(b, ImVec2(b.x - u.x * 10 + v.x * 4, b.y - u.y * 10 + v.y * 4), ImVec2(b.x - u.x * 10 - v.x * 4, b.y - u.y * 10 - v.y * 4), col);
+        };
+        for (auto& g : guides)
+            if (g.frame == frame) {
+                const ImVec2 a = xf.toScreen(g.x0, g.y0), b = xf.toScreen(g.x1, g.y1);
+                arrow(a, b, kAxis[g.axis]);
+                dl->AddText(ImVec2(b.x + 4, b.y - 14), kAxis[g.axis], g.axis == 0 ? "X" : g.axis == 1 ? "Y" : "Z");
+            }
+        if (st.guideAxis >= 0) {
+            if (hovered && inViewport && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.KeyAlt) {
+                const ImVec2 im = xf.toImage(mouse);
+                st.guiding = true;
+                st.guideStart[0] = im.x;
+                st.guideStart[1] = im.y;
+            }
+            if (st.guiding) {
+                arrow(xf.toScreen(st.guideStart[0], st.guideStart[1]), mouse, kAxis[st.guideAxis]);
+                if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                    st.guiding = false;
+                    const ImVec2 im = xf.toImage(mouse);
+                    const ImVec2 s0 = xf.toScreen(st.guideStart[0], st.guideStart[1]);
+                    if (std::hypot(mouse.x - s0.x, mouse.y - s0.y) > 6) {
+                        camsolve::Guide g{frame, st.guideAxis, st.guideStart[0], st.guideStart[1], im.x, im.y};
+                        const std::string name = n->name;
+                        app.checkpoint();
+                        app.edit([name, g](Comp& c) {
+                            Node* x = c.find(name);
+                            if (!x) return;
+                            auto gs = camsolve::guidesFromJson(x->params.data.value("guides", json::array()));
+                            gs.push_back(g);
+                            x->params.data["guides"] = camsolve::guidesToJson(gs);
+                            x->paramsChanged();
+                        });
+                    }
+                }
+            }
+            dl->AddText(ImVec2(p0.x + 10, p0.y + 26), kAxis[st.guideAxis],
+                        "drawing guides: drag along a line that runs the scene's axis, towards + (Esc: done)");
+            return;  // (no selection while drawing guides)
+        }
+    }
+
+    // ---- selection
     if (hovered && inViewport && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !io.KeyAlt) {
         st.boxing = true;
         st.boxStart = mouse;
@@ -292,6 +343,11 @@ bool camTrackerHotkeys(App& app, UiState& ui) {
         });
         app.message(n->name + ": deleted " + std::to_string(del.size()) + " tracks; solve again to update the camera");
         st.sel.clear();
+        return true;
+    }
+    if (pressed(ImGuiKey_Escape) && st.guideAxis >= 0) {
+        st.guideAxis = -1;
+        st.guiding = false;
         return true;
     }
     if (pressed(ImGuiKey_Escape) && !st.sel.empty()) {
@@ -619,6 +675,225 @@ void drawCamTrackerPanel(App& app, UiState& ui, Node* n) {
     ImGui::SameLine();
     kit::checkbox("ground grid", &st.showGrid);
     ImGui::EndDisabled();
+
+    // ---- guides, linked tracks, custom tracks
+    ImGui::SeparatorText("Guides and tracks");
+    {
+        auto editNode = [&](std::function<void(Node*)> fn) {
+            app.checkpoint();
+            app.edit([name, fn](Comp& c) {
+                if (Node* x = c.find(name)) {
+                    fn(x);
+                    x->paramsChanged();
+                }
+            });
+        };
+        const auto guides = camsolve::guidesFromJson(n->params.data.value("guides", json::array()));
+        const int frame = (int)std::lround(app.frame);
+        row("guides");
+        for (int a = 0; a < 3; ++a) {
+            if (a) ImGui::SameLine();
+            const char* lbl[3] = {"draw X", "draw Y", "draw Z"};
+            const bool on = st.guideAxis == a;
+            if (on) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+            if (ImGui::Button(lbl[a])) st.guideAxis = on ? -1 : a;
+            if (on) ImGui::PopStyleColor();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Drag lines in the viewer along edges that run a world axis (X red, Y green / up, Z blue),\n"
+                              "from the axis's negative end towards its positive end, on any frames.\n"
+                              "Two or more per axis (on different frames, or two edges on one frame).");
+        {
+            std::set<int> frames;
+            int here = 0;
+            for (auto& g : guides) frames.insert(g.frame), here += g.frame == frame;
+            row("");
+            ImGui::Text("%zu guides on %zu frames (%d here)", guides.size(), frames.size(), here);
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!here);
+            if (ImGui::SmallButton("clear here"))
+                editNode([frame](Node* x) {
+                    auto gs = camsolve::guidesFromJson(x->params.data.value("guides", json::array()));
+                    gs.erase(std::remove_if(gs.begin(), gs.end(), [frame](auto& g) { return g.frame == frame; }), gs.end());
+                    x->params.data["guides"] = camsolve::guidesToJson(gs);
+                });
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(guides.empty());
+            if (ImGui::SmallButton("clear all")) editNode([](Node* x) { x->params.data.erase("guides"); });
+            ImGui::EndDisabled();
+        }
+        {
+            const int W = sol ? sol->width : 0, H = sol ? sol->height : 0;
+            Format fmt = nodeFormatUI(app, n, app.frame);
+            const double gf = camsolve::focalFromGuides(guides, W > 0 ? W : fmt.width, H > 0 ? H : fmt.height,
+                                                        n->params.num("haperture", 0, 24.576));
+            row("");
+            if (gf > 0) ImGui::Text("focal from the guides: %.1f mm (tried first when the focal is unknown)", gf);
+            else ImGui::TextDisabled("focal: two axes with two lines each on one frame");
+        }
+        row("");
+        ImGui::BeginDisabled(!sol || guides.empty());
+        if (ImGui::Button("orient scene from guides")) {
+            const camsolve::Solution raw = camsolve::fromJson(n->params.data.value("solve", json::object()));
+            M3 R;
+            if (camsolve::orientFromGuides(raw, guides, R)) {
+                camtracker::Scene ns = sc;
+                ns.T = R * (sc.R.transposed() * sc.T);  // the origin stays where it was
+                ns.R = R;
+                setScene(app, name, ns, "scene turned to the guides", st.carryLinked);
+            } else {
+                app.message(name + ": orient: each axis needs two guides on solved frames (two frames apart, or two edges on one frame)");
+            }
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Turns the solved scene so the guided axes line up with X / Y / Z (Y first).");
+
+        // linked tracks: one feature tracked twice (it left the frame or was hidden, and came back)
+        const auto links = camsolve::linksFromJson(n->params.data.value("links", json::array()));
+        row("linked tracks");
+        ImGui::BeginDisabled(st.sel.size() < 2);
+        if (ImGui::Button("link selected")) {
+            std::set<int> ids = st.sel;
+            editNode([ids](Node* x) {
+                auto ls = camsolve::linksFromJson(x->params.data.value("links", json::array()));
+                std::set<int> group = ids;  // joined with any group sharing a track
+                std::vector<std::vector<int>> keep;
+                for (auto& g : ls) {
+                    bool shares = false;
+                    for (int id : g) shares |= group.count(id) > 0;
+                    if (shares) group.insert(g.begin(), g.end());
+                    else keep.push_back(g);
+                }
+                keep.push_back(std::vector<int>(group.begin(), group.end()));
+                x->params.data["links"] = keep;
+            });
+            app.message(name + ": linked " + std::to_string(ids.size()) + " tracks as one feature; solve again");
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("A feature that leaves the frame (or goes behind something) and comes back is tracked twice.\n"
+                              "Select both tracks (Shift+click, on different frames) and link them: the solve uses them as one point.");
+        ImGui::SameLine();
+        ImGui::BeginDisabled(st.sel.empty() || links.empty());
+        if (ImGui::Button("unlink")) {
+            std::set<int> ids = st.sel;
+            editNode([ids](Node* x) {
+                auto ls = camsolve::linksFromJson(x->params.data.value("links", json::array()));
+                std::vector<std::vector<int>> keep;
+                for (auto& g : ls) {
+                    std::vector<int> r;
+                    for (int id : g)
+                        if (!ids.count(id)) r.push_back(id);
+                    if (r.size() > 1) keep.push_back(r);
+                }
+                if (keep.empty()) x->params.data.erase("links");
+                else x->params.data["links"] = keep;
+            });
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::TextDisabled("%zu linked", links.size());
+
+        // custom tracks: a Tracker's tracks added to the solve
+        row("custom tracks");
+        std::vector<std::string> trackers;
+        for (auto& m : app.comp->nodes)
+            if (m->type == "Tracker") trackers.push_back(m->name);
+        if (st.importFrom.empty() || !app.node(st.importFrom)) st.importFrom = trackers.empty() ? "" : trackers.front();
+        ImGui::SetNextItemWidth(120);
+        if (kit::beginComboFlat("##ctrk", st.importFrom.empty() ? "no Tracker" : st.importFrom.c_str())) {
+            for (auto& t : trackers)
+                if (ImGui::Selectable(t.c_str(), t == st.importFrom)) st.importFrom = t;
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        ImGui::BeginDisabled(st.importFrom.empty() || !tracks);
+        if (ImGui::Button("add its tracks")) {
+            Node* tn = app.node(st.importFrom);
+            json ttracks = tn ? tn->params.data.value("tracks", json::array()) : json::array();
+            int nextId = 100000;
+            if (tracks)
+                for (auto& t : *tracks) nextId = std::max(nextId, t.id + 1);
+            // each Tracker track: its runs (a lost feature leaves gaps) as tracks linked together
+            std::vector<camtrack::Track> add;
+            std::vector<std::vector<int>> addLinks;
+            for (auto& tj : ttracks) {
+                if (!tj.is_object() || !tj.value("enabled", true)) continue;
+                std::vector<int> ids;
+                camtrack::Track cur;
+                auto flush = [&] {
+                    if (cur.length() >= 2) {
+                        ids.push_back(cur.id);
+                        add.push_back(cur);
+                    }
+                    cur = camtrack::Track();
+                };
+                for (double f : track::trackedFrames(json::array({tj}))) {
+                    auto p = track::trackedAt(tj, f);
+                    const int fi = (int)std::lround(f);
+                    if (!p) {
+                        flush();
+                        continue;
+                    }
+                    if (cur.length() > 0 && fi != cur.last() + 1) flush();
+                    if (cur.length() == 0) cur.id = nextId++, cur.first = fi;
+                    cur.xy.push_back((float)p->first);
+                    cur.xy.push_back((float)p->second);
+                }
+                flush();
+                if (ids.size() > 1) addLinks.push_back(ids);
+            }
+            if (add.empty()) {
+                app.message(name + ": " + st.importFrom + " has no tracked frames");
+            } else {
+                const size_t count = add.size();
+                editNode([add, addLinks](Node* x) {
+                    std::vector<camtrack::Track> all = camtrack::tracksFromJson(x->params.data.value("tracks", json::array()));
+                    all.insert(all.end(), add.begin(), add.end());
+                    x->params.data["tracks"] = camtrack::tracksToJson(all);
+                    x->params.data["tracks_id"] = x->params.str("tracks_id", "") + "c";
+                    auto ls = camsolve::linksFromJson(x->params.data.value("links", json::array()));
+                    ls.insert(ls.end(), addLinks.begin(), addLinks.end());
+                    if (!ls.empty()) x->params.data["links"] = ls;
+                    // solved already: points for them from the solved cameras, no new solve
+                    if (x->params.data.contains("solve") && x->params.data["solve"].is_object()) {
+                        camsolve::Solution raw = camsolve::fromJson(x->params.data["solve"]);
+                        if (raw.ok && camsolve::addPoints(raw, all, ls) > 0) {
+                            const std::string id = x->params.data["solve"].value("id", std::string());
+                            json sj = camsolve::toJson(raw);
+                            sj["id"] = id + "c";
+                            x->params.data["solve"] = sj;
+                        }
+                    }
+                });
+                app.message(name + ": added " + std::to_string(count) + " custom tracks from " + st.importFrom +
+                            (sol ? " and placed them from the solved camera" : ""));
+            }
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Adds the Tracker's tracks (features you tracked by hand) to this camera tracker.\n"
+                              "Already solved: each gets a 3D point from the solved camera, without solving again.");
+        row("");
+        ImGui::BeginDisabled(!sol || !tracks);
+        if (ImGui::Button("points for unsolved tracks")) {
+            editNode([](Node* x) {
+                camsolve::Solution raw = camsolve::fromJson(x->params.data.value("solve", json::object()));
+                auto all = camtrack::tracksFromJson(x->params.data.value("tracks", json::array()));
+                if (raw.ok && camsolve::addPoints(raw, all, camsolve::linksFromJson(x->params.data.value("links", json::array()))) > 0) {
+                    const std::string id = x->params.data["solve"].value("id", std::string());
+                    json sj = camsolve::toJson(raw);
+                    sj["id"] = id + "p";
+                    x->params.data["solve"] = sj;
+                }
+            });
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Gives every track without a 3D point one, from the solved camera (tracks added after the solve).");
+    }
 
     // ---- export
     ImGui::SeparatorText("Export");

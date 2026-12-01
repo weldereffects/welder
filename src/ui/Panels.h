@@ -331,6 +331,11 @@ struct TrackerState {
     bool fillInside = true, fillBefore = false, fillAfter = true;
     float fillRedo = 0;                // also refill keys with an error above this (0: off)
     int fillMaxGap = 0;                // longest gap filled (0: any)
+    // the placement gizmo (match-move modes): the input's corners placed on the track
+    bool place = false;
+    int placeDrag = -1;                // 0-3 a corner, 4 the whole quad
+    double placeOrig[8] = {0};
+    ImVec2 placeStart;                 // where the drag started (reference-frame pixels)
 };
 
 // PlanarTracker tools in the viewer.
@@ -365,6 +370,10 @@ struct CamTrackerState {
     float scaleDistance = 1.0f;
     float deleteError = 3.0f;
     bool carryLinked = true;  // moving the scene moves the cameras / cards / geometry made from it
+    int guideAxis = -1;       // drawing guides along this axis (0 x, 1 y, 2 z; -1 off)
+    bool guiding = false;     // a guide being dragged out
+    double guideStart[2] = {0, 0};
+    std::string importFrom;   // Tracker whose tracks "add custom tracks" takes
 };
 
 // Colour picking from the viewer for a Color knob (the knob's "pick" button).

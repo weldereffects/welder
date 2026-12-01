@@ -567,6 +567,116 @@ int main(int argc, char** argv) {
         CHECK(c->expandVars("${nope}/a") == "${nope}/a");
         CHECK(c->resolvePath("/r/${shot}.exr") == "/r/sh010.exr");
     });
+    test("camera solve: linked tracks, custom tracks after the solve, guides for orientation and focal", [] {
+        using namespace strata;
+        using cam3d::V3;
+        const int F = 30, W = 1920, H = 1080;
+        auto tracks = synth::syntheticTracks(F, W, H, 0.3, 0.0);
+        // a feature that leaves and comes back: two tracks, linked for the solve
+        const V3 Xl(1.5, 2.5, -9);
+        auto trackOf = [&](const V3& X, int id, int a, int b) {
+            camtrack::Track t;
+            t.id = id;
+            t.first = a;
+            for (int f = a; f <= b; ++f) {
+                double u, v;
+                synth::truthCamera(f, F).project(X, W, H, u, v);
+                t.xy.push_back((float)u);
+                t.xy.push_back((float)v);
+            }
+            return t;
+        };
+        tracks.push_back(trackOf(Xl, 800001, 1, 6));
+        tracks.push_back(trackOf(Xl, 800002, 22, 30));
+        camsolve::Options o;
+        o.links = {{800001, 800002}};
+        auto s = camsolve::solve(tracks, W, H, o);
+        CHECK(s.ok);
+        if (!s.ok) return;
+        auto e = synth::compare(s, F);
+        const camsolve::Point *p1 = nullptr, *p2 = nullptr;
+        for (auto& p : s.points) {
+            if (p.track == 800001) p1 = &p;
+            if (p.track == 800002) p2 = &p;
+        }
+        CHECK(p1 && p2);  // (6 frames apart from each other: too short alone, solved as one)
+        if (p1 && p2) {
+            CHECK(cam3d::norm(p1->X - p2->X) < 1e-9);
+            CHECK(cam3d::norm(e.toTruth(p1->X) - Xl) < 0.1);
+        }
+        // custom tracks after the solve: placed from the solved cameras, linked runs together
+        const V3 Xc(-2, 1, -7);
+        std::vector<camtrack::Track> custom = {trackOf(Xc, 900001, 2, 9), trackOf(Xc, 900002, 18, 27), trackOf(V3(3, 4, -11), 900003, 5, 25)};
+        const size_t before = s.points.size();
+        CHECK(camsolve::addPoints(s, custom, {{900001, 900002}}) == 3);
+        CHECK(s.points.size() == before + 3);
+        CHECK(camsolve::addPoints(s, custom, {{900001, 900002}}) == 0);  // (they have points now)
+        for (auto& p : s.points)
+            if (p.track == 900001 || p.track == 900002) {
+                CHECK(cam3d::norm(e.toTruth(p.X) - Xc) < 0.1);
+                CHECK(p.error < 0.5);
+            }
+        // guides: lines along the true X and Y axes on two frames turn the solve to the true axes
+        auto guide = [&](int f, int axis, V3 a, V3 b) {
+            double x0, y0, x1, y1;
+            auto c = synth::truthCamera(f, F);
+            c.project(a, W, H, x0, y0);
+            c.project(b, W, H, x1, y1);
+            return camsolve::Guide{f, axis, x0, y0, x1, y1};
+        };
+        std::vector<camsolve::Guide> g = {guide(5, 1, V3(2, 0, -8), V3(2, 3, -8)), guide(25, 1, V3(-3, 0, -10), V3(-3, 3, -10)),
+                                          guide(5, 0, V3(-2, 1, -10), V3(2, 1, -10)), guide(25, 0, V3(-2, 0, -6), V3(2, 0, -6))};
+        V3 dy;
+        CHECK(camsolve::guideAxis(s, g, 1, dy));
+        CHECK(cam3d::dot(e.R * dy, V3(0, 1, 0)) > 0.999);  // (and pointing up, the way the lines were drawn)
+        cam3d::M3 R;
+        CHECK(camsolve::orientFromGuides(s, g, R));
+        const cam3d::M3 D = R * e.R.transposed();  // the identity when R turns the solve onto the true axes
+        double off = 0;
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) off = std::max(off, std::fabs(D.m[i][j] - (i == j ? 1.0 : 0.0)));
+        CHECK(off < 0.01);
+        CHECK(!camsolve::guideAxis(s, {g[0]}, 1, dy));  // one line isn't enough
+        // focal from vanishing points: two X lines and two Z lines on one frame
+        std::vector<camsolve::Guide> vg = {guide(12, 0, V3(-3, 0, -6), V3(3, 0, -6)), guide(12, 0, V3(-3, 4, -12), V3(3, 4, -12)),
+                                           guide(12, 2, V3(-4, 0, -14), V3(-4, 0, -4)), guide(12, 2, V3(4, 3, -14), V3(4, 3, -4))};
+        const double gf = camsolve::focalFromGuides(vg, W, H, 24.576);
+        std::printf("    guides: focal %.2f mm (35), orientation off by %.4f\n", gf, off);
+        CHECK_NEAR(gf, 35, 0.35);
+        CHECK(camsolve::focalFromGuides({vg[0], vg[2]}, W, H, 24.576) == 0);  // one line per axis: none
+        // guides and links round-trip
+        CHECK(camsolve::guidesFromJson(camsolve::guidesToJson(vg)).size() == 4);
+        CHECK(camsolve::linksFromJson(json::array({json::array({1, 2}), json::array({3})})).size() == 1);
+    });
+    test("Tracker: the input placed on the track (placement gizmo)", [] {
+        json t1 = track::newTrack(json::array(), 1, 100, 100), t2 = track::newTrack(json::array({t1}), 1, 200, 100);
+        for (int f = 2; f <= 5; ++f) {
+            track::Key a, b;
+            a.frame = b.frame = f;
+            a.x = 100 + 10 * (f - 1), a.y = 100;
+            b.x = 200 + 10 * (f - 1), b.y = 100;
+            track::setKey(t1, a);
+            track::setKey(t2, b);
+        }
+        // the 200x100 input's corners onto a 50x50 square at (20, 30) on the reference frame
+        json place = {{"from", {0, 0, 200, 0, 200, 100, 0, 100}}, {"to", {20, 30, 70, 30, 70, 80, 20, 80}}};
+        json p = {{"tracks", {t1, t2}}, {"reference_frame", 1}, {"transform", "match-move"}, {"place", place}};
+        double x, y;
+        track::placementMatrix(p).apply(200, 100, x, y);
+        CHECK_NEAR(x, 70, 1e-6);
+        CHECK_NEAR(y, 80, 1e-6);
+        p["transform"] = "stabilize";  // (only match-moves are placed)
+        track::placementMatrix(p).apply(200, 100, x, y);
+        CHECK_NEAR(x, 200, 1e-9);
+        p["transform"] = "match-move";
+        auto c = comp(json::array({{{"name", "C"}, {"type", "Constant"}, {"params", {{"color", {1, 0, 0, 1}}}}},
+                                   {{"name", "T"}, {"type", "Tracker"}, {"inputs", {"C"}}, {"params", p}}}),
+                      200, 100);
+        auto im = render(*c, "T", 3);  // the track moved 20 px right by frame 3
+        CHECK_NEAR(px(im, 65, 55, "R"), 1, 1e-3);   // inside the placed square, carried along
+        CHECK_NEAR(px(im, 30, 55, "R"), 0, 1e-3);   // where it was on the reference frame, left behind
+        CHECK_NEAR(px(im, 150, 55, "A"), 0, 1e-3);  // the rest of the input isn't there
+    });
     test("audio: a WAV decodes, its peaks and the mix line up with time, tracks save", [] {
         auto dir = std::filesystem::temp_directory_path() / "welder_tests" / "audio";
         std::filesystem::create_directories(dir);
