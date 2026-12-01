@@ -191,7 +191,7 @@ public:
     std::optional<ExrHeader> peek(double frame, double scale) {
         auto ffo = fileFrame(frame);
         if (!ffo) return std::nullopt;
-        if (scale < 1.0 && !params.str("proxy", "").empty()) return std::nullopt;
+        if (scale < 1.0 && !params.str("proxy", "").empty() && params.str("proxy_use", "in proxy mode") != "never") return std::nullopt;
         const std::string p = path(*ffo);
         if (movie::isMoviePath(p)) return std::nullopt;
         std::string e = std::filesystem::path(p).extension().string();
@@ -238,7 +238,8 @@ public:
         int ff = *ffo;
         // proxy: a smaller file standing in when working below full size
         const std::string proxy = params.str("proxy", "");
-        const bool useProxy = scale < 1.0 && !proxy.empty();
+        // proxy_use "never": this Read always decodes the full file (scaled down in proxy mode)
+        const bool useProxy = scale < 1.0 && !proxy.empty() && params.str("proxy_use", "in proxy mode") != "never";
         std::string p = useProxy ? pathOf(proxy, ff) : path(ff);
         std::string ms = params.str("missing_frames", "error");
         {

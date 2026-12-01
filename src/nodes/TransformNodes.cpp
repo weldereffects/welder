@@ -921,10 +921,14 @@ public:
         if (params.has("type")) return params.str("type");
         return !params.has("format") && params.has("scale") ? "scale" : "to format";
     }
+    // a second input, "ref": with type "to input", its format is the one to reformat to
+    int maxInputs() const override { return 2; }
+    std::string inputLabel(int i) const override { return i == 1 ? "ref" : ""; }
     Format format(Engine& e, double frame) override {
         if (disabled()) return nodeFormat(e, this, input(0), frame);
         Format f = comp ? comp->format : Format();
         const std::string t = type();
+        if (t == "to input") return input(1) ? nodeFormat(e, this, input(1), frame) : scaledFormat(f, e.scale());
         Format in = nodeFormat(e, this, input(0), frame);
         const double sc = e.scale();
         const bool turn = params.flag("turn", false);

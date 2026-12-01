@@ -2898,6 +2898,10 @@ void drawNodeGraph(App& app, UiState& ui) {
                 g.drag = GraphState::Drag::FromInput;
                 g.dragNode = hoverHandle->node->name;
                 g.dragInput = hoverHandle->input;
+            } else if (io.KeyCtrl && !io.KeyShift && hoverOut) {
+                // Ctrl+click an output port: its layers, to view one or take it out as RGBA
+                g.layerPick = hoverOut->name;
+                ImGui::OpenPopup("layer_pick");
             } else if (EdgeHit e = edgeAt(io.MousePos); e.node && !(e.bottom && e.node == hoverOut) && !io.KeyCtrl && !io.KeyShift &&
                                                          !ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
                 g.drag = e.bottom ? GraphState::Drag::FromOutput : GraphState::Drag::FromInput;
@@ -3556,6 +3560,74 @@ void drawNodeGraph(App& app, UiState& ui) {
         if (ImGui::MenuItem("Frame all", "F")) {
             app.selection.clear();
             frameNodes(app, ui, sz);
+        }
+        ImGui::EndPopup();
+    }
+
+    // ---- Ctrl+click on an output: the node's layers
+    if (ImGui::BeginPopup("layer_pick")) {
+        Node* ln = app.node(g.layerPick);
+        if (!ln) ImGui::CloseCurrentPopup();
+        else {
+            ImGui::TextDisabled("%s: layers", ln->name.c_str());
+            std::vector<std::string> layers;
+            ChannelSet cs;
+            try { cs = app.uiEngine().channels(ln, app.frame); } catch (...) {}
+            for (auto& c : cs) {
+                const size_t dot = c.rfind('.');
+                const std::string l = dot == std::string::npos ? "rgba" : c.substr(0, dot);
+                if (std::find(layers.begin(), layers.end(), l) == layers.end()) layers.push_back(l);
+            }
+            for (auto& l : layers) {
+                ImGui::PushID(l.c_str());
+                if (ImGui::Selectable(l.c_str(), false, 0, ImVec2(160, 0))) {  // view it, no Shuffle
+                    app.viewPipe(1, ln->name);
+                    ui.viewer.layer = l;
+                    ui.viewer.dirtyTexture = true;
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("View this layer");
+                if (l != "rgba") {
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("as RGBA")) {  // a ChannelOps after the node: this layer into R G B A
+                        const std::string src = ln->name, layer = l;
+                        std::vector<std::string> lc;
+                        for (auto& c : cs)
+                            if (c.rfind(layer + ".", 0) == 0) lc.push_back(c);
+                        std::string nm;
+                        for (int k = 1;; ++k)
+                            if (!app.node(nm = "ChannelOps" + std::to_string(k))) break;
+                        const ImVec2 p = pos(ln), sz = size(ln);
+                        const ImVec2 at = gHorizontal ? ImVec2(p.x + sz.x + 60, p.y) : ImVec2(p.x, p.y + sz.y + 60);
+                        app.checkpoint();
+                        app.edit([src, nm, lc, at](Comp& c) {
+                            Node* s = c.find(src);
+                            if (!s) return;
+                            json params = json::object();
+                            static const char* dst[] = {"R", "G", "B", "A"};
+                            int row = 1;
+                            for (const std::string& ch : lc) {
+                                std::string d = ch.substr(ch.rfind('.') + 1);
+                                for (auto& k : d) k = (char)std::toupper((unsigned char)k);
+                                if (d == "X" || d == "U" || d == "RED") d = "R";
+                                else if (d == "Y" || d == "V" || d == "GREEN") d = "G";
+                                else if (d == "Z" || d == "W" || d == "BLUE") d = "B";
+                                else if (d == "ALPHA") d = "A";
+                                if (std::find(std::begin(dst), std::end(dst), d) == std::end(dst) || row > 4) continue;
+                                const std::string k = std::to_string(row++);
+                                params["op" + k] = "copy";
+                                params["from" + k] = ch;
+                                params["to" + k] = d;
+                            }
+                            Node* added = c.addNode("ChannelOps", nm, params, {{"x", at.x}, {"y", at.y}});
+                            if (added) c.setInput(added, 0, s, nullptr);
+                        });
+                        app.selection = {nm};
+                        ImGui::CloseCurrentPopup();
+                    }
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add a ChannelOps after this node that puts %s into R G B A", l.c_str());
+                }
+                ImGui::PopID();
+            }
         }
         ImGui::EndPopup();
     }

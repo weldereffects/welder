@@ -216,6 +216,7 @@ struct GraphState {
     int wireToInput = -1;
     // click-click connect: a port clicked (not dragged) carries a pipe until the next click
     bool clickLink = false;
+    std::string layerPick;  // Ctrl+click on a node's output: the node whose layers the menu lists
     // backdrop styling popup (on create, or a double-click on its title)
     std::string styleBackdrop;
     bool openBackdropStyle = false;

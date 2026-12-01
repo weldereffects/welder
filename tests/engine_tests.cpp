@@ -489,6 +489,60 @@ int main(int argc, char** argv) {
         CHECK(threw);
         std::filesystem::remove(path);
     });
+    test("Qualifier and CurveKeyer select by hue, saturation and luma", [] {
+        auto c = comp(json::array({
+            {{"name", "Gr"}, {"type", "Constant"}, {"params", {{"color", {0.1, 0.8, 0.1, 1}}}}},
+            {{"name", "Rd"}, {"type", "Constant"}, {"params", {{"color", {0.8, 0.1, 0.1, 1}}}}},
+            {{"name", "Gy"}, {"type", "Constant"}, {"params", {{"color", {0.5, 0.5, 0.5, 1}}}}},
+            {{"name", "QG"}, {"type", "Qualifier"}, {"inputs", {"Gr"}}},
+            {{"name", "QR"}, {"type", "Qualifier"}, {"inputs", {"Rd"}}},
+            {{"name", "QY"}, {"type", "Qualifier"}, {"inputs", {"Gy"}}},
+            {{"name", "QI"}, {"type", "Qualifier"}, {"inputs", {"Gr"}}, {"params", {{"invert", true}, {"output", "matte"}}}},
+            {{"name", "QL"}, {"type", "Qualifier"}, {"inputs", {"Gr"}}, {"params", {{"use_hue", false}, {"use_sat", false}, {"luma_range", {0.8, 1}}, {"luma_soft", 0}}}},
+            {{"name", "KG"}, {"type", "CurveKeyer"}, {"inputs", {"Gr"}}},
+            {{"name", "KR"}, {"type", "CurveKeyer"}, {"inputs", {"Rd"}}},
+        }));
+        CHECK_NEAR(px(render(*c, "QG"), 5, 5, "A"), 1.0, 1e-4);   // green, saturated: in
+        CHECK_NEAR(px(render(*c, "QR"), 5, 5, "A"), 0.0, 1e-4);   // red: out of the hue window
+        CHECK_NEAR(px(render(*c, "QY"), 5, 5, "A"), 0.0, 1e-4);   // grey: no hue
+        auto qi = render(*c, "QI");
+        CHECK_NEAR(px(qi, 5, 5, "A"), 0.0, 1e-4);
+        CHECK_NEAR(px(qi, 5, 5, "G"), 0.0, 1e-4);                 // matte view: grey = the matte
+        CHECK_NEAR(px(render(*c, "QL"), 5, 5, "A"), 0.0, 1e-4);   // luma 0.6: under the 0.8 range
+        CHECK_NEAR(px(render(*c, "KG"), 5, 5, "A"), 1.0, 1e-3);   // the default curve selects green
+        CHECK_NEAR(px(render(*c, "KR"), 5, 5, "A"), 0.0, 1e-3);
+    });
+    test("ChannelOps: copy from A, swap, fill, multiply, remove", [] {
+        auto c = comp(json::array({
+            {{"name", "B"}, {"type", "Constant"}, {"params", {{"color", {0.2, 0.4, 0.6, 1}}}}},
+            {{"name", "A"}, {"type", "Constant"}, {"params", {{"color", {0, 0, 0, 0.25}}}}},
+            {{"name", "O"}, {"type", "ChannelOps"}, {"inputs", {"B", "A"}},
+             {"params", {{"op1", "copy"}, {"from1", "A:A"}, {"to1", "alpha"},
+                         {"op2", "swap"}, {"from2", "r"}, {"to2", "b"},
+                         {"op3", "fill"}, {"to3", "mask.A"}, {"amount3", 0.75},
+                         {"op4", "multiply"}, {"from4", "mask.A"}, {"to4", "G"},
+                         {"op5", "copy"}, {"from5", "G"}, {"to5", "extra.X"}, {"amount5", 0.5},
+                         {"op6", "remove"}, {"from6", "mask"}}}},
+        }));
+        auto img = render(*c, "O");
+        CHECK_NEAR(px(img, 5, 5, "A"), 0.25, 1e-6);
+        CHECK_NEAR(px(img, 5, 5, "R"), 0.6, 1e-6);
+        CHECK_NEAR(px(img, 5, 5, "B"), 0.2, 1e-6);
+        CHECK_NEAR(px(img, 5, 5, "G"), 0.3, 1e-6);
+        CHECK_NEAR(px(img, 5, 5, "extra.X"), 0.15, 1e-6);
+        CHECK(img->ch("mask.A") < 0);
+    });
+
+    test("Reformat to input: the ref input's format", [] {
+        auto c = comp(json::array({
+            {{"name", "C"}, {"type", "Constant"}, {"params", {{"color", {1, 1, 1, 1}}}}},
+            {{"name", "Ref"}, {"type", "Constant"}, {"params", {{"color", {0, 0, 0, 1}}, {"format", {320, 180}}}}},
+            {{"name", "R"}, {"type", "Reformat"}, {"inputs", {"C", "Ref"}}, {"params", {{"type", "to input"}}}},
+        }));
+        Engine e;
+        Format f = c->find("R")->format(e, 1);
+        CHECK(f.width == 320 && f.height == 180);
+    });
     test("merge over (premultiplied)", [] {
         auto c = comp(json::array({
             {{"name", "B"}, {"type", "Constant"}, {"params", {{"color", {0, 0, 1, 1}}}}},

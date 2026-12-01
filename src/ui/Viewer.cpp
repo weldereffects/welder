@@ -383,7 +383,9 @@ static void pickSpecial(App& app, PickerState& pk, int x, int y) {
     Node* n = app.node(pk.node);
     if (!n) return;
     std::string name = pk.node;
-    ImagePtr im = app.pickImage(name, 0, Box(x, y, x + 1, y + 1), app.frame);
+    // a Cryptomatte with its ids on the second input reads them from there
+    const int pin = n->type == "Cryptomatte" && n->input(1) ? 1 : 0;
+    ImagePtr im = app.pickImage(name, pin, Box(x, y, x + 1, y + 1), app.frame);
     if (!im || !im->bounds.contains(x, y)) return;
     const float* px = im->px(x, y);
     if (pk.mode == "focus") {
