@@ -131,6 +131,7 @@ const std::vector<Shortcut>& shortcuts() {
         {"Roto", "V", "draw tools: Bezier, B-spline, Ellipse, Rectangle (cycle)", true},
         {"Roto", "N / C / X", "RotoPaint: brush, eraser / clone, reveal / blur", true},
         {"Roto", "drag, Shift+drag", "paint tools: paint / resize the brush", true},
+        {"Roto", "Shift+X", "RotoPaint: swap the brush colour and the second colour", true},
         {"Roto", "Ctrl+click", "clone: set the source", true},
         {"Roto", "drag the jack", "move the shape's transform (handle: rotate)", true},
         {"Roto", "click / click-drag", "Bezier: add a point / add a point and pull its tangents", true},

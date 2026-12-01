@@ -486,6 +486,7 @@ json newStrokeJson(const RotoState& r, const json& items, double frame, bool nam
     }
     if (r.tool == Tool::Blur || r.tool == Tool::Sharpen || r.tool == Tool::Smear || r.tool == Tool::Dodge || r.tool == Tool::Burn)
         s["effect"] = r.brushEffect;
+    if ((r.tool == Tool::Dodge || r.tool == Tool::Burn) && r.brushRange != "all") s["range"] = r.brushRange;
     if (r.brushBuildUp) s["build_up"] = true;
     if (r.paintGrain && (r.tool == Tool::Brush || r.tool == Tool::Blur)) s["grain"] = 1.0;
     if (!r.pressureSize || r.pressureOpacity || r.pressureHardness)
@@ -1501,10 +1502,12 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
     std::set<int> selItems;
     for (auto& [s, p] : r.sel) selItems.insert(s);
     if (r.onion) {
-        for (int k = -r.onionFrames; k <= r.onionFrames; ++k) {
+        const int back = r.onionFrames, ahead = r.onionAfter < 0 ? r.onionFrames : r.onionAfter, step = std::max(1, r.onionStep);
+        for (int k = -back * step; k <= ahead * step; k += step) {
             if (k == 0) continue;
             const double f = frame + k;
-            const float fade = r.onionAmount * (1.0f - (std::abs(k) - 1) / (float)(r.onionFrames + 1));
+            const int span = k < 0 ? back : ahead;
+            const float fade = r.onionAmount * (1.0f - (std::abs(k) / step - 1) / (float)(span + 1));
             const ImU32 c = k < 0 ? IM_COL32(255, 80, 80, (int)(255 * fade)) : IM_COL32(90, 230, 110, (int)(255 * fade));
             for (size_t i = 0; i < items.size(); ++i) {
                 if (!selItems.empty() && !selItems.count((int)i)) continue;
@@ -2045,8 +2048,36 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
     // ---- dragging
     const bool mouseMoved = io.MouseDelta.x != 0 || io.MouseDelta.y != 0;
     if (r.drag != Drag::None && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-        const double dx = mouseImg.x - r.dragStartImg.x, dy = mouseImg.y - r.dragStartImg.y;
+        double dx = mouseImg.x - r.dragStartImg.x, dy = mouseImg.y - r.dragStartImg.y;
         const bool movedEnough = dist(mouse, r.dragStartScreen) > 2;
+        // Alignment guides: one point dragged lines up with the other points' x or y (within a few
+        // screen pixels; Alt: free)
+        if (r.drag == Drag::Points && r.sel.size() == 1 && !io.KeyAlt) {
+            const auto [si, pi] = *r.sel.begin();
+            if (si >= 0 && si < (int)ds.size() && r.orig.count(si) && pi < (int)r.orig[si].size()) {
+                const roto::V2 o = ds[si].M.apply(r.orig[si][pi].x, r.orig[si][pi].y);
+                const double cx = o.x + dx, cy = o.y + dy;
+                const double tolX = 6.0 / (xf.zoom * xf.par), tolY = 6.0 / xf.zoom;
+                double bx = tolX, by = tolY, sx = 0, sy = 0;
+                bool hx = false, hy = false;
+                ImVec2 gx, gy;
+                for (int j = 0; j < (int)ds.size(); ++j) {
+                    if (!ds[j].visible || ds[j].stroke) continue;
+                    for (int k = 0; k < (int)ds[j].ctrlS.size(); ++k) {
+                        if (j == si && k == pi) continue;
+                        const ImVec2 q = xf.toImage(ds[j].ctrlS[k]);
+                        if (std::fabs(q.x - cx) < bx) { bx = std::fabs(q.x - cx); sx = q.x - cx; hx = true; gx = ds[j].ctrlS[k]; }
+                        if (std::fabs(q.y - cy) < by) { by = std::fabs(q.y - cy); sy = q.y - cy; hy = true; gy = ds[j].ctrlS[k]; }
+                    }
+                }
+                if (hx) dx += sx;
+                if (hy) dy += sy;
+                const ImVec2 at = xf.toScreen(o.x + dx, o.y + dy);
+                const ImU32 gc = IM_COL32(255, 120, 220, 200);
+                if (hx) dl->AddLine(ImVec2(at.x, std::min(at.y, gx.y) - 20), ImVec2(at.x, std::max(at.y, gx.y) + 20), gc);
+                if (hy) dl->AddLine(ImVec2(std::min(at.x, gy.x) - 20, at.y), ImVec2(std::max(at.x, gy.x) + 20, at.y), gc);
+            }
+        }
         switch (r.drag) {
             case Drag::NewTangent:
                 if (movedEnough && !r.drawPts.empty()) {
@@ -2569,6 +2600,10 @@ bool rotoHotkeys(App& app, UiState& ui) {
     }
     // (Q isn't a roto key: in the 2D viewer it always turns the overlays on and off)
     if (paintNode(n)) {
+        if (pressed(ImGuiKey_X, false, true)) {  // Shift+X: swap the brush's two colours
+            std::swap(r.brushColor, r.brushBgColor);
+            return true;
+        }
         if (pressed(ImGuiKey_N)) { setTool(app, ui, n, r.tool == Tool::Brush ? Tool::Eraser : Tool::Brush); return true; }
         if (pressed(ImGuiKey_C)) { cycle(4); return true; }
         if (pressed(ImGuiKey_X)) { cycle(5); return true; }
@@ -2864,6 +2899,9 @@ void drawRotoToolbar(App& app, UiState& ui) {
         if (r.tool == Tool::Brush) {
             ImGui::ColorEdit4("##bcol", r.brushColor, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("brush colour");
+            ImGui::SameLine(0, 2);
+            ImGui::ColorEdit4("##bcol2", r.brushBgColor, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("second colour (Shift+X swaps the two)");
             ImGui::SameLine();
         }
         label("size");
@@ -2885,6 +2923,16 @@ void drawRotoToolbar(App& app, UiState& ui) {
             ImGui::DragFloat("##beff", &r.brushEffect, 0.01f, 0, 4, "%.2f");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("how strong: blur size, sharpening, smear, brighter / darker");
             ImGui::SameLine();
+            if (r.tool == Tool::Dodge || r.tool == Tool::Burn) {
+                ImGui::SetNextItemWidth(96);
+                if (ImGui::BeginCombo("##brange", r.brushRange.c_str())) {
+                    for (const char* m : {"all", "shadows", "midtones", "highlights"})
+                        if (ImGui::Selectable(m, r.brushRange == m)) r.brushRange = m;
+                    ImGui::EndCombo();
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("the tones it works on: shadows, midtones or highlights (all: every tone alike)");
+                ImGui::SameLine();
+            }
         }
         gap();
         if (toggle(r.paintSingleFrame ? "this frame" : "all frames", true, "New strokes live on this frame only, or on all of them (click to switch)"))
@@ -2958,6 +3006,8 @@ void drawRotoToolbar(App& app, UiState& ui) {
             if (toggle("fade", r.fadeOutline, "Fade each outline with its shape's opacity")) r.fadeOutline = !r.fadeOutline;
             gap();
         }
+        if (toggle("keys: sel", r.timelineSelOnly, "The timeline marks only the selected shapes' keys (none selected: everything open)"))
+            r.timelineSelOnly = !r.timelineSelOnly;
         if (toggle("onion", r.onion, "Onion skin: the shapes a few frames back (red) and ahead (green)")) r.onion = !r.onion;
         if (r.onion) {
             ImGui::SetNextItemWidth(42);
@@ -2965,8 +3015,16 @@ void drawRotoToolbar(App& app, UiState& ui) {
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("onion skin strength");
             ImGui::SameLine();
             ImGui::SetNextItemWidth(36);
-            ImGui::DragInt("##onionf", &r.onionFrames, 0.1f, 1, 10, "%d fr");
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("frames each way");
+            ImGui::DragInt("##onionf", &r.onionFrames, 0.1f, 1, 50, "-%d");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("frames back");
+            ImGui::SameLine(0, 2);
+            ImGui::SetNextItemWidth(36);
+            ImGui::DragInt("##oniona", &r.onionAfter, 0.1f, -1, 50, r.onionAfter < 0 ? "+=" : "+%d");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("frames ahead (+=: as many as back)");
+            ImGui::SameLine(0, 2);
+            ImGui::SetNextItemWidth(36);
+            ImGui::DragInt("##onions", &r.onionStep, 0.05f, 1, 25, "x%d");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("every Nth frame (x2: every other frame)");
             ImGui::SameLine();
         }
         gap();
@@ -3107,7 +3165,7 @@ static void rotoCurvesTable(App& app, UiState& ui, Node* n) {
     };
     walk("", 1);
     // Power Roto's search: names containing the text; /l layers, /s shapes, /k keyed, /h hidden, /x locked
-    if (powerNode(n) && !r.listFilter.empty()) {
+    if (!r.listFilter.empty()) {
         std::string f = r.listFilter, flag;
         if (f.size() >= 2 && f[0] == '/') {
             flag = f.substr(1, 1);
@@ -3118,10 +3176,25 @@ static void rotoCurvesTable(App& app, UiState& ui, Node* n) {
             for (auto& ch : v) ch = (char)std::tolower((unsigned char)ch);
             return v;
         };
+        // /f <frame>: shapes keyed on that frame, strokes painted on it (blank: the current frame)
+        double atFrame = frame;
+        if (flag == "f") {
+            if (!f.empty()) atFrame = std::atof(f.c_str());
+            f.clear();
+        }
         const std::string lf = lower(f);
         rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const std::pair<int, int>& rw) {
                        const json& it = items[rw.first];
                        if (!lf.empty() && lower(it.value("name", std::string())).find(lf) == std::string::npos) return true;
+                       if (flag == "f") {
+                           if (roto::isLayer(it)) return true;
+                           if (roto::isStroke(it))
+                               return !(roto::alive(it, atFrame) && it.contains("life") && it["life"].is_object() &&
+                                        it["life"].value("type", std::string("all")) != "all");
+                           for (double kf : roto::keyFrames(it))
+                               if (std::fabs(kf - atFrame) < 1e-6) return false;
+                           return true;
+                       }
                        if (flag == "l") return !roto::isLayer(it);
                        if (flag == "s") return roto::isLayer(it) || roto::isStroke(it);
                        if (flag == "k") return roto::keyFrames(it).empty();
@@ -3164,11 +3237,12 @@ static void rotoCurvesTable(App& app, UiState& ui, Node* n) {
     };
 
     ImGui::SeparatorText(paint ? "curves and strokes" : "curves");
-    if (powerNode(n)) {
+    {
         char buf[128];
         std::snprintf(buf, sizeof buf, "%s", r.listFilter.c_str());
         ImGui::SetNextItemWidth(-1);
-        if (ImGui::InputTextWithHint("##curvesearch", "search  (/l layers, /s shapes, /k keyed, /h hidden, /x locked)", buf, sizeof buf)) r.listFilter = buf;
+        if (ImGui::InputTextWithHint("##curvesearch", "search  (/l layers, /s shapes, /k keyed, /h hidden, /x locked, /f 12 on frame 12)", buf, sizeof buf))
+            r.listFilter = buf;
     }
     if (paint) {
         char lbl[64];

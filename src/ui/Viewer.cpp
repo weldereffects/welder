@@ -15,6 +15,7 @@
 #include "GL.h"
 #include "Panels.h"
 #include "nodes/Cryptomatte.h"
+#include "nodes/Track.h"
 #include "color/Color.h"
 #include "ViewerGL.h"
 #include "imgui_internal.h"
@@ -837,6 +838,23 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Pixel analyzer: min, max, mean and spread of a region.\nShift+Ctrl+drag in the viewer sets the region.");
     ImGui::SameLine(0, 2);
+    {  // follow a Tracker: stabilised viewing (the picture still renders as it is)
+        ImGui::SetNextItemWidth(v.follow.empty() ? 70 : 120);
+        const std::string cur = v.follow.empty() ? "follow" : "follow " + v.follow;
+        if (ImGui::BeginCombo("##follow", cur.c_str(), ImGuiComboFlags_HeightLarge)) {
+            if (ImGui::Selectable("off", v.follow.empty())) v.follow.clear();
+            for (auto& up : app.comp->nodes)
+                if (up->type == "Tracker" && ImGui::Selectable(up->name.c_str(), v.follow == up->name)) {
+                    v.follow = up->name;
+                    const track::H9 M = track::trackerMatrix(up->params.data, app.frame).inverse();
+                    M.apply(v.pan.x, v.pan.y, v.followRef[0], v.followRef[1]);
+                }
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Follow a Tracker: the view moves with the track, so the tracked area holds still while you paint");
+    }
+    ImGui::SameLine(0, 2);
     if (toggle(app.viewPaused ? "paused" : "pause", app.viewPaused)) {
         app.viewPaused = !app.viewPaused;
         if (!app.viewPaused) app.requestView();
@@ -975,6 +993,18 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
                                   (io.KeyAlt && !io.KeyCtrl && ImGui::IsMouseDragging(ImGuiMouseButton_Left)))) {
         v.pan.x -= io.MouseDelta.x / (v.zoom * vpar);
         v.pan.y += io.MouseDelta.y / v.zoom;
+    }
+
+    // Following a Tracker: the view centre rides along with the track
+    if (!v.follow.empty()) {
+        Node* tn = app.node(v.follow);
+        if (!tn || tn->type != "Tracker") v.follow.clear();
+        else {
+            const track::H9 M = track::trackerMatrix(tn->params.data, app.frame);
+            double x, y;
+            M.apply(v.followRef[0], v.followRef[1], x, y);
+            if (std::isfinite(x) && std::isfinite(y)) v.pan = ImVec2((float)x, (float)y);
+        }
     }
 
     // Tell the renderer what is on screen (full-res pixels) and at which scale.

@@ -109,6 +109,9 @@ struct ViewerState {
     int dual = 0;
     int channelB = -1;
     // Pixel Analyzer (its panel open: Shift+Ctrl+drag a box in the viewer)
+    // Follow a Tracker: the view moves with the track (stabilised viewing while painting)
+    std::string follow;
+    double followRef[2] = {0, 0};  // the view centre, in the tracker's reference frame
     Box analyzeBox;  // full-res pixels
     bool analyzeDrag = false;
     ImVec2 analyzeStart;
@@ -250,6 +253,8 @@ struct RotoState {
     bool onion = false;
     float onionAmount = 0.5f;
     int onionFrames = 3;
+    int onionAfter = -1, onionStep = 1;
+    bool timelineSelOnly = false;  // the timeline marks only the selected shapes' keys  // frames ahead (-1: as many as back), every Nth frame
     bool featherLink = true;            // moving a point takes its feather point with it
     bool labelPoints = false, hideCurves = false, hidePoints = false, hideJack = false, hideJackOnMove = false;
     std::set<std::pair<int, int>> fsel; // selected feather points (Select Feather Points)
@@ -271,6 +276,8 @@ struct RotoState {
     uint64_t pendingSerial = 0;
     double pendingT = 0;
     float brushColor[4] = {1, 1, 1, 1};
+    float brushBgColor[4] = {0, 0, 0, 1};  // the second colour (Shift+X swaps them)
+    std::string brushRange = "all";        // dodge / burn: all, shadows, midtones, highlights
     float brushSize = 25, brushHardness = 0.2f, brushOpacity = 1;
     // new strokes' settings (the tool settings bar)
     float brushSpacing = 0.1f, brushEffect = 1;  // effect: blur / sharpen / smear / dodge / burn strength
