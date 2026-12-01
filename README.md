@@ -56,6 +56,11 @@ Unzip the new version anywhere: settings and the ML setup aren't kept in the Wel
 picks them up (models you put in the old folder's `models\` by hand: move them across). Turn the
 check off in **Edit › Preferences › Updates**, or with `WELDER_NO_UPDATE_CHECK=1` on offline machines.
 
+**Dev mode:** to try a fix before it's released, **Edit › Preferences › Dev mode** installs the CI build
+of a pull request, of `main` or of a commit (Windows and Linux) into your Welder folder. It needs a
+GitHub token (a classic one with no scopes is enough), checks the download against GitHub's SHA-256,
+swaps in only the files that differ and keeps the originals; **Revert** puts them back.
+
 It's a beta: save often (it autosaves every 30 seconds and offers to recover after a crash) and
 don't put it on a delivery you can't redo.
 

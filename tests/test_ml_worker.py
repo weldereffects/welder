@@ -282,6 +282,68 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(calls, [None, "1"])
         self.assertIn("downloaded", res["message"])
 
+    PANIC = ("thread 'tokio-runtime-worker' panicked at C:\\cargo\\registry\\src\\chunk_cache\\src\\disk.rs:412:22:\n"
+             "called `Result::unwrap()` on an `Err` value: Os { code: 5, kind: PermissionDenied }\n"
+             "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n")
+
+    def test_download_panic_message(self):
+        """A Rust panic in hf_xet ends with the RUST_BACKTRACE note; show the panic message, not the note."""
+        from strata_ml.models import _error_line, _explain, _xet_failed, registry
+        m = registry()["models"]["ltx-2.5"]
+        self.assertTrue(_xet_failed(self.PANIC))
+        self.assertIn("PermissionDenied", _error_line(self.PANIC))
+        msg = _explain(self.PANIC, m)
+        self.assertNotIn("RUST_BACKTRACE", msg)
+        self.assertIn("PermissionDenied", msg)
+        self.assertEqual(_error_line("thread 'main' panicked at 'index out of bounds', src/a.rs:1:2\n"
+                                     "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"),
+                         "index out of bounds")
+        self.assertEqual(_error_line("Traceback...\nValueError: bad\n"), "ValueError: bad")
+
+    def _fake_download(self, outcomes):
+        from strata_ml import models
+        from strata_ml.util import JobContext
+        os.makedirs(os.path.join(self.home, "jobs"), exist_ok=True)
+        jd = tempfile.mkdtemp(prefix="dl-", dir=os.path.join(self.home, "jobs"))
+        ctx = JobContext(self.home, jd)
+        calls = []
+
+        def fake_run(ctx_, args, env, dest, total, err_path):
+            calls.append(env.get("HF_HUB_DISABLE_XET"))
+            return outcomes[min(len(calls), len(outcomes)) - 1]
+
+        real, wait = models._run_download, models.RETRY_WAIT
+        models._run_download, models.RETRY_WAIT = fake_run, 0.0
+        try:
+            self.download_calls = calls
+            return calls, models.download(ctx, {"model": "ltx-ic-alpha-gen"})
+        finally:
+            models._run_download, models.RETRY_WAIT = real, wait
+            ctx.close()
+
+    def test_download_panic_falls_back_to_http(self):
+        calls, res = self._fake_download([(101, self.PANIC), (0, "")])
+        self.assertEqual(calls, [None, "1"])
+        self.assertIn("downloaded", res["message"])
+
+    def test_download_unknown_error_falls_back_to_http(self):
+        calls, res = self._fake_download([(1, "RuntimeError: something new"), (0, "")])
+        self.assertEqual(calls, [None, "1"])
+
+    def test_download_gated_does_not_retry(self):
+        with self.assertRaises(RuntimeError) as e:
+            self._fake_download([(1, "huggingface_hub.errors.GatedRepoError: 401 Client Error")])
+        self.assertIn("gated", str(e.exception))
+        self.assertEqual(self.download_calls, [None])
+
+    def test_download_retries_dropped_connection(self):
+        broke = "requests.exceptions.ChunkedEncodingError: Connection broken: IncompleteRead"
+        with self.assertRaises(RuntimeError):  # gives up after HTTP_RETRIES more tries
+            self._fake_download([(1, self.PANIC), (1, broke)])
+        self.assertEqual(self.download_calls, [None, "1", "1", "1"])
+        calls, res = self._fake_download([(1, self.PANIC), (1, broke), (0, "")])
+        self.assertEqual(calls, [None, "1", "1"])
+
     def test_offline_mode(self):
         from strata_ml import models, util
         from strata_ml.util import JobContext
