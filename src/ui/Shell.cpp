@@ -1007,6 +1007,16 @@ static void drawPreferences(App& app, UiState& ui) {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Maya style: Alt+left orbits, Alt+middle pans, Alt+right zooms; a plain middle drag pans.\n"
                               "Blender style: a middle drag orbits, Shift+middle pans, Ctrl+middle zooms (Alt+buttons still work).");
+        static const char* ups[] = {"Y up", "Z up"};
+        int up = app.up3d == "z" ? 1 : 0;
+        ImGui::SetNextItemWidth(160);
+        if (ImGui::Combo("3D viewer up axis", &up, ups, 2)) {
+            app.up3d = up == 1 ? "z" : "y";
+            app.saveSettings();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Z up: the 3D viewer orbits about Z, the grid lies on XY and top looks down Z (Blender, 3ds Max).\n"
+                              "Only the viewer's own views turn: the scene, cameras and exports are unchanged.");
     }
     if (kit::checkbox("Alt+drag cuts pipes", &app.altDragCuts,
                       "Alt+drag a stroke across pipes in the node graph to disconnect every pipe it crosses (one undo step).\n"

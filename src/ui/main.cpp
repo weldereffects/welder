@@ -553,6 +553,7 @@ int main(int argc, char** argv) {
     // settings (the disk cache size); screenshots run without a disk cache
     app.settingsPath = (fs::path(configDir()) / "settings.json").string();
     if (opt.screenshot.empty()) app.loadSettings();
+    if (const char* u = std::getenv("STRATA_TEST_UP3D"); u && *u) app.up3d = u;  // screenshots: the 3D viewer's up axis
     if (const char* dc = std::getenv("STRATA_TEST_DISKCACHE"); dc && *dc && !opt.screenshot.empty()) {  // tests: a disk cache there
         app.setCacheDir(dc);
         app.setDiskCacheGB(1);

@@ -256,6 +256,7 @@ public:
     bool nodeTimes = false;       // the setting: each node shows its own render time from the last viewer render
     int rotoShowPoints = 0;       // the setting: roto points shown on the selected / current / hovered shapes (0) or on all (1)
     bool autoProxy = true;        // the setting: quick low-res previews of slow renders while you work (viewer toolbar, #126)
+    std::string up3d = "y";      // 3D viewer up axis: "y" or "z" (the viewer's own views; the scene is unchanged)
     std::string nav3d = "maya";  // 3D viewer mouse: "maya" (Alt + buttons; middle pans) or "blender" (middle orbits, Shift pans, Ctrl zooms)
     bool middleDragZooms = false; // the setting: a middle-button drag zooms (tablets without a wheel); Alt+middle-drag always does
     bool matchArmed = false;      // this script has had no media yet (the first Read's file brings the offer)

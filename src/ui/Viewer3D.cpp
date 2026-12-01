@@ -424,6 +424,20 @@ M3 lookRotation(const V3& forward, const V3& upHint = V3(0, 1, 0)) {
     return R;
 }
 
+// Preferences > 3D up axis "Z up": the viewer's own views (persp orbit, top / front / side, the
+// grid) are turned so +Z is up, Blender / 3ds Max style. The scene itself is unchanged.
+bool gZUp = false;
+const M3& zUpTurn() {  // Y-up view space -> Z-up: (x, y, z) -> (x, -z, y)
+    static const M3 T = [] {
+        M3 t;
+        t.m[0][0] = 1, t.m[0][1] = 0, t.m[0][2] = 0;
+        t.m[1][0] = 0, t.m[1][1] = 0, t.m[1][2] = -1;
+        t.m[2][0] = 0, t.m[2][1] = 1, t.m[2][2] = 0;
+        return t;
+    }();
+    return T;
+}
+
 V3 orbitOffset(const View3DState& s) {
     double y = s.yaw * M_PI / 180, p = s.pitch * M_PI / 180;
     return V3(std::sin(y) * std::cos(p), -std::sin(p), std::cos(y) * std::cos(p)) * s.dist;
@@ -435,6 +449,7 @@ View makeView(App& app, View3DState& s, const geo::SceneData& sd, double vw, dou
     View v;
     v.vw = vw;
     v.vh = vh;
+    gZUp = app.up3d == "z";
     int oi = orthoIndex(s.view);
     if (oi >= 0) {
         auto& o = s.ortho[oi];
@@ -452,6 +467,10 @@ View makeView(App& app, View3DState& s, const geo::SceneData& sd, double vw, dou
         }
         v.nearZ = 1;
         v.farZ = 20000;
+        if (gZUp) {
+            v.R = zUpTurn() * v.R;
+            v.C = zUpTurn() * v.C;
+        }
         return v;
     }
     if (s.view != "persp") {
@@ -473,8 +492,9 @@ View makeView(App& app, View3DState& s, const geo::SceneData& sd, double vw, dou
         s.view = "persp";  // the camera is gone
     }
     V3 coi(s.coi[0], s.coi[1], s.coi[2]);
-    v.C = coi + orbitOffset(s);
-    v.R = lookRotation(coi - v.C);
+    const V3 off = orbitOffset(s);
+    v.C = coi + (gZUp ? zUpTurn() * off : off);
+    v.R = gZUp ? zUpTurn() * lookRotation(-off) : lookRotation(-off);
     v.fp = s.focal / 36.0 * vw;
     v.nearZ = std::max(1e-4, s.dist * 0.002);
     v.farZ = std::max(1000.0, s.dist * 1000);
@@ -494,6 +514,7 @@ void toPersp(View3DState& s, const View& v) {
     s.coi[1] = coi.y;
     s.coi[2] = coi.z;
     s.dist = d;
+    if (gZUp) f = zUpTurn().transposed() * f;  // (the orbit's angles are in Y-up terms)
     s.pitch = std::asin(std::clamp(f.y, -1.0, 1.0)) * 180 / M_PI;
     s.yaw = std::atan2(-f.x, -f.z) * 180 / M_PI;
     s.focal = v.fp / v.vw * 36.0;
@@ -866,6 +887,7 @@ struct RenderJob {
     float fbs = 1;
     int display = 6;
     bool grid = true;
+    bool zUp = false;  // the grid on XY (Preferences: Z up)
     std::vector<JobObj> objs;
     LineBatch lines, pts, cloud;
 };
@@ -941,8 +963,13 @@ void renderJob(const ImDrawList*, const ImDrawCmd* cmd) {
         LineBatch gb;
         for (int i = -10; i <= 10; ++i) {
             ImU32 col = i == 0 ? IM_COL32(20, 20, 20, 255) : IM_COL32(120, 124, 130, 255);
-            gb.add(V3(i, 0, -10), V3(i, 0, 10), col);
-            gb.add(V3(-10, 0, i), V3(10, 0, i), col);
+            if (J.zUp) {  // the ground is the XY plane
+                gb.add(V3(i, -10, 0), V3(i, 10, 0), col);
+                gb.add(V3(-10, i, 0), V3(10, i, 0), col);
+            } else {
+                gb.add(V3(i, 0, -10), V3(i, 0, 10), col);
+                gb.add(V3(-10, 0, i), V3(10, 0, i), col);
+            }
         }
         drawLines(gb, mvp, GL_LINES);
     }
@@ -1502,6 +1529,7 @@ void drawViewer3DPane(App& app, UiState& ui, ImVec2 p0, ImVec2 size, bool intera
             } else if (nav == View3DState::Nav::Track) {
                 double k = s.dist / (s.focal / 36.0 * size.x);
                 M3 R = lookRotation(-orbitOffset(s));
+                if (gZUp) R = zUpTurn() * R;
                 V3 d = R * V3(-dx * k, dy * k, 0);
                 for (int i = 0; i < 3; ++i) s.coi[i] += d[i];
             } else {
@@ -1827,6 +1855,7 @@ void drawViewer3DPane(App& app, UiState& ui, ImVec2 p0, ImVec2 size, bool intera
     job->fh = std::max(1, (int)std::lround(size.y * job->fbs));
     job->display = s.display;
     job->grid = s.showGrid;
+    job->zUp = gZUp;
     for (auto& o : sd.objects) {
         if (!o.mesh || !o.mesh->triangles()) continue;
         JobObj jo;

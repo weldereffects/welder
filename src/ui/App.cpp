@@ -415,6 +415,7 @@ void App::loadSettings() {
             nodeTimes = j.value("graph_node_times", nodeTimes);
             middleDragZooms = j.value("middle_drag_zooms", middleDragZooms);
             nav3d = j.value("nav_3d", nav3d);
+            up3d = j.value("up_3d", up3d);
             autoProxy = j.value("viewer_auto_proxy", autoProxy);
             uncPaths = j.value("unc_paths", uncPaths);
             autosaveSecs = j.value("autosave_seconds", autosaveSecs);
@@ -487,6 +488,7 @@ void App::saveSettings() {
     j["graph_node_times"] = nodeTimes;
     j["middle_drag_zooms"] = middleDragZooms;
     j["nav_3d"] = nav3d;
+    j["up_3d"] = up3d;
     j["viewer_auto_proxy"] = autoProxy;
     j["unc_paths"] = uncPaths;
     j["autosave_seconds"] = autosaveSecs;
