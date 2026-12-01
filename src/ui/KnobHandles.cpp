@@ -700,6 +700,8 @@ void drawKnobHandles(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1
     const Spec& s = specs[g.spec];
     const double dx = mi.x - g.start.x, dy = mi.y - g.start.y;
     auto angleTo = [&](ImVec2 a, ImVec2 p) { return std::atan2(p.y - a.y, p.x - a.x) * 180 / kPi; };
+    // Shift held while turning: whole 5-degree steps
+    auto snapAngle = [](double deg) { return ImGui::GetIO().KeyShift ? std::round(deg / 5.0) * 5.0 : deg; };
     switch (s.kind) {
         case K::Point: writeXY(c, s.a, g.v0[0] + dx, g.v0[1] + dy); break;
         case K::Offset: writeXY(c, s.a, g.v0[0] + dx / s.k, g.v0[1] + dy / s.k); break;
@@ -724,12 +726,12 @@ void drawKnobHandles(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1
         case K::Angle: {
             const ImVec2 a = xy(c, s.b);
             const double da = std::remainder(angleTo(a, mi) - angleTo(a, g.start), 360.0);
-            write(c, s.a, 1, -1, g.v0[0] + da);
+            write(c, s.a, 1, -1, snapAngle(g.v0[0] + da));
             break;
         }
         case K::Polar: {
             const ImVec2 a = xy(c, s.c);
-            write(c, s.a, 1, -1, angleTo(a, mi) - s.off);
+            write(c, s.a, 1, -1, snapAngle(angleTo(a, mi) - s.off));
             write(c, s.b, 1, -1, dist(mi, a) / std::max(1e-9, s.k));
             break;
         }
@@ -767,7 +769,7 @@ void drawKnobHandles(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1
                 }
                 case 2: {
                     const double da = std::remainder(angleTo(jc, mi) - angleTo(jc, g.start), 360.0);
-                    write(c, s.b, 1, -1, r0 + da);
+                    write(c, s.b, 1, -1, snapAngle(r0 + da));
                     break;
                 }
                 case 3: {
@@ -811,7 +813,7 @@ void drawKnobHandles(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1
                     break;
                 case 3: {  // rotate about the centre
                     const double da = std::remainder(angleTo(e.c, mi) - angleTo(e.c, g.start), 360.0);
-                    if (!s.d.empty()) write(c, s.d, 1, -1, rot0 + da);
+                    if (!s.d.empty()) write(c, s.d, 1, -1, snapAngle(rot0 + da));
                     break;
                 }
                 case 4: {  // the rim: the whole puddle bigger or smaller, the same shape

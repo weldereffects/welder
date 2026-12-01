@@ -161,7 +161,7 @@ std::vector<KnobDef> retimeKnobs(bool rife) {
 
 std::vector<KnobDef> maskKnobs() {
     // the classic bottom rows: mask [channel] invert, (un)premult by [channel] invert, mix
-    return {Div(""), Width(S("mask_channel", "mask", "A"), 110), Same(B("invert_mask", "invert", false)),
+    return {Div(""), Width(S("mask_channel", "mask", "auto"), 110), Same(B("invert_mask", "invert", false)),
             Same(B("fringe", "fringe", false)), F("mix", "mix", 1.0, 0, 1)};
 }
 // colour nodes also have "(un)premult by"
@@ -169,7 +169,7 @@ std::vector<KnobDef> colorMask(std::vector<KnobDef> k) {
     k.push_back(Div(""));
     k.push_back(Width(C("unpremult", "(un)premult by", "none", {"none", "A"}), 110));
     k.push_back(Same(B("invert_unpremult", "invert", false)));
-    k.push_back(Width(S("mask_channel", "mask", "A"), 110));
+    k.push_back(Width(S("mask_channel", "mask", "auto"), 110));
     k.push_back(Same(B("invert_mask", "invert", false)));
     k.push_back(Same(B("fringe", "fringe", false)));
     k.push_back(F("mix", "mix", 1.0, 0, 1));
@@ -207,6 +207,9 @@ std::vector<NodeDef> build() {
                  {File("file", "File"),
                   InfoRow("read_format", "Format"),
                   File("proxy", "Proxy"),
+                  [] { KnobDef k = Width(C("proxy_use", "Use proxy", "in proxy mode", {"in proxy mode", "never"}), 120); k.tip =
+                    "in proxy mode: the proxy file stands in while the project is in proxy mode (Ctrl+P). "
+                    "never: this Read always decodes its full file, so you can check it at full quality while the rest stays on proxies"; return k; }(),
                   InfoRow("proxy_format", "Proxy Format"),
                   Field(I("first", "Frame Range", 1, -100000, 100000), 64),
                   Same(Width(C("before", "", "hold", {"hold", "loop", "bounce", "black", "error"}), 74), true),
@@ -230,6 +233,10 @@ std::vector<NodeDef> build() {
                   Width(C("file_type", "file type", "exr", {"exr", "dpx", "tiff", "png", "jpeg", "targa", "bmp", "hdr", "mov", "mxf", "mkv", "avi", "mp4"}), 90),
                   Width(CS("colorspace", "Output Transform", "default", {"default", "working"}), 200),
                   Same(B("raw", "raw data", false)),
+                  [] { KnobDef k = File("also_write", "also write"); k.tip =
+                    "A second output from the same render (an EXR sequence and a QuickTime, say). Its type comes from its extension; "
+                    "a movie uses the codec settings below"; return k; }(),
+                  Width(CS("also_colorspace", "its Output Transform", "default", {"default", "working"}), 200),
                   Div("@ext Options"),
                   When(B("deep", "deep", false,
                          "Writes the input's deep samples (DeepRead, DeepMerge, ScanlineRender ...) as a deep scanline EXR: "
@@ -574,7 +581,7 @@ std::vector<NodeDef> build() {
                     "a degrain takes detail there too"),
                   I("sample_step", "sample every", 2, 1, 8),
                   Div("new grain"),
-                  Tip(S("mask_channel", "mask channel", "A"), "The mask input's channel: where the plate's own grain must not be used"),
+                  Tip(S("mask_channel", "mask channel", "auto"), "The mask input's channel: where the plate's own grain must not be used"),
                   Same(B("invert_mask", "invert", false)),
                   Tip(B("replace_changed", "also where the comp changed", false),
                       "New grain wherever the comp differs from the degrained plate (removed objects, moved elements)."),
@@ -939,6 +946,28 @@ std::vector<NodeDef> build() {
                  {F("hue", "hue", 120, 0, 360), F("width", "width", 40, 0, 180), F("softness", "softness", 30, 0, 180),
                   F("sat_threshold", "saturation threshold", 0.1, 0, 1), B("invert", "invert", false)},
                  "Alpha from hue: 1 within width/2 degrees of the hue, falling off over the softness."});
+    d.push_back({"Qualifier", "Keyer",
+                 {Div("hue"), B("use_hue", "use hue", true), F("hue_center", "centre", 120, 0, 360, "Degrees: red 0, yellow 60, green 120, cyan 180, blue 240, magenta 300"),
+                  F("hue_width", "width", 60, 0, 360), F("hue_soft", "softness", 30, 0, 180),
+                  Div("saturation"), B("use_sat", "use saturation", true), XY("sat_range", "range", json::array({0.2, 1}), 0, 1),
+                  F("sat_soft", "softness", 0.1, 0, 1),
+                  Div("luma"), B("use_luma", "use luma", true), XY("luma_range", "range", json::array({0, 1}), 0, 4),
+                  F("luma_soft", "softness", 0.1, 0, 2),
+                  Div("output"), B("invert", "invert", false),
+                  [] { KnobDef k = C("output", "output", "alpha", {"alpha", "matte", "highlight"}); k.tip =
+                    "alpha: the picture with the matte in alpha; matte: the matte in grey; highlight: the selection in colour over a dim grey, to judge it"; return k; }()},
+                 "Selects by hue, saturation and luma ranges, each with a soft edge (a grading-style qualifier). The matte goes to alpha."});
+    d.push_back({"CurveKeyer", "Keyer",
+                 {{"hue_key", "hue", Knob::Curves,
+                   json::object({{"hue", json::array({json::array({0, 0}), json::array({1, 0}), json::array({2, 1}), json::array({3, 0}),
+                                                      json::array({4, 0}), json::array({5, 0})})}}),
+                   0, 6, {"hue"}, "Along the bottom: the hue (red 0, yellow 1, green 2, cyan 3, blue 4, magenta 5). Up: selected"},
+                  {"range_key", "saturation / luma", Knob::Curves,
+                   json::object({{"sat", json::array({json::array({0, 0}), json::array({0.15, 0}), json::array({0.3, 1}), json::array({1, 1})})},
+                                 {"luma", json::array({json::array({0, 1}), json::array({1, 1})})}}),
+                   0, 1, {"sat", "luma"}, "Along the bottom: saturation or luma, 0 to 1. Up: selected"},
+                  B("invert", "invert", false), C("output", "output", "alpha", {"alpha", "matte", "highlight"})},
+                 "A matte drawn as curves: how much of each hue, saturation and luma is selected (the three multiply)."});
     d.push_back({"Difference", "Keyer", {F("offset", "offset", 0, 0, 1), F("gain", "gain", 1, 0, 10)},
                  "Alpha = (|A - B| - offset) * gain. Inputs: B (clean plate or reference), A."});
     d.push_back({"Viewer", "Other",
@@ -1520,6 +1549,17 @@ std::vector<NodeDef> build() {
                                                                   "divide", "out", "stencil", "max", "min", "xor", "screen", "average"}),
                            S("B", "B channel", "A"), S("output", "output", "A")}),
                  "Combines one channel of A with one of B (union, intersect, stencil...) into the output channel."});
+    d.push_back({"ChannelOps", "Channel",
+                 {Div("op  /  from  /  to  /  amount"),
+                  Width(C("op1", "op", "none", {"none", "copy", "swap", "fill", "add", "multiply", "remove"}), 80), Same(Width(S("from1", "", ""), 90), true), Same(Width(S("to1", "", ""), 90), true), Same(Field(F("amount1", "", 1, 0, 1), 50), true),
+                  Width(C("op2", "", "none", {"none", "copy", "swap", "fill", "add", "multiply", "remove"}), 80), Same(Width(S("from2", "", ""), 90), true), Same(Width(S("to2", "", ""), 90), true), Same(Field(F("amount2", "", 1, 0, 1), 50), true),
+                  Width(C("op3", "", "none", {"none", "copy", "swap", "fill", "add", "multiply", "remove"}), 80), Same(Width(S("from3", "", ""), 90), true), Same(Width(S("to3", "", ""), 90), true), Same(Field(F("amount3", "", 1, 0, 1), 50), true),
+                  Width(C("op4", "", "none", {"none", "copy", "swap", "fill", "add", "multiply", "remove"}), 80), Same(Width(S("from4", "", ""), 90), true), Same(Width(S("to4", "", ""), 90), true), Same(Field(F("amount4", "", 1, 0, 1), 50), true),
+                  Width(C("op5", "", "none", {"none", "copy", "swap", "fill", "add", "multiply", "remove"}), 80), Same(Width(S("from5", "", ""), 90), true), Same(Width(S("to5", "", ""), 90), true), Same(Field(F("amount5", "", 1, 0, 1), 50), true),
+                  Width(C("op6", "", "none", {"none", "copy", "swap", "fill", "add", "multiply", "remove"}), 80), Same(Width(S("from6", "", ""), 90), true), Same(Width(S("to6", "", ""), 90), true), Same(Field(F("amount6", "", 1, 0, 1), 50), true)},
+                 "Channel operations in one node, done top to bottom: copy (to = from), swap, fill (to = amount; made if missing), "
+                 "add (to += from x amount), multiply, remove (a channel, or a whole layer). From: R G B A, layer.channel, "
+                 "or A:<channel> for the A input (alpha from another image: copy A:A to A)."});
     d.push_back({"Remove", "Channel", {C("operation", "operation", "remove", {"remove", "keep"}), Ch("channels", "channels", "none")}, ""});
     // ---------------------------------------------------------------- Color
     d.push_back({"Grade", "Color",
@@ -1796,7 +1836,7 @@ std::vector<NodeDef> build() {
                   Same(Width(C("range_from", "range from", "B", {"B", "A"}), 56)),
                   Div("@card"), Ch("Achannels", "A channels", "rgba"), Ch("Bchannels", "B channels", "rgba"),
                   Ch("channels", "output", "rgba"), Ch("also_merge", "also merge", "none"),
-                  Div(""), Width(S("mask_channel", "mask", "A"), 110), Same(B("inject", "inject", false)),
+                  Div(""), Width(S("mask_channel", "mask", "auto"), 110), Same(B("inject", "inject", false)),
                   Same(B("invert_mask", "invert", false)), Same(B("fringe", "fringe", false)), F("mix", "mix", 1.0, 0, 1)},
                  "Inputs: B (main), A (merged on top), mask. Connecting A adds an A2 input."});
     d.push_back({"Premult", "Merge", withMask({Ch("channels", "channels", "rgb"), S("alpha", "by", "A")}), ""});
@@ -1804,7 +1844,7 @@ std::vector<NodeDef> build() {
     d.push_back({"Switch", "Merge", {I("which", "which", 0, 0, 10)}, ""});
     d.push_back({"Dissolve", "Merge", {F("which", "which", 0, 0, 1)}, ""});
     d.push_back({"KeyMix", "Merge",
-                 {Ch("channels", "channels", "all"), Width(S("mask_channel", "mask channel", "A"), 110),
+                 {Ch("channels", "channels", "all"), Width(S("mask_channel", "mask channel", "auto"), 110),
                   Same(B("invert_mask", "invert", false)), Width(C("bbox", "set bbox to", "union", {"union", "B", "A", "intersection"}), 110),
                   F("mix", "mix", 1, 0, 1)},
                  "A over B through the mask input's channel: B where the mask is 0, A where it is 1."});
@@ -1931,7 +1971,7 @@ std::vector<NodeDef> build() {
             if (x.type == "Transform") t = &x;
         std::vector<KnobDef> k = t ? t->knobs : std::vector<KnobDef>{};
         k.push_back(Div(""));
-        k.push_back(Width(S("mask_channel", "mask", "A"), 110));
+        k.push_back(Width(S("mask_channel", "mask", "auto"), 110));
         k.push_back(Same(B("invert_mask", "invert", false)));
         d.push_back({"TransformMasked", "Transform", k, "A Transform applied only where the mask input is (mixed back over the input elsewhere)."});
     }
@@ -2341,7 +2381,7 @@ std::vector<NodeDef> build() {
                  "Maps the four 'from' corners onto the four 'to' corners (bottom-left first, counter-clockwise)."});
     d.push_back({"Position", "Transform", {XY("translate", "translate", json::array({0, 0}), -1000, 1000)}, ""});
     d.push_back({"Reformat", "Transform",
-                 {Width(C("type", "type", "to format", {"to format", "to box", "scale"}), 110),
+                 {Width(C("type", "type", "to format", {"to format", "to box", "scale", "to input"}), 110),
                   When(Fmt("format", "output format"), "type=to format"),
                   When(Field(F("box_width", "width/height", 1920, 1, 16384), 70), "type=to box"),
                   When(Same(Field(F("box_height", "", 1080, 1, 16384), 70), true), "type=to box"),
@@ -2354,7 +2394,7 @@ std::vector<NodeDef> build() {
                   Width(C("filter", "filter", "cubic", {"impulse", "cubic", "keys", "simon", "rifman", "mitchell", "parzen", "notch",
                                                          "lanczos4", "lanczos6", "sinc4", "bilinear"}), 110),
                   Same(B("clamp", "clamp", false))},
-                 ""});
+                 "Changes the image's format: to a format, a box, a scale, or (to input) the format of the image on the ref input."});
     d.push_back({"LensDistortion", "Transform",
                  {C("mode", "mode", "undistort", {"undistort", "redistort"}), C("output", "output", "image", {"image", "stmap"}),
                   F("k1", "k1", 0, -0.5, 0.5, "radial: negative = barrel, positive = pincushion"), F("k2", "k2", 0, -0.5, 0.5),

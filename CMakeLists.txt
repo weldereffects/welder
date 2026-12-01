@@ -79,6 +79,7 @@ add_library(strata_core STATIC
   src/core/Expr.cpp
   src/core/NkExport.cpp
   src/core/Comp.cpp
+  src/core/Audio.cpp
   src/core/NetPath.cpp
   src/io/ExrIO.cpp
   src/io/ImageIO.cpp
@@ -120,6 +121,7 @@ add_library(strata_core STATIC
   src/nodes/ToolkitNodes.cpp
   src/nodes/ViewerNode.cpp
   src/nodes/ColorExtraNodes.cpp
+  src/nodes/ChannelKeyNodes.cpp
   src/nodes/FilterExtraNodes.cpp
   src/nodes/TimeExtraNodes.cpp
   src/nodes/DrawExtraNodes.cpp
@@ -446,6 +448,7 @@ if(STRATA_BUILD_UI)
   set(WELDER_EMBEDDED ${splash_src} ${icon_src})
   add_executable(welder_ui WIN32
     src/ui/main.cpp
+    src/ui/ViewerScopes.cpp
     src/ui/SmokeTest.cpp
     src/ui/Tablet.cpp
     src/ui/App.cpp
@@ -458,6 +461,7 @@ if(STRATA_BUILD_UI)
     src/ui/McpService.cpp
     src/ui/ScriptEditor.cpp
     src/ui/Timeline.cpp
+    src/ui/AudioTracks.cpp
     src/ui/PanelKit.cpp
     src/ui/FileBrowser.cpp
     src/ui/ProjectPanel.cpp

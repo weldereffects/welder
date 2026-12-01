@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "core/Comp.h"
+#include "core/Audio.h"
 #include "core/Studio.h"
 #include "core/DiskCache.h"
 #include "core/Expr.h"
@@ -717,6 +718,297 @@ int main(int argc, char** argv) {
         CHECK(threw);
         std::filesystem::remove(path);
     });
+    test("Qualifier and CurveKeyer select by hue, saturation and luma", [] {
+        auto c = comp(json::array({
+            {{"name", "Gr"}, {"type", "Constant"}, {"params", {{"color", {0.1, 0.8, 0.1, 1}}}}},
+            {{"name", "Rd"}, {"type", "Constant"}, {"params", {{"color", {0.8, 0.1, 0.1, 1}}}}},
+            {{"name", "Gy"}, {"type", "Constant"}, {"params", {{"color", {0.5, 0.5, 0.5, 1}}}}},
+            {{"name", "QG"}, {"type", "Qualifier"}, {"inputs", {"Gr"}}},
+            {{"name", "QR"}, {"type", "Qualifier"}, {"inputs", {"Rd"}}},
+            {{"name", "QY"}, {"type", "Qualifier"}, {"inputs", {"Gy"}}},
+            {{"name", "QI"}, {"type", "Qualifier"}, {"inputs", {"Gr"}}, {"params", {{"invert", true}, {"output", "matte"}}}},
+            {{"name", "QL"}, {"type", "Qualifier"}, {"inputs", {"Gr"}}, {"params", {{"use_hue", false}, {"use_sat", false}, {"luma_range", {0.8, 1}}, {"luma_soft", 0}}}},
+            {{"name", "KG"}, {"type", "CurveKeyer"}, {"inputs", {"Gr"}}},
+            {{"name", "KR"}, {"type", "CurveKeyer"}, {"inputs", {"Rd"}}},
+        }));
+        CHECK_NEAR(px(render(*c, "QG"), 5, 5, "A"), 1.0, 1e-4);   // green, saturated: in
+        CHECK_NEAR(px(render(*c, "QR"), 5, 5, "A"), 0.0, 1e-4);   // red: out of the hue window
+        CHECK_NEAR(px(render(*c, "QY"), 5, 5, "A"), 0.0, 1e-4);   // grey: no hue
+        auto qi = render(*c, "QI");
+        CHECK_NEAR(px(qi, 5, 5, "A"), 0.0, 1e-4);
+        CHECK_NEAR(px(qi, 5, 5, "G"), 0.0, 1e-4);                 // matte view: grey = the matte
+        CHECK_NEAR(px(render(*c, "QL"), 5, 5, "A"), 0.0, 1e-4);   // luma 0.6: under the 0.8 range
+        CHECK_NEAR(px(render(*c, "KG"), 5, 5, "A"), 1.0, 1e-3);   // the default curve selects green
+        CHECK_NEAR(px(render(*c, "KR"), 5, 5, "A"), 0.0, 1e-3);
+    });
+    test("ChannelOps: copy from A, swap, fill, multiply, remove", [] {
+        auto c = comp(json::array({
+            {{"name", "B"}, {"type", "Constant"}, {"params", {{"color", {0.2, 0.4, 0.6, 1}}}}},
+            {{"name", "A"}, {"type", "Constant"}, {"params", {{"color", {0, 0, 0, 0.25}}}}},
+            {{"name", "O"}, {"type", "ChannelOps"}, {"inputs", {"B", "A"}},
+             {"params", {{"op1", "copy"}, {"from1", "A:A"}, {"to1", "alpha"},
+                         {"op2", "swap"}, {"from2", "r"}, {"to2", "b"},
+                         {"op3", "fill"}, {"to3", "mask.A"}, {"amount3", 0.75},
+                         {"op4", "multiply"}, {"from4", "mask.A"}, {"to4", "G"},
+                         {"op5", "copy"}, {"from5", "G"}, {"to5", "extra.X"}, {"amount5", 0.5},
+                         {"op6", "remove"}, {"from6", "mask"}}}},
+        }));
+        auto img = render(*c, "O");
+        CHECK_NEAR(px(img, 5, 5, "A"), 0.25, 1e-6);
+        CHECK_NEAR(px(img, 5, 5, "R"), 0.6, 1e-6);
+        CHECK_NEAR(px(img, 5, 5, "B"), 0.2, 1e-6);
+        CHECK_NEAR(px(img, 5, 5, "G"), 0.3, 1e-6);
+        CHECK_NEAR(px(img, 5, 5, "extra.X"), 0.15, 1e-6);
+        CHECK(img->ch("mask.A") < 0);
+    });
+
+    test("Reformat to input: the ref input's format", [] {
+        auto c = comp(json::array({
+            {{"name", "C"}, {"type", "Constant"}, {"params", {{"color", {1, 1, 1, 1}}}}},
+            {{"name", "Ref"}, {"type", "Constant"}, {"params", {{"color", {0, 0, 0, 1}}, {"format", {320, 180}}}}},
+            {{"name", "R"}, {"type", "Reformat"}, {"inputs", {"C", "Ref"}}, {"params", {{"type", "to input"}}}},
+        }));
+        Engine e;
+        Format f = c->find("R")->format(e, 1);
+        CHECK(f.width == 320 && f.height == 180);
+    });
+    test("curves: loop / ping-pong repeat counts, then hold", [] {
+        json cv = {{"keys", json::array({json::array({0, 0}), json::array({10, 1})})}, {"interp", "linear"}, {"post", "loop"}, {"post_count", 2}};
+        CHECK_NEAR(params::evalCurve(cv, 15), 0.5, 1e-9);   // first repeat
+        CHECK_NEAR(params::evalCurve(cv, 25), 0.5, 1e-9);   // second
+        CHECK_NEAR(params::evalCurve(cv, 40), 1.0, 1e-6);   // after: holds where the last repeat ended
+        cv["post"] = "pingpong";
+        CHECK_NEAR(params::evalCurve(cv, 15), 0.5, 1e-9);
+        CHECK_NEAR(params::evalCurve(cv, 40), 1.0, 1e-6);   // two repeats: back, then forth again
+        cv["pre"] = "loop";
+        cv["pre_count"] = 1;
+        CHECK_NEAR(params::evalCurve(cv, -5), 0.5, 1e-9);
+        CHECK_NEAR(params::evalCurve(cv, -30), 0.0, 1e-9);
+        cv.erase("post_count");
+        CHECK_NEAR(params::evalCurve(cv, 95), 0.5, 1e-9);   // no count: forever
+    });
+    test("context variables expand in paths", [] {
+        auto c = comp(json::array({{{"name", "C"}, {"type", "Constant"}}}));
+        c->project.vars["shot"] = "sh010";
+        c->scriptPath = "/tmp/sh010_comp_v007.weld";
+        CHECK(c->expandVars("/x/${shot}/${comp}_v${version}.exr") == "/x/sh010/sh010_comp_v007_v007.exr");
+        CHECK(c->expandVars("${nope}/a") == "${nope}/a");
+        CHECK(c->resolvePath("/r/${shot}.exr") == "/r/sh010.exr");
+    });
+    test("camera solve: linked tracks, custom tracks after the solve, guides for orientation and focal", [] {
+        using namespace strata;
+        using cam3d::V3;
+        const int F = 30, W = 1920, H = 1080;
+        auto tracks = synth::syntheticTracks(F, W, H, 0.3, 0.0);
+        // a feature that leaves and comes back: two tracks, linked for the solve
+        const V3 Xl(1.5, 2.5, -9);
+        auto trackOf = [&](const V3& X, int id, int a, int b) {
+            camtrack::Track t;
+            t.id = id;
+            t.first = a;
+            for (int f = a; f <= b; ++f) {
+                double u, v;
+                synth::truthCamera(f, F).project(X, W, H, u, v);
+                t.xy.push_back((float)u);
+                t.xy.push_back((float)v);
+            }
+            return t;
+        };
+        tracks.push_back(trackOf(Xl, 800001, 1, 6));
+        tracks.push_back(trackOf(Xl, 800002, 22, 30));
+        camsolve::Options o;
+        o.links = {{800001, 800002}};
+        auto s = camsolve::solve(tracks, W, H, o);
+        CHECK(s.ok);
+        if (!s.ok) return;
+        auto e = synth::compare(s, F);
+        const camsolve::Point *p1 = nullptr, *p2 = nullptr;
+        for (auto& p : s.points) {
+            if (p.track == 800001) p1 = &p;
+            if (p.track == 800002) p2 = &p;
+        }
+        CHECK(p1 && p2);  // (6 frames apart from each other: too short alone, solved as one)
+        if (p1 && p2) {
+            CHECK(cam3d::norm(p1->X - p2->X) < 1e-9);
+            CHECK(cam3d::norm(e.toTruth(p1->X) - Xl) < 0.1);
+        }
+        // custom tracks after the solve: placed from the solved cameras, linked runs together
+        const V3 Xc(-2, 1, -7);
+        std::vector<camtrack::Track> custom = {trackOf(Xc, 900001, 2, 9), trackOf(Xc, 900002, 18, 27), trackOf(V3(3, 4, -11), 900003, 5, 25)};
+        const size_t before = s.points.size();
+        CHECK(camsolve::addPoints(s, custom, {{900001, 900002}}) == 3);
+        CHECK(s.points.size() == before + 3);
+        CHECK(camsolve::addPoints(s, custom, {{900001, 900002}}) == 0);  // (they have points now)
+        for (auto& p : s.points)
+            if (p.track == 900001 || p.track == 900002) {
+                CHECK(cam3d::norm(e.toTruth(p.X) - Xc) < 0.1);
+                CHECK(p.error < 0.5);
+            }
+        // guides: lines along the true X and Y axes on two frames turn the solve to the true axes
+        auto guide = [&](int f, int axis, V3 a, V3 b) {
+            double x0, y0, x1, y1;
+            auto c = synth::truthCamera(f, F);
+            c.project(a, W, H, x0, y0);
+            c.project(b, W, H, x1, y1);
+            return camsolve::Guide{f, axis, x0, y0, x1, y1};
+        };
+        std::vector<camsolve::Guide> g = {guide(5, 1, V3(2, 0, -8), V3(2, 3, -8)), guide(25, 1, V3(-3, 0, -10), V3(-3, 3, -10)),
+                                          guide(5, 0, V3(-2, 1, -10), V3(2, 1, -10)), guide(25, 0, V3(-2, 0, -6), V3(2, 0, -6))};
+        V3 dy;
+        CHECK(camsolve::guideAxis(s, g, 1, dy));
+        CHECK(cam3d::dot(e.R * dy, V3(0, 1, 0)) > 0.999);  // (and pointing up, the way the lines were drawn)
+        cam3d::M3 R;
+        CHECK(camsolve::orientFromGuides(s, g, R));
+        const cam3d::M3 D = R * e.R.transposed();  // the identity when R turns the solve onto the true axes
+        double off = 0;
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) off = std::max(off, std::fabs(D.m[i][j] - (i == j ? 1.0 : 0.0)));
+        CHECK(off < 0.01);
+        CHECK(!camsolve::guideAxis(s, {g[0]}, 1, dy));  // one line isn't enough
+        // focal from vanishing points: two X lines and two Z lines on one frame
+        std::vector<camsolve::Guide> vg = {guide(12, 0, V3(-3, 0, -6), V3(3, 0, -6)), guide(12, 0, V3(-3, 4, -12), V3(3, 4, -12)),
+                                           guide(12, 2, V3(-4, 0, -14), V3(-4, 0, -4)), guide(12, 2, V3(4, 3, -14), V3(4, 3, -4))};
+        const double gf = camsolve::focalFromGuides(vg, W, H, 24.576);
+        std::printf("    guides: focal %.2f mm (35), orientation off by %.4f\n", gf, off);
+        CHECK_NEAR(gf, 35, 0.35);
+        CHECK(camsolve::focalFromGuides({vg[0], vg[2]}, W, H, 24.576) == 0);  // one line per axis: none
+        // guides and links round-trip
+        CHECK(camsolve::guidesFromJson(camsolve::guidesToJson(vg)).size() == 4);
+        CHECK(camsolve::linksFromJson(json::array({json::array({1, 2}), json::array({3})})).size() == 1);
+    });
+    test("Tracker: the input placed on the track (placement gizmo)", [] {
+        json t1 = track::newTrack(json::array(), 1, 100, 100), t2 = track::newTrack(json::array({t1}), 1, 200, 100);
+        for (int f = 2; f <= 5; ++f) {
+            track::Key a, b;
+            a.frame = b.frame = f;
+            a.x = 100 + 10 * (f - 1), a.y = 100;
+            b.x = 200 + 10 * (f - 1), b.y = 100;
+            track::setKey(t1, a);
+            track::setKey(t2, b);
+        }
+        // the 200x100 input's corners onto a 50x50 square at (20, 30) on the reference frame
+        json place = {{"from", {0, 0, 200, 0, 200, 100, 0, 100}}, {"to", {20, 30, 70, 30, 70, 80, 20, 80}}};
+        json p = {{"tracks", {t1, t2}}, {"reference_frame", 1}, {"transform", "match-move"}, {"place", place}};
+        double x, y;
+        track::placementMatrix(p).apply(200, 100, x, y);
+        CHECK_NEAR(x, 70, 1e-6);
+        CHECK_NEAR(y, 80, 1e-6);
+        p["transform"] = "stabilize";  // (only match-moves are placed)
+        track::placementMatrix(p).apply(200, 100, x, y);
+        CHECK_NEAR(x, 200, 1e-9);
+        p["transform"] = "match-move";
+        auto c = comp(json::array({{{"name", "C"}, {"type", "Constant"}, {"params", {{"color", {1, 0, 0, 1}}}}},
+                                   {{"name", "T"}, {"type", "Tracker"}, {"inputs", {"C"}}, {"params", p}}}),
+                      200, 100);
+        auto im = render(*c, "T", 3);  // the track moved 20 px right by frame 3
+        CHECK_NEAR(px(im, 65, 55, "R"), 1, 1e-3);   // inside the placed square, carried along
+        CHECK_NEAR(px(im, 30, 55, "R"), 0, 1e-3);   // where it was on the reference frame, left behind
+        CHECK_NEAR(px(im, 150, 55, "A"), 0, 1e-3);  // the rest of the input isn't there
+    });
+    test("audio: a WAV decodes, its peaks and the mix line up with time, tracks save", [] {
+        auto dir = std::filesystem::temp_directory_path() / "welder_tests" / "audio";
+        std::filesystem::create_directories(dir);
+        const auto wav = dir / "tone.wav";
+        {  // 1 s of 16-bit mono at 8 kHz: silent for the first half, then a square wave at half scale
+            const int rate = 8000, n = rate;
+            std::ofstream o(wav, std::ios::binary);
+            auto u32 = [&](uint32_t v) { o.write((const char*)&v, 4); };
+            auto u16 = [&](uint16_t v) { o.write((const char*)&v, 2); };
+            o.write("RIFF", 4); u32(36 + n * 2); o.write("WAVEfmt ", 8); u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16);
+            o.write("data", 4); u32(n * 2);
+            for (int i = 0; i < n; ++i) u16((uint16_t)(int16_t)(i < n / 2 ? 0 : ((i / 20) % 2 ? 16384 : -16384)));
+        }
+        std::string err;
+        auto clip = audio::load(wav, &err);
+        CHECK(clip != nullptr);
+        if (!clip) { std::printf("  %s\n", err.c_str()); return; }
+        CHECK(clip->rate == 8000 && clip->channels == 1 && clip->frames() == 8000);
+        CHECK_NEAR(clip->seconds(), 1.0, 1e-9);
+        CHECK(audio::peak(*clip, 0.0, 0.45) < 1e-4);
+        CHECK_NEAR(audio::peak(*clip, 0.6, 0.7), 0.5, 1e-3);
+        // the mix: silent before the clip starts and in its quiet half, the tone (both channels) after
+        std::vector<audio::Player::Source> src{{clip, 2.0, 1.0f}};
+        std::vector<float> out(2 * 64);
+        audio::Player::mix(src, 1.0, 48000, out.data(), 64);
+        CHECK(*std::max_element(out.begin(), out.end()) == 0.0f);
+        audio::Player::mix(src, 2.8, 48000, out.data(), 64);
+        float m = 0;
+        for (float v : out) m = std::max(m, std::fabs(v));
+        CHECK_NEAR(m, 0.5, 1e-3);
+        CHECK(out[0] == out[1]);  // mono plays on both sides
+        // tracks save and load with the comp
+        auto c = comp(json::array({{{"name", "C"}, {"type", "Constant"}}}));
+        Comp::Project::AudioTrack t;
+        t.path = wav.string();
+        t.start = 12;
+        t.gainDb = -6;
+        c->project.audio.push_back(t);
+        auto c2 = Comp::fromJson(c->toJson(), dir);
+        CHECK(c2->project.audio.size() == 1);
+        if (!c2->project.audio.empty()) {
+            CHECK(c2->project.audio[0].path == wav.string());
+            CHECK(c2->project.audio[0].start == 12);
+            CHECK(c2->project.audio[0].gainDb == -6);
+            CHECK(!c2->project.audio[0].mute);
+        }
+        CHECK(audio::isAudioFile("a/B.WAV") && audio::isAudioFile("x.mp3") && !audio::isAudioFile("x.exr"));
+        std::filesystem::remove_all(dir);
+    });
+    test("edit mode: the shot cut between the shots before and after it", [] {
+        auto dir = std::filesystem::temp_directory_path() / "welder_tests" / "editcut";
+        std::filesystem::create_directories(dir);
+        auto shotFiles = [&](const std::string& stem, int a, int b, std::vector<double> col) {
+            auto src = comp(json::array({{{"name", "K"}, {"type", "Constant"}, {"params", {{"color", col}}}}}));
+            ImagePtr im = render(*src, "K");
+            for (int f = a; f <= b; ++f) {
+                char nm[64];
+                std::snprintf(nm, sizeof nm, "%s.%04d.exr", stem.c_str(), f);
+                writeImage((dir / nm).string(), *im, src->format);
+            }
+            return (dir / (stem + ".####.exr")).string();
+        };
+        const std::string before = shotFiles("before", 1, 30, {1, 0, 0, 1}), after = shotFiles("after", 101, 130, {0, 0, 1, 1});
+        auto c = comp(json::array({{{"name", "C"}, {"type", "Constant"}, {"params", {{"color", {0, 1, 0, 1}}}}}}));
+        c->project.editBefore = {before};
+        c->project.editAfter = {after};
+        c->project.editHandles = 10;
+        const std::string cut = buildEditCut(*c, "C", 5, 24, 0, 0, "EditCut1");
+        CHECK(cut == "EditCut1");
+        auto r = nodeFrameRange(c->find(cut));
+        CHECK(r && r->first == 1 && r->second == 40);  // 10 before + 20 of the shot + 10 after
+        CHECK_NEAR(px(render(*c, cut, 3), 2, 2, "R"), 1, 1e-4);   // the end of the shot before
+        CHECK_NEAR(px(render(*c, cut, 15), 2, 2, "G"), 1, 1e-4);  // this shot
+        CHECK_NEAR(px(render(*c, cut, 35), 2, 2, "B"), 1, 1e-4);  // the start of the shot after
+        // the cut's nodes are marked, and go again
+        size_t marked = 0;
+        for (auto& n : c->nodes) marked += n->ui.value("edit_mode", false) ? 1 : 0;
+        CHECK(marked == 6);  // 2 Reads, 2 trims, the shot's range, the AppendClip
+        removeEditCut(*c);
+        CHECK(c->nodes.size() == 1 && c->find("C"));
+        // edit settings save with the comp
+        auto c2 = Comp::fromJson(c->toJson(), dir);
+        CHECK(c2->project.editBefore.size() == 1 && c2->project.editAfter.size() == 1 && c2->project.editHandles == 10);
+        std::filesystem::remove_all(dir);
+    });
+    test("Write: also write a second file from the same render", [] {
+        auto dir = std::filesystem::temp_directory_path() / "welder_tests" / "also_write";
+        std::filesystem::create_directories(dir);
+        const std::string a = (dir / "a.####.exr").string(), b = (dir / "b.####.png").string();
+        auto c = comp(json::array({
+            {{"name", "C"}, {"type", "Constant"}, {"params", {{"color", {0.5, 0.25, 0.125, 1}}}}},
+            {{"name", "W"}, {"type", "Write"}, {"inputs", {"C"}}, {"params", {{"file", a}, {"also_write", b}}}},
+        }));
+        Engine e;
+        c->find("W")->execute(e, 3);
+        ExrFile ea = readImage((dir / "a.0003.exr").string());
+        ExrFile eb = readImage((dir / "b.0003.png").string());
+        CHECK(ea.image && eb.image);
+        if (ea.image && eb.image) {
+            CHECK_NEAR(px(ea.image, 5, 5, "R"), 0.5, 1e-3);
+            CHECK_NEAR(px(eb.image, 5, 5, "R"), 0.5, 0.01);  // (8-bit, sRGB encoded and read back to linear)
+        }
+        std::filesystem::remove_all(dir);
+    });
     test("merge over (premultiplied)", [] {
         auto c = comp(json::array({
             {{"name", "B"}, {"type", "Constant"}, {"params", {{"color", {0, 0, 1, 1}}}}},
@@ -1233,6 +1525,68 @@ int main(int argc, char** argv) {
         auto aa = comp(json::array({{{"name", "R"}, {"type", "Read"}, {"params", with({{"auto_alpha", true}})}}}), 8, 8);
         auto aimg = render(*aa, "R");
         CHECK(aimg->ch("A") >= 0 && std::fabs(px(aimg, 1, 1, "A") - 1) < 1e-6);
+    });
+
+    test("Mask channel auto: alpha, else luminance, else red; an explicit channel as set; GPU luma = CPU", [] {
+        // the fallback, by which channels the mask image has
+        auto rc = [](const ChannelSet& cs, const std::string& set) { return resolveMaskChannel(cs, set); };
+        CHECK(rc({"R", "G", "B", "A"}, "auto").name == "A");
+        CHECK(rc({"R", "G", "B"}, "auto").luma);
+        CHECK(rc({"R", "G", "B", "Y"}, "auto").name == "Y");  // a luminance channel it has
+        CHECK(rc({"R", "G"}, "auto").name == "R");
+        CHECK(rc({"R"}, "").name == "R");                      // unset reads as auto
+        CHECK(rc({"depth.Z"}, "auto").name == "depth.Z");      // nothing else: its first channel
+        CHECK(rc({}, "auto").ch == -1);
+        CHECK(rc({"R", "G", "B"}, "A").ch == -1);              // explicit: as set, even when missing
+        CHECK(rc({"R", "G", "B", "A"}, "rgba.red").name == "R");
+        CHECK(rc({"R", "G", "B", "A"}, "luminance").luma);
+        // end to end: a Grade (gain 2) masked by RGBA, RGB-only and R-only images
+        auto c = comp(json::array({
+            {{"name", "P"}, {"type", "Constant"}, {"params", {{"color", {0.4, 0.4, 0.4, 1}}}}},
+            {{"name", "K"}, {"type", "Constant"}, {"params", {{"color", {0.25, 0.5, 0.75, 0.5}}}}},
+            {{"name", "Krgb"}, {"type", "Remove"}, {"inputs", {"K"}}, {"params", {{"channels", "alpha"}}}},
+            {{"name", "Kr"}, {"type", "Remove"}, {"inputs", {"K"}}, {"params", {{"operation", "keep"}, {"channels", "R"}}}},
+            {{"name", "GA"}, {"type", "Grade"}, {"inputs", {"P", "K"}}, {"params", {{"gain", 2}}}},
+            {{"name", "GL"}, {"type", "Grade"}, {"inputs", {"P", "Krgb"}}, {"params", {{"gain", 2}}}},
+            {{"name", "GR"}, {"type", "Grade"}, {"inputs", {"P", "Kr"}}, {"params", {{"gain", 2}}}},
+            {{"name", "GxA"}, {"type", "Grade"}, {"inputs", {"P", "Krgb"}}, {"params", {{"gain", 2}, {"mask_channel", "A"}}}},
+            {{"name", "GxL"}, {"type", "Grade"}, {"inputs", {"P", "K"}}, {"params", {{"gain", 2}, {"mask_channel", "luminance"}}}},
+            {{"name", "MkL"}, {"type", "KeyMix"}, {"inputs", {"P", "K", "Krgb"}}},
+        }));
+        const double luma = 0.2126 * 0.25 + 0.7152 * 0.5 + 0.0722 * 0.75;
+        auto at = [&](const char* n) { return px(render(*c, n), 3, 3, "R"); };
+        CHECK_NEAR(at("GA"), 0.4 + 0.4 * 0.5, 1e-5);
+        CHECK_NEAR(at("GL"), 0.4 + 0.4 * luma, 1e-5);
+        CHECK_NEAR(at("GR"), 0.4 + 0.4 * 0.25, 1e-5);
+        CHECK_NEAR(at("GxA"), 0.4, 1e-6);  // no alpha, A asked for: no effect, as before
+        CHECK_NEAR(at("GxL"), 0.4 + 0.4 * luma, 1e-5);
+        CHECK_NEAR(at("MkL"), 0.4 + (0.25 - 0.4) * luma, 1e-5);
+        // .nk: auto writes no mask channel (Nuke's default, alpha); an explicit one as before
+        json nodes = json::parse(R"([{"name": "M", "type": "Radial"}, {"name": "Pl", "type": "Constant"},
+            {"name": "G1", "type": "Grade", "inputs": ["Pl", "M"], "params": {"mask_channel": "auto"}},
+            {"name": "G2", "type": "Grade", "inputs": ["Pl", "M"], "params": {"mask_channel": "R"}}])");
+        const std::string t = nk::exportNodes(nodes).text;
+        CHECK(t.find("maskChannelInput rgba.red") != std::string::npos);
+        CHECK(t.find("maskChannelInput auto") == std::string::npos);
+        // the luminance plane: GPU and CPU give the same numbers
+        auto img = std::make_shared<Image>(Box(0, 0, 300, 200), ChannelSet{"R", "G", "B", "depth.Z"});
+        for (size_t i = 0; i < img->data.size(); ++i) img->data[i] = (float)((i * 2654435761u) % 10007) / 3001.0f - 0.7f;
+        const MaskPlane cpu = maskPlane(img, "auto", false);
+        CHECK(cpu.ch == 0 && cpu.img && cpu.img->nch() == 1);
+        CHECK_NEAR(cpu.img->at(17, 9, 0), 0.2126f * img->at(17, 9, 0) + 0.7152f * img->at(17, 9, 1) + 0.0722f * img->at(17, 9, 2), 1e-6);
+        if (gpu::available()) {
+            gpu::setRoute(gpu::RouteMode::Gpu);
+            const auto jobs = gpu::routedGpuJobs("mask_luma");
+            const MaskPlane g = maskPlane(img, "auto", true);
+            gpu::setRoute(gpu::RouteMode::Auto);
+            CHECK(gpu::routedGpuJobs("mask_luma") > jobs);
+            double worst = 0;
+            for (size_t i = 0; i < cpu.img->data.size(); ++i) worst = std::max(worst, (double)std::fabs(cpu.img->data[i] - g.img->data[i]));
+            std::printf("    mask luma: max |cpu - gpu| %g\n", worst);
+            CHECK(worst == 0);
+        } else {
+            std::printf("    (no GPU: the GPU half skipped)\n");
+        }
     });
 
     test("Grade reverse and (un)premult by; Saturation luminance math; Copy layers; Reformat types", [] {

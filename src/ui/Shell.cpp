@@ -483,6 +483,8 @@ void drawMenuBar(App& app, UiState& ui) {
         ImGui::MenuItem("Overlays", "Q", &ui.viewer.overlays);
         bool paused = app.viewPaused;
         if (ImGui::MenuItem("Pause", "P", paused)) app.viewPaused = !paused;
+        if (ImGui::MenuItem("Edit Mode", nullptr, ui.editMode)) toggleEditMode(app, ui);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Play the viewed shot with the shots before and after it (Project > edit mode)");
         ImGui::Separator();
         if (ImGui::BeginMenu("Compare (A / B)")) {
             Node* vn = app.viewerNode();
@@ -1135,17 +1137,71 @@ static void drawPreferences(App& app, UiState& ui) {
         }
     }
     ImGui::SeparatorText("Node Graph");
+    {
+        int flow = app.graphHorizontal ? 1 : 0;
+        ImGui::SetNextItemWidth(160);
+        if (ImGui::Combo("Flow", &flow, "Top to bottom\0Left to right\0")) {
+            app.graphHorizontal = flow == 1;
+            app.saveSettings();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Which way the graph runs. Left to right: inputs come in on a node's left edge and the output\n"
+                              "leaves on the right; A inputs and masks use the top and bottom edges. Press L in the graph\n"
+                              "to tidy the selected nodes (or all) into the chosen flow.");
+    }
+    if (kit::checkbox("Curved pipes", &app.curvedPipes, "Pipes drawn as smooth curves (over right-angle pipes, when both are on)"))
+        app.saveSettings();
+    if (kit::checkbox("Channels on pipes", &app.pipeChannels,
+                      "Each pipe names the channels flowing down it (rgba, rgb + depth, rgba + N + P ...), close up"))
+        app.saveSettings();
+    if (kit::checkbox("Render times on nodes", &app.nodeTimes,
+                      "Each node shows its own time in the viewer's last render (slow ones in orange and red).\n"
+                      "Turns on timing in the renderer, which costs a little."))
+        app.saveSettings();
     if (kit::checkbox("Right-angle pipes", &app.rightAnglePipes,
                       "Pipes run straight down and across with square corners, instead of in straight lines from node to node"))
         app.saveSettings();
+    if (kit::checkbox("A and mask inputs on the side", &app.sidePorts,
+                      "B stays on top of Merge-type nodes, so the B pipe runs straight down. A inputs (A2, A3...) and masks\n"
+                      "come in on the left or right side, whichever faces the node they come from.\n"
+                      "Unconnected, A waits on the left and a mask on the right. Off: A along the top, masks on the right."))
+        app.saveSettings();
+    ImGui::SetNextItemWidth(160);
+    ImGui::SliderFloat("Snap distance", &app.graphSnapPx, 0, 40, app.graphSnapPx <= 0 ? "off" : "%.0f px");
+    if (ImGui::IsItemDeactivatedAfterEdit()) app.saveSettings();
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("A dragged node or Dot snaps into line with the ports it's piped to when it comes this near\n"
+                          "(straight pipes, and square 90-degree corners at Dots). Hold Ctrl while dragging to place it freely.");
     if (kit::checkbox("Middle-drag zooms", &app.middleDragZooms,
                       "A middle-button drag zooms the node graph and the viewers (drag right or up to zoom in),\n"
                       "for tablet pens without a scroll wheel. Off: it pans, as before. Alt+middle-drag always zooms,\n"
                       "and so does holding the middle button and the left (a pen's button with its tip down) in the node graph.\n"
                       "Alt+left-drag still pans."))
         app.saveSettings();
+    {
+        static const char* navs[] = {"Maya style", "Blender style"};
+        int cur = app.nav3d == "blender" ? 1 : 0;
+        ImGui::SetNextItemWidth(160);
+        if (ImGui::Combo("3D viewer mouse", &cur, navs, 2)) {
+            app.nav3d = cur == 1 ? "blender" : "maya";
+            app.saveSettings();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Maya style: Alt+left orbits, Alt+middle pans, Alt+right zooms; a plain middle drag pans.\n"
+                              "Blender style: a middle drag orbits, Shift+middle pans, Ctrl+middle zooms (Alt+buttons still work).");
+        static const char* ups[] = {"Y up", "Z up"};
+        int up = app.up3d == "z" ? 1 : 0;
+        ImGui::SetNextItemWidth(160);
+        if (ImGui::Combo("3D viewer up axis", &up, ups, 2)) {
+            app.up3d = up == 1 ? "z" : "y";
+            app.saveSettings();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Z up: the 3D viewer orbits about Z, the grid lies on XY and top looks down Z (Blender, 3ds Max).\n"
+                              "Only the viewer's own views turn: the scene, cameras and exports are unchanged.");
+    }
     if (kit::checkbox("Alt+drag cuts pipes", &app.altDragCuts,
-                      "Alt+drag across pipes in the node graph to disconnect them (one undo step).\n"
+                      "Alt+drag a stroke across pipes in the node graph to disconnect every pipe it crosses (one undo step).\n"
                       "Off: Alt+drag pans the graph. The middle mouse button always pans."))
         app.saveSettings();
     if (kit::checkbox("Node properties float", &app.floatNewPanels,
@@ -1662,7 +1718,7 @@ static void drawMatchProject(App& app, UiState& ui) {
     if (app.matchArmed && app.comp) {
         Node* first = nullptr;
         for (auto& n : app.comp->nodes)
-            if (n->type == "Read" && !n->params.str("file", "").empty()) {
+            if (n->type == "Read" && !n->params.str("file", "").empty() && !n->ui.value("edit_mode", false)) {  // (not edit mode's)
                 first = n.get();
                 break;
             }

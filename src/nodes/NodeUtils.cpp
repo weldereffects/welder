@@ -1,5 +1,7 @@
 #include "NodeUtils.h"
+#include "../core/Comp.h"
 #include "../core/Parallel.h"
+#include "../gpu/Gpu.h"
 
 #include "../io/MovieIO.h"
 
@@ -49,13 +51,96 @@ ChannelSet parseChannels(const Params& p, const std::string& key, const std::str
     return out;
 }
 
+static std::string lowerCase(std::string s) {
+    for (auto& c : s) c = (char)std::tolower((unsigned char)c);
+    return s;
+}
+
+MaskChannel resolveMaskChannel(const ChannelSet& chans, const std::string& setting) {
+    MaskChannel r;
+    auto pick = [&](const std::string& c) {
+        const int i = channelIndex(chans, c);
+        if (i >= 0) { r.ch = i; r.name = c; }
+        return i >= 0;
+    };
+    const std::string l = lowerCase(setting);
+    const bool isLuma = l == "luminance" || l == "luma" || l == "lum";
+    if (isLuma) {
+        r.luma = true;
+        r.name = "luminance";
+        return r;
+    }
+    if (!l.empty() && l != "auto") {
+        pick(resolveChannelName(setting));
+        return r;
+    }
+    if (pick("A")) return r;
+    for (const char* y : {"Y", "luminance", "luma"})
+        if (pick(y)) return r;
+    if (channelIndex(chans, "R") >= 0 && channelIndex(chans, "G") >= 0 && channelIndex(chans, "B") >= 0) {
+        r.luma = true;
+        r.name = "luminance";
+        return r;
+    }
+    if (pick("R")) return r;
+    if (!chans.empty()) pick(chans[0]);
+    return r;
+}
+
+// Rec.709 luminance, as the viewer's Y channel. (The same numbers in mask_luma.comp.)
+constexpr float kLumR = 0.2126f, kLumG = 0.7152f, kLumB = 0.0722f;
+
+MaskPlane maskPlane(const ImagePtr& m, const std::string& setting, bool allowGpu) {
+    MaskPlane p;
+    if (!m) return p;
+    const MaskChannel mc = resolveMaskChannel(m->channels, setting);
+    if (!mc.luma) {
+        p.img = m;
+        p.ch = mc.ch;
+        return p;
+    }
+    auto out = std::make_shared<Image>(m->bounds, ChannelSet{"luminance"});
+    p.img = out;
+    p.ch = 0;
+    const int r = m->ch("R"), g = m->ch("G"), b = m->ch("B"), nc = m->nch();
+    const size_t n = (size_t)m->bounds.area();
+    if (n == 0) return p;
+    // on the GPU for large regions (the router decides when it pays)
+    std::optional<gpu::Routed> rt;
+    if (allowGpu && nc > 0 && n >= 4096 && n < ((size_t)1 << 31) / (size_t)std::max(1, nc)) rt.emplace("mask_luma", 0, n);
+    if (rt && rt->gpu()) {
+        struct Push {
+            uint32_t n, width, stride;
+            int32_t r, g, b;
+        } push{(uint32_t)n, 4096, (uint32_t)nc, r, g, b};
+        const uint32_t rows = (uint32_t)((n + 4095) / 4096);
+        if (gpu::run("mask_luma", {{m->data.data(), m->data.size() * sizeof(float)}}, {{out->data.data(), n * sizeof(float)}}, &push,
+                     sizeof push, 4096 / 256, rows)) {
+            rt->done(true);
+            return p;
+        }
+    }
+    const float* src = m->data.data();
+    float* dst = out->data.data();
+    parallelFor((long)n, 1 << 14, [&](long i0, long i1) {
+        for (long i = i0; i < i1; ++i) {
+            const float* px = src + (size_t)i * nc;
+            const float vr = r >= 0 ? px[r] : 0.0f, vg = g >= 0 ? px[g] : 0.0f, vb = b >= 0 ? px[b] : 0.0f;
+            dst[i] = kLumR * vr + kLumG * vg + kLumB * vb;
+        }
+    });
+    if (rt) rt->done(false);
+    return p;
+}
+
 MaskMix MaskMix::setup(RenderArgs& a, Node* self, int maskInput) {
     MaskMix m;
     m.mix = std::clamp(self->params.num("mix", a.frame, 1.0), 0.0, 1.0);
     Node* mk = maskInput >= 0 ? self->input(maskInput) : nullptr;
     if (mk) {
-        m.mask = a.fetch(mk, a.region);
-        m.maskCh = m.mask->ch(self->params.str("mask_channel", "A"));
+        MaskPlane mp = maskPlane(a.fetch(mk, a.region), maskSetting(self));
+        m.mask = mp.img;
+        m.maskCh = mp.ch;
         m.invert = self->params.flag("invert_mask", false);
         m.fringe = self->params.flag("fringe", false);
     }
@@ -305,6 +390,51 @@ std::optional<std::pair<double, double>> nodeFrameRange(Node* n) {
         return r;
     };
     return rec(n);
+}
+
+
+std::string buildEditCut(Comp& c, const std::string& shot, double first, double last, double x, double y,
+                         const std::string& cutName) {
+    Node* cur = c.find(shot);
+    const auto& pr = c.project;
+    if (!cur || (pr.editBefore.empty() && pr.editAfter.empty())) return "";
+    auto uniq = [&](const std::string& base) {
+        for (int k = 1;; ++k)
+            if (!c.find(base + std::to_string(k))) return base + std::to_string(k);
+    };
+    auto mark = [&](double dx, double dy) { return json{{"x", x + dx}, {"y", y + dy}, {"edit_mode", true}}; };
+    std::vector<Node*> clips;
+    const int h = std::max(0, pr.editHandles);
+    auto neighbour = [&](const std::string& file, bool before, double dx) {
+        Node* r = c.addNode("Read", uniq(before ? "EditBefore" : "EditAfter"), {{"file", file}}, mark(dx, 0));
+        updateReadRange(r);
+        r->paramsChanged();
+        Node* out = r;
+        auto rr = nodeFrameRange(r);
+        if (h > 0 && rr && rr->second - rr->first + 1 > h) {  // only the frames next to the cut
+            const double a = before ? rr->second - h + 1 : rr->first, b = before ? rr->second : rr->first + h - 1;
+            out = c.addNode("FrameRange", uniq("EditTrim"), {{"first_frame", a}, {"last_frame", b}}, mark(dx, 90));
+            c.setInput(out, 0, r);
+        }
+        clips.push_back(out);
+    };
+    double dx = 0;
+    for (const auto& f : pr.editBefore) neighbour(c.resolvePath(f), true, (dx += 130) - 130);
+    Node* sh = c.addNode("FrameRange", uniq("EditShot"), {{"first_frame", first}, {"last_frame", last}}, mark(dx, 90));
+    c.setInput(sh, 0, cur);
+    clips.push_back(sh);
+    dx += 130;
+    for (const auto& f : pr.editAfter) neighbour(c.resolvePath(f), false, (dx += 130) - 130);
+    Node* cut = c.addNode("AppendClip", !cutName.empty() && !c.find(cutName) ? cutName : uniq("EditCut"), {{"firstFrame", 1}}, mark(dx * 0.5 - 65, 200));
+    for (size_t i = 0; i < clips.size(); ++i) c.setInput(cut, (int)i, clips[i]);
+    return cut->name;
+}
+
+void removeEditCut(Comp& c) {
+    std::vector<Node*> gone;
+    for (auto& n : c.nodes)
+        if (n->ui.value("edit_mode", false)) gone.push_back(n.get());
+    for (Node* n : gone) c.removeNode(n);
 }
 
 }  // namespace strata

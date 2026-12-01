@@ -56,7 +56,7 @@ inline ExprHook& linkHook() {
 // The curve's "pre" / "post" say what it does before its first key / after its last (#139):
 //   "constant" (the default: the end key's value), "linear" (on along the end tangent),
 //   "loop" (the keys repeat), "pingpong" (forwards, then backwards) or "relative" (repeats,
-//   each cycle starting where the last ended).
+//   each cycle starting where the last ended). "pre_count" / "post_count" limit the repeats (then hold).
 inline const json* keyOpts(const json& keys, size_t i) {
     const json& k = keys[i];
     return k.size() > 2 && k[2].is_object() ? &k[2] : nullptr;
@@ -114,6 +114,12 @@ inline double evalCurve(const json& v, double frame) {
     // (the end keys' slopes on the curve's side: the tangent the curve really has there)
     if (mode == "linear") return before ? va + keySlope(v, 0, 1) * (frame - a) : vb + keySlope(v, n - 1, 0) * (frame - b);
     if (mode != "loop" && mode != "pingpong" && mode != "relative") return before ? va : vb;
+    // "pre_count" / "post_count": repeat that many times, then hold where the last repeat ended (0: forever)
+    if (const int cnt = v.value(before ? "pre_count" : "post_count", 0); cnt > 0) {
+        const double P0 = b - a;
+        if (before && frame < a - cnt * P0) frame = a - cnt * P0;
+        if (!before && frame > b + cnt * P0) frame = b + cnt * P0 - 1e-9 * P0;
+    }
     const double P = b - a, c = std::floor((frame - a) / P), t = frame - a - c * P;  // cycle c, t into it
     if (mode == "pingpong") return evalCurveIn(v, (long long)c % 2 != 0 ? b - t : a + t);
     double r = evalCurveIn(v, a + t);

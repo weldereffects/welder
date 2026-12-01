@@ -1123,6 +1123,20 @@ H9 trackerMatrix(const json& p, double frame) {
     return mode == "corner pin stabilize" ? f.H.inverse() : f.H;
 }
 
+H9 placementMatrix(const json& p) {
+    H9 M;
+    if (!p.is_object() || !isMatchMoveMode(p.value("transform", std::string("none")))) return M;
+    if (!p.contains("place") || !p["place"].is_object()) return M;
+    const json& pl = p["place"];
+    if (!pl.contains("from") || !pl.contains("to") || pl["from"].size() != 8 || pl["to"].size() != 8) return M;
+    double a[8], b[8];
+    for (int i = 0; i < 8; ++i) a[i] = pl["from"][i].get<double>(), b[i] = pl["to"][i].get<double>();
+    double H[9];
+    if (!homography(a, b, H)) return M;
+    std::copy(H, H + 9, M.m);
+    return M;
+}
+
 // ------------------------------------------------------------------ gap filling
 
 namespace {

@@ -356,6 +356,12 @@ void drawTrackerToolbar(App& app, UiState& ui) {
     ImGui::AlignTextToFramePadding();
     if (toggle("add track", st.addMode)) st.addMode = !st.addMode;
     tip("On: click in the viewer to place a track (Ctrl+Alt+click works any time)");
+    if (track::isMatchMoveMode(n->params.str("transform", "none"))) {
+        ImGui::SameLine(0, 2);
+        if (toggle("place", st.place)) st.place = !st.place;
+        tip("Place the input on the track: drag its corners (or inside it, to move it) in the viewer.\n"
+            "It follows the track from there. Right-click a corner to reset the placement.");
+    }
     gap(260);
     // pattern grab behaviour (Settings > Auto-Tracking)
     {
@@ -585,6 +591,86 @@ void drawTrackerViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 
             dl->AddLine(quad[0], quad[2], IM_COL32(90, 200, 255, 70));
             dl->AddLine(quad[1], quad[3], IM_COL32(90, 200, 255, 70));
         }
+    }
+
+    // ---- the placement gizmo: the input's corners on the track (match-move modes)
+    if (st.place && track::isMatchMoveMode(n->params.str("transform", "none"))) {
+        Node* in = n->input(0);
+        const Format fmt = nodeFormatUI(app, in ? in : n, frame);
+        const double W = fmt.width, H = fmt.height;
+        double from[8] = {0, 0, W, 0, W, H, 0, H}, to[8] = {0, 0, W, 0, W, H, 0, H};
+        const json pl = n->params.data.value("place", json());
+        if (pl.is_object() && pl.value("from", json()).size() == 8 && pl.value("to", json()).size() == 8)
+            for (int i = 0; i < 8; ++i) from[i] = pl["from"][i].get<double>(), to[i] = pl["to"][i].get<double>();
+        const track::H9 M = track::trackerMatrix(n->params.data, frame), Mi = M.inverse();
+        ImVec2 q[4];
+        for (int i = 0; i < 4; ++i) {
+            double x, y;
+            M.apply(to[2 * i], to[2 * i + 1], x, y);
+            q[i] = S(x, y);
+        }
+        const ImU32 gc = IM_COL32(255, 200, 60, 230);
+        dl->AddPolyline(q, 4, gc, ImDrawFlags_Closed, 2.0f);
+        dl->AddLine(q[0], q[2], (gc & 0x00FFFFFF) | 0x50000000);
+        dl->AddLine(q[1], q[3], (gc & 0x00FFFFFF) | 0x50000000);
+        int hover = -1;
+        for (int i = 0; i < 4; ++i) {
+            const bool h = std::hypot(mouse.x - q[i].x, mouse.y - q[i].y) < 9;
+            if (h && hover < 0) hover = i;
+            dl->AddRectFilled(ImVec2(q[i].x - 5, q[i].y - 5), ImVec2(q[i].x + 5, q[i].y + 5), h || st.placeDrag == i ? IM_COL32(255, 255, 255, 255) : gc);
+        }
+        auto inside = [&](ImVec2 p) {  // (convex or not: the quad's two triangles)
+            auto tri = [&](ImVec2 a, ImVec2 b, ImVec2 c) {
+                auto sd = [](ImVec2 p1, ImVec2 p2, ImVec2 p3) { return (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y); };
+                const float d1 = sd(p, a, b), d2 = sd(p, b, c), d3 = sd(p, c, a);
+                return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
+            };
+            return tri(q[0], q[1], q[2]) || tri(q[0], q[2], q[3]);
+        };
+        if (hover < 0 && inside(mouse)) hover = 4;
+        dl->AddText(ImVec2(p0.x + 10, p0.y + 26), gc, "placing the input on the track: drag a corner or inside it (right-click a corner: reset)");
+        const std::string name = n->name;
+        auto write = [&](const double* t) {
+            json f = json::array(), tj = json::array();
+            for (int i = 0; i < 8; ++i) f.push_back(from[i]), tj.push_back(std::round(t[i] * 1000) / 1000);
+            app.edit([name, f, tj](Comp& c) {
+                if (Node* x = c.find(name)) {
+                    x->params.data["place"] = {{"from", f}, {"to", tj}};
+                    x->paramsChanged();
+                }
+            });
+        };
+        if (hovered && hover >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            app.checkpoint();
+            st.placeDrag = hover;
+            std::copy(to, to + 8, st.placeOrig);
+            double rx, ry;
+            Mi.apply(mi.x, mi.y, rx, ry);
+            st.placeStart = ImVec2((float)rx, (float)ry);
+        }
+        if (hovered && hover >= 0 && hover < 4 && ImGui::IsMouseClicked(ImGuiMouseButton_Right) && pl.is_object()) {
+            app.checkpoint();
+            app.edit([name](Comp& c) {
+                if (Node* x = c.find(name)) {
+                    x->params.data.erase("place");
+                    x->paramsChanged();
+                }
+            });
+        }
+        if (st.placeDrag >= 0) {
+            double rx, ry;  // the mouse on the reference frame
+            Mi.apply(mi.x, mi.y, rx, ry);
+            double t[8];
+            std::copy(st.placeOrig, st.placeOrig + 8, t);
+            if (st.placeDrag < 4) {
+                t[2 * st.placeDrag] = rx;
+                t[2 * st.placeDrag + 1] = ry;
+            } else
+                for (int i = 0; i < 4; ++i) t[2 * i] += rx - st.placeStart.x, t[2 * i + 1] += ry - st.placeStart.y;
+            write(t);
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) st.placeDrag = -1;
+        }
+        return;  // (the tracks are left alone while placing)
     }
 
     // ---- each track on this frame: boxes (as its pattern is warped), the track point, its offset

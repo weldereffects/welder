@@ -28,6 +28,8 @@ inline const std::vector<std::string>& kinds() {
 // An item's extent in full-resolution pixels (x1, y1, x2, y2), its line width included. Empty
 // (x2 <= x1) for an item that draws nothing. Text needs the font, so this can read it.
 std::array<double, 4> itemBounds(const json& item);
+// A stroke's points as drawn (an arrow's head included)
+std::vector<std::array<double, 2>> strokePoints(const json& item);
 
 // Move an item by (dx, dy) full-resolution pixels.
 void moveItem(json& item, double dx, double dy);

@@ -42,6 +42,15 @@ A comp is a JSON file (`.strata`, the older extension, is the same format and st
   working, the ACES 2.0 SDR view). A comp without `color` keeps the meaning it
   had before colour management: working "Linear Rec.709 (sRGB)", sRGB files,
   view "Un-tone-mapped".
+* `project.context` maps names to values for `${name}` in file paths (`${shot}/plate.####.exr`).
+  A path's `${name}` is, in order: the environment variable `WELDER_<NAME>`, `project.context`,
+  the built-ins (`comp`, the comp file's name; `version`, its `v###` number; `user`; `date`,
+  YYYY-MM-DD; `project`, the project name), then the environment variable `NAME`. Unknown names
+  stay as written.
+* `project.audio` lists the timeline's audio tracks: `path` (WAV, FLAC or MP3), `start` (the
+  frame the sound's first sample lines up with), `gain_db`, `mute`.
+* `project.edit` is edit mode's setup: `before` and `after` (the shots cut around this one, as
+  sequence patterns or movies) and `handles` (how many of their frames to show; 0 = all).
 * A node with `"disable": true` in its params passes input 0 through (sources output black).
 * `inputs` lists node names in input order; `null` leaves an input unconnected.
 * `group` (optional) names the Group node a node is inside (see Groups below).
@@ -99,7 +108,7 @@ sheet edit all of this.
 Colour knobs are ordered R, G, B, A. Channels on other layers use component 0 of vector knobs.
 
 Most per-pixel nodes also take `mix` and an optional mask input (input 1 for
-colour/filter nodes, input 2 for Merge/Copy) with `mask_channel` (default `A`), `invert_mask` and `fringe` (only the mask's soft edge); colour nodes also take `unpremult` (a channel: divide by it before, multiply after) and `invert_unpremult`
+colour/filter nodes, input 2 for Merge/Copy) with `mask_channel` (default `auto`: the mask image's alpha, else its luminance (a Y channel, or Rec.709 of R G B), else R, else its first channel; or a channel by name, or `luminance`), `invert_mask` and `fringe` (only the mask's soft edge); colour nodes also take `unpremult` (a channel: divide by it before, multiply after) and `invert_unpremult`
 and `invert_mask`.
 
 ## Nodes

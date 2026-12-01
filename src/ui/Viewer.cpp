@@ -9,11 +9,13 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <set>
 
 #include "GL.h"
 #include "Panels.h"
 #include "nodes/Cryptomatte.h"
+#include "nodes/Track.h"
 #include "color/Color.h"
 #include "ViewerGL.h"
 #include "imgui_internal.h"
@@ -175,6 +177,14 @@ static ImVec2 sideOffset(const ViewerState& v) {
     return ImVec2(0, 0);
 }
 
+// Dual view (D): where the second copy of the image goes, in image pixels
+static ImVec2 dualOffset(const ViewerState& v) {
+    const Format& f = v.res.format;
+    if (v.dual == 1) return ImVec2((float)(f.width + std::max(8, f.width / 50)), 0);
+    if (v.dual == 2) return ImVec2(0, -(float)(f.height + std::max(8, f.height / 50)));
+    return ImVec2(0, 0);
+}
+
 // The pixel aspect the viewer draws with: the image's (a Read of anamorphic footage, else the
 // project's), when the toolbar's PAR is on
 float viewerPar(const ViewerState& v) {
@@ -185,7 +195,8 @@ float viewerPar(const ViewerState& v) {
 void viewerFit(ViewerState& v, ImVec2 size) {
     const Format& f = v.res.format;
     if (f.width <= 0 || f.height <= 0 || size.x < 10 || size.y < 10) return;
-    const ImVec2 off = sideOffset(v);
+    ImVec2 off = sideOffset(v);
+    if (off.x == 0 && off.y == 0) off = dualOffset(v);
     const float w = (f.width + std::fabs(off.x)) * viewerPar(v), h = f.height + std::fabs(off.y);
     v.zoom = std::min((size.x - 40) / w, (size.y - 40) / h);
     v.zoom = std::max(v.zoom, 0.01f);
@@ -195,9 +206,75 @@ void viewerFit(ViewerState& v, ImVec2 size) {
 
 // The viewer's display transform: the comp's working space through the
 // display / view chosen in the toolbar (stored with the comp, as is standard viewer process).
+// Welder's own tone-mapped views, beside the OCIO config's: an AgX-style view (log encoding in a
+// slightly inset gamut, a sigmoid, then out again: highlights desaturate towards white instead of
+// skewing in hue) and a filmic-style log + S-curve. Written from the published descriptions of the
+// methods; the input is the working space, taken to linear Rec.709 first.
+const char* kAgxView = "AgX (Welder)";
+const char* kFilmicView = "Filmic (Welder)";
+static std::shared_ptr<const color::GpuShader> toneView(const std::string& view, const std::string& working) {
+    static std::map<std::string, std::shared_ptr<const color::GpuShader>> made;
+    const std::string key = "welder:" + view + "|" + working;
+    if (auto it = made.find(key); it != made.end()) return it->second;
+    std::string w = working;
+    for (auto& ch : w) ch = (char)std::tolower((unsigned char)ch);
+    // working -> linear Rec.709 (columns: GLSL mat3 is column-major)
+    std::string toRec709 = "mat3(1.0)";
+    if (w.find("acescg") != std::string::npos || w.find("ap1") != std::string::npos)
+        toRec709 = "mat3(1.70505, -0.13026, -0.02400, -0.62179, 1.14080, -0.12897, -0.08326, -0.01055, 1.15297)";
+    else if (w.find("aces2065") != std::string::npos || w.find("ap0") != std::string::npos)
+        toRec709 = "mat3(2.52169, -0.27648, -0.01538, -1.13413, 1.37272, -0.15298, -0.38756, -0.09624, 1.16835)";
+    std::string code = "vec3 welderToRec709(vec3 c) { return " + toRec709 + " * c; }\n";
+    if (view == kAgxView) {
+        code += R"(
+vec3 welderAgxCurve(vec3 x) {  // the sigmoid, as a polynomial over the 0-1 log range
+    vec3 x2 = x * x, x4 = x2 * x2;
+    return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
+}
+vec4 OCIODisplay(vec4 c) {
+    const mat3 inset = mat3(0.842479062253094, 0.0423282422610123, 0.0423756549057051,
+                            0.0784335999999992, 0.878468636469772, 0.0784336,
+                            0.0792237451477643, 0.0791661274605434, 0.879142973793104);
+    const mat3 outset = mat3(1.19687900512017, -0.0528968517574562, -0.0529716355144438,
+                             -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
+                             -0.0990297440797205, -0.0989611768448433, 1.15107367264116);
+    const float minEv = -12.47393, maxEv = 4.026069;
+    vec3 v = inset * max(welderToRec709(c.rgb), vec3(0.0));
+    v = clamp(log2(max(v, vec3(1e-10))), minEv, maxEv);
+    v = (v - minEv) / (maxEv - minEv);
+    v = welderAgxCurve(v);
+    v = outset * v;
+    return vec4(clamp(v, 0.0, 1.0), c.a);
+}
+)";
+    } else {
+        code += R"(
+vec4 OCIODisplay(vec4 c) {
+    // a log encoding 10 stops under to 6.5 over middle grey, an S-curve, and a gentle
+    // desaturation of the brightest values
+    vec3 l = max(welderToRec709(c.rgb), vec3(0.0));
+    float Y = dot(l, vec3(0.2126, 0.7152, 0.0722));
+    float hi = clamp((log2(max(Y, 1e-10) / 0.18) - 2.5) / 4.0, 0.0, 1.0);
+    l = mix(l, vec3(Y), hi * hi * 0.7);
+    vec3 x = clamp((log2(max(l, vec3(1e-10)) / 0.18) + 10.0) / 16.5, 0.0, 1.0);
+    vec3 p = pow(x, vec3(1.7)), q = pow(1.0 - x, vec3(1.7));
+    return vec4(clamp(p / (p + q), 0.0, 1.0), c.a);
+}
+)";
+    }
+    auto sh = std::make_shared<color::GpuShader>();
+    sh->code = code;
+    sh->key = key;
+    made[key] = sh;
+    return sh;
+}
+
 std::shared_ptr<const color::GpuShader> viewerTransform(App& app) {
-    if (!app.comp || !color::haveOCIO()) return nullptr;
+    if (!app.comp) return nullptr;
     const auto& pr = app.comp->project;
+    if (pr.viewerView == kAgxView || pr.viewerView == kFilmicView)
+        return toneView(pr.viewerView, color::haveOCIO() ? color::workingOf(app.comp.get()) : "Linear Rec.709");
+    if (!color::haveOCIO()) return nullptr;
     std::string cfg = color::configOf(app.comp.get());
     std::string d = pr.viewerDisplay.empty() ? color::defaultDisplay(cfg) : pr.viewerDisplay;
     std::string view = pr.viewerView.empty() ? color::defaultView(cfg, d) : pr.viewerView;
@@ -214,10 +291,13 @@ std::shared_ptr<const color::GpuShader> viewerTransform(App& app) {
 
 void viewerProcessCombo(App& app) {
     if (!app.comp) return;
-    std::string cfg = color::configOf(app.comp.get());
+    const bool ocio = color::haveOCIO();
+    std::string cfg = ocio ? color::configOf(app.comp.get()) : "";
     auto& pr = app.comp->project;
-    std::string d = pr.viewerDisplay.empty() ? color::defaultDisplay(cfg) : pr.viewerDisplay;
-    std::string view = pr.viewerView.empty() ? color::defaultView(cfg, d) : pr.viewerView;
+    std::string d = !ocio ? "sRGB" : pr.viewerDisplay.empty() ? color::defaultDisplay(cfg) : pr.viewerDisplay;
+    std::string view = pr.viewerView == kAgxView || pr.viewerView == kFilmicView ? pr.viewerView
+                       : !ocio                                                  ? "sRGB"
+                       : pr.viewerView.empty() ? color::defaultView(cfg, d) : pr.viewerView;
     ImGui::SetNextItemWidth(130);
     if (ImGui::BeginCombo("##viewproc", view.c_str(), ImGuiComboFlags_HeightLarge)) {
         auto set = [&](const std::string& dd, const std::string& vv) {
@@ -226,13 +306,18 @@ void viewerProcessCombo(App& app) {
                 c.project.viewerView = vv;
             });
         };
-        for (auto& disp : color::displays(cfg)) {
-            ImGui::SeparatorText(disp.c_str());
-            ImGui::PushID(disp.c_str());
-            for (auto& vv : color::views(cfg, disp))
-                if (ImGui::Selectable(vv.c_str(), disp == d && vv == view)) set(disp, vv);
-            ImGui::PopID();
-        }
+        if (ocio)
+            for (auto& disp : color::displays(cfg)) {
+                ImGui::SeparatorText(disp.c_str());
+                ImGui::PushID(disp.c_str());
+                for (auto& vv : color::views(cfg, disp))
+                    if (ImGui::Selectable(vv.c_str(), disp == d && vv == view)) set(disp, vv);
+                ImGui::PopID();
+            }
+        ImGui::SeparatorText("Welder (sRGB display)");
+        if (!ocio && ImGui::Selectable("sRGB", view == "sRGB")) set("", "");
+        for (const char* tv : {kAgxView, kFilmicView})
+            if (ImGui::Selectable(tv, view == tv)) set(d, tv);
         ImGui::EndCombo();
     }
     if (ImGui::IsItemHovered())
@@ -299,7 +384,9 @@ static void pickSpecial(App& app, PickerState& pk, int x, int y) {
     Node* n = app.node(pk.node);
     if (!n) return;
     std::string name = pk.node;
-    ImagePtr im = app.pickImage(name, 0, Box(x, y, x + 1, y + 1), app.frame);
+    // a Cryptomatte with its ids on the second input reads them from there
+    const int pin = n->type == "Cryptomatte" && n->input(1) ? 1 : 0;
+    ImagePtr im = app.pickImage(name, pin, Box(x, y, x + 1, y + 1), app.frame);
     if (!im || !im->bounds.contains(x, y)) return;
     const float* px = im->px(x, y);
     if (pk.mode == "focus") {
@@ -744,6 +831,30 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
                               "Off: one image pixel is one square screen pixel.");
     }
     ImGui::SameLine(0, 2);
+    if (toggle("Scopes", ui.showScopes)) ui.showScopes = !ui.showScopes;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Scopes: waveform, RGB parade, vectorscope and histogram of the viewed image.");
+    ImGui::SameLine(0, 2);
+    if (toggle("Analyze", ui.showAnalyzer)) ui.showAnalyzer = !ui.showAnalyzer;
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Pixel analyzer: min, max, mean and spread of a region.\nShift+Ctrl+drag in the viewer sets the region.");
+    ImGui::SameLine(0, 2);
+    {  // follow a Tracker: stabilised viewing (the picture still renders as it is)
+        ImGui::SetNextItemWidth(v.follow.empty() ? 70 : 120);
+        const std::string cur = v.follow.empty() ? "follow" : "follow " + v.follow;
+        if (ImGui::BeginCombo("##follow", cur.c_str(), ImGuiComboFlags_HeightLarge)) {
+            if (ImGui::Selectable("off", v.follow.empty())) v.follow.clear();
+            for (auto& up : app.comp->nodes)
+                if (up->type == "Tracker" && ImGui::Selectable(up->name.c_str(), v.follow == up->name)) {
+                    v.follow = up->name;
+                    const track::H9 M = track::trackerMatrix(up->params.data, app.frame).inverse();
+                    M.apply(v.pan.x, v.pan.y, v.followRef[0], v.followRef[1]);
+                }
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Follow a Tracker: the view moves with the track, so the tracked area holds still while you paint");
+    }
+    ImGui::SameLine(0, 2);
     if (toggle(app.viewPaused ? "paused" : "pause", app.viewPaused)) {
         app.viewPaused = !app.viewPaused;
         if (!app.viewPaused) app.requestView();
@@ -884,6 +995,18 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
         v.pan.y += io.MouseDelta.y / v.zoom;
     }
 
+    // Following a Tracker: the view centre rides along with the track
+    if (!v.follow.empty()) {
+        Node* tn = app.node(v.follow);
+        if (!tn || tn->type != "Tracker") v.follow.clear();
+        else {
+            const track::H9 M = track::trackerMatrix(tn->params.data, app.frame);
+            double x, y;
+            M.apply(v.followRef[0], v.followRef[1], x, y);
+            if (std::isfinite(x) && std::isfinite(y)) v.pan = ImVec2((float)x, (float)y);
+        }
+    }
+
     // Tell the renderer what is on screen (full-res pixels) and at which scale.
     // The request is padded so small pans don't need a new render.
     {
@@ -932,11 +1055,32 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
         // Texture pixels are at render scale; draw them in full-res image coordinates.
         const Box& b = v.texBounds;
         const double s = v.texScale;
-        viewerDrawImage(dl, v.tex, toScreen(b.x1 / s, b.y2 / s), toScreen(b.x2 / s, b.y1 / s), ImVec2(0, 1), ImVec2(1, 0), dp);
+        // Shift+O: overscan off hides what lies outside the format
+        const bool clipFmt = !v.overscan && res.format.width > 0 && res.format.height > 0;
+        auto drawClipped = [&](unsigned tex, ImVec2 off, const DisplayParams& p) {
+            const ImVec2 a0 = toScreen(b.x1 / s + off.x, b.y2 / s + off.y), a1 = toScreen(b.x2 / s + off.x, b.y1 / s + off.y);
+            if (clipFmt) {
+                const ImVec2 f0 = toScreen(off.x, res.format.height + off.y), f1 = toScreen(res.format.width + off.x, off.y);
+                dl->PushClipRect(ImVec2(std::min(f0.x, f1.x), std::min(f0.y, f1.y)), ImVec2(std::max(f0.x, f1.x), std::max(f0.y, f1.y)), true);
+            }
+            viewerDrawImage(dl, tex, a0, a1, ImVec2(0, 1), ImVec2(1, 0), p);
+            if (clipFmt) dl->PopClipRect();
+        };
+        drawClipped(v.tex, ImVec2(0, 0), dp);
+        DisplayParams dpB = dp;  // Shift+D: the second copy's (and B's) channels
+        if (v.channelB >= 0) dpB.channel = v.channelB;
+        if (v.dual && !v.hasB && res.format.width > 0) {  // D: the same image twice, side by side or stacked
+            const ImVec2 off = dualOffset(v);
+            drawClipped(v.tex, off, dpB);
+            static const char* chName[] = {"RGB", "R", "G", "B", "A", "Luma"};
+            auto nm = [&](int c) { return c >= 0 && c <= 5 ? chName[c] : "?"; };
+            ImVec2 fa = toScreen(0, res.format.height), fb = toScreen(off.x, res.format.height + off.y);
+            dl->AddText(ImVec2(fa.x + 4, fa.y - 18), themeAccent(230), nm(v.channel));
+            dl->AddText(ImVec2(fb.x + 4, fb.y - 18), IM_COL32(90, 170, 255, 230), nm(dpB.channel));
+        }
         if (v.hasB && v.texB) {  // side by side / above and below: B in its place, labelled
             const ImVec2 off = sideOffset(v);
-            ImVec2 a0 = toScreen(b.x1 / s + off.x, b.y2 / s + off.y), a1 = toScreen(b.x2 / s + off.x, b.y1 / s + off.y);
-            viewerDrawImage(dl, v.texB, a0, a1, ImVec2(0, 1), ImVec2(1, 0), dp);
+            drawClipped(v.texB, off, dpB);
             ImVec2 fa = toScreen(0, res.format.height), fb = toScreen(off.x, res.format.height + off.y);
             dl->AddText(ImVec2(fa.x + 4, fa.y - 18), themeAccent(230), ("A  " + nodeA).c_str());
             dl->AddText(ImVec2(fb.x + 4, fb.y - 18), IM_COL32(90, 170, 255, 230), ("B  " + nodeB).c_str());
@@ -993,6 +1137,24 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
         if (tool != ui.pickerToolSeen) {
             if (pk.active && pk.mode != "roi" && !tool.empty() && tool != pk.node) pk.active = false;
             ui.pickerToolSeen = tool;
+        }
+    }
+    // Pixel analyzer: Shift+Ctrl+drag sets the region it measures
+    if (active && ui.showAnalyzer && !pk.active) {
+        const ImVec2 mi = toImage(io.MousePos);
+        if (v.hovered && io.KeyShift && io.KeyCtrl && !io.KeyAlt && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            v.analyzeDrag = true;
+            v.analyzeStart = mi;
+        }
+        if (v.analyzeDrag) {
+            v.analyzeBox = Box((int)std::floor(std::min(v.analyzeStart.x, mi.x)), (int)std::floor(std::min(v.analyzeStart.y, mi.y)),
+                               (int)std::ceil(std::max(v.analyzeStart.x, mi.x)), (int)std::ceil(std::max(v.analyzeStart.y, mi.y)));
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) v.analyzeDrag = false;
+        }
+        if (!v.analyzeBox.empty()) {
+            const ImVec2 r0 = toScreen(v.analyzeBox.x1, v.analyzeBox.y2), r1 = toScreen(v.analyzeBox.x2, v.analyzeBox.y1);
+            dl->AddRect(r0, r1, IM_COL32(120, 230, 160, 220), 0, 0, 1.5f);
+            dl->AddText(ImVec2(r0.x + 3, r0.y - 16), IM_COL32(120, 230, 160, 220), "Analyze");
         }
     }
     if (active && pk.active) {
@@ -1253,6 +1415,8 @@ void drawViewer(App& app, UiState& ui) {
     Node* mainNode = maxed && app.viewerNode() ? app.viewerNode() : primary;
     const bool mainActive = !mainNode || mainNode->name == app.activeViewer;
     drawViewerPanel(app, ui, mainActive ? ui.viewer : ui.otherViewers[mainNode->name], mainNode, mainActive, ui.win("Viewer"));
+    drawScopesPanel(app, ui);
+    drawAnalyzerPanel(app, ui);
     if (maxed) return;
     ImGuiWindow* mainWin = ImGui::FindWindowByName("Viewer");
     // Viewer menu > Split: the viewer area divided evenly between the viewers, side by side or stacked

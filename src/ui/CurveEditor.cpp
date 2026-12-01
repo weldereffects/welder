@@ -200,6 +200,16 @@ const json* curveJson(const Comp& c, const CurveRef& r) {
     return cv && params::isAnimated(*cv) ? cv : nullptr;
 }
 
+// A curve whose keys all hold the same value (nothing animates)
+bool flatCurve(const Comp& c, const CurveRef& r) {
+    const json* cv = curveJson(c, r);
+    if (!cv || !cv->is_object() || !cv->contains("keys") || !(*cv)["keys"].is_array()) return false;
+    const json& keys = (*cv)["keys"];
+    for (size_t i = 1; i < keys.size(); ++i)
+        if (keys[i][1] != keys[0][1]) return false;
+    return true;
+}
+
 json* curveJsonMut(Comp& c, const CurveRef& r) {
     if (r.param.rfind("track:", 0) == 0) return const_cast<json*>(trackCurve(c, r, true));
     if (r.param.rfind("shape:", 0) == 0) {
@@ -427,6 +437,9 @@ void drawCurveEditor(App& app, UiState& ui) {
     // toolbar
     ImGui::Checkbox("snap frames", &st.snap);
     ImGui::SameLine();
+    ImGui::Checkbox("hide flat", &st.hideFlat);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Hide curves whose keys all have the same value");
+    ImGui::SameLine();
     if (ImGui::SmallButton("frame all (F)")) st.fitPending = true;
     ImGui::SameLine();
     ImGui::TextDisabled("%zu key%s selected", st.sel.size(), st.sel.size() == 1 ? "" : "s");
@@ -445,7 +458,7 @@ void drawCurveEditor(App& app, UiState& ui) {
     auto visibleCurves = [&] {
         std::vector<CurveRef> v;
         for (auto& c : all)
-            if (!st.hidden.count(c)) v.push_back(c);
+            if (!st.hidden.count(c) && !(st.hideFlat && flatCurve(comp, c))) v.push_back(c);
         return v;
     };
     {
@@ -882,6 +895,26 @@ void drawCurveEditor(App& app, UiState& ui) {
                             }
                     });
                 }
+            if (cur == "loop" || cur == "pingpong" || cur == "relative") {  // how many times (then hold)
+                ImGui::Separator();
+                const std::string ckey = std::string(side) + "_count";
+                int cnt = 0;
+                for (auto& c : target)
+                    if (const json* cv = curveJson(comp, c)) { cnt = cv->value(ckey, 0); break; }
+                ImGui::SetNextItemWidth(90);
+                if (ImGui::InputInt("repeats (0: forever)", &cnt)) {
+                    cnt = std::max(0, cnt);
+                    app.checkpoint();
+                    const std::set<CurveRef> to = target;
+                    edit(app, [to, ckey, cnt](Comp& c) {
+                        for (auto& cr : to)
+                            if (json* cv = curveJsonMut(c, cr)) {
+                                if (cnt == 0) cv->erase(ckey);
+                                else (*cv)[ckey] = cnt;
+                            }
+                    });
+                }
+            }
             ImGui::EndMenu();
         };
         extrap("pre", "before first key");
@@ -892,6 +925,136 @@ void drawCurveEditor(App& app, UiState& ui) {
             edit(app, [to](Comp& c) {
                 for (auto& cr : to)
                     if (json* cv = curveJsonMut(c, cr)) (*cv)["pre"] = (*cv)["post"] = "loop";
+            });
+        }
+        ImGui::Separator();
+        // typed moves and scales of the selected keys, about a pivot
+        if (ImGui::BeginMenu("move / scale keys", !st.sel.empty())) {
+            static float mdx = 0, mdy = 0, msx = 1, msy = 1;
+            static int pivot = 0;
+            static const char* pivots[] = {"first selected key", "centre of the selection", "current frame, value 0", "last selected key"};
+            ImGui::SetNextItemWidth(90);
+            ImGui::InputFloat("move frames (X)", &mdx, 0, 0, "%.3g");
+            ImGui::SetNextItemWidth(90);
+            ImGui::InputFloat("move value (Y)", &mdy, 0, 0, "%.4g");
+            ImGui::SetNextItemWidth(90);
+            ImGui::InputFloat("scale time", &msx, 0, 0, "%.4g");
+            ImGui::SetNextItemWidth(90);
+            ImGui::InputFloat("scale value", &msy, 0, 0, "%.4g");
+            ImGui::SetNextItemWidth(200);
+            ImGui::Combo("pivot", &pivot, pivots, 4);
+            if (ImGui::Button("apply")) {
+                double f0 = 1e300, f1 = -1e300, v0 = 1e300, v1 = -1e300, fFirst = 0, vFirst = 0, fLast = 0, vLast = 0;
+                for (auto& k : st.sel)
+                    if (const json* cv = curveJson(comp, k.curve)) {
+                        const int i = keyIndex(*cv, k.frame);
+                        if (i < 0) continue;
+                        const double v = (*cv)["keys"][i][1].get<double>();
+                        if (k.frame < f0) { fFirst = k.frame; vFirst = v; }
+                        if (k.frame > f1) { fLast = k.frame; vLast = v; }
+                        f0 = std::min(f0, k.frame), f1 = std::max(f1, k.frame), v0 = std::min(v0, v), v1 = std::max(v1, v);
+                    }
+                double pf = fFirst, pv = vFirst;
+                if (pivot == 1) pf = 0.5 * (f0 + f1), pv = 0.5 * (v0 + v1);
+                else if (pivot == 2) pf = app.frame, pv = 0;
+                else if (pivot == 3) pf = fLast, pv = vLast;
+                const double dx = mdx, dy = mdy, sx = msx, sy = msy;
+                const bool snapF = st.snap;
+                auto sel = st.sel;
+                std::set<KeySel> newSel;
+                auto nf = [=](double f) {
+                    double r = pf + (f - pf) * sx + dx;
+                    return snapF ? std::round(r) : r;
+                };
+                for (auto& k : sel) newSel.insert({k.curve, nf(k.frame)});
+                app.checkpoint();
+                edit(app, [sel, nf, pv, sy, dy](Comp& c) {
+                    std::map<CurveRef, std::set<double>> by;
+                    for (auto& k : sel) by[k.curve].insert(k.frame);
+                    for (auto& [cr, frames] : by) {
+                        json* cv = curveJsonMut(c, cr);
+                        if (!cv) continue;
+                        json nv = *cv;
+                        for (auto& k : nv["keys"])
+                            if (frames.count(k[0].get<double>())) {
+                                k[1] = pv + (k[1].get<double>() - pv) * sy + dy;
+                                k[0] = nf(k[0].get<double>());
+                            }
+                        sortKeys(nv);
+                        *cv = nv;
+                    }
+                });
+                st.sel = newSel;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("reset")) mdx = mdy = 0, msx = msy = 1;
+            ImGui::EndMenu();
+        }
+        // noise: a key every few frames between each curve's first and last key, jittered
+        if (ImGui::BeginMenu("add noise", !target.empty())) {
+            static float amp = 0.1f;
+            static int every = 2, seed = 1;
+            ImGui::SetNextItemWidth(90);
+            ImGui::InputFloat("amount", &amp, 0, 0, "%.4g");
+            ImGui::SetNextItemWidth(90);
+            ImGui::InputInt("a key every (frames)", &every);
+            every = std::max(1, every);
+            ImGui::SetNextItemWidth(90);
+            ImGui::InputInt("seed", &seed);
+            if (ImGui::Button("add")) {
+                const std::set<CurveRef> to = target;
+                const double a = amp;
+                const int ev = every;
+                const unsigned sd = (unsigned)seed;
+                app.checkpoint();
+                edit(app, [to, a, ev, sd](Comp& c) {
+                    unsigned h = sd * 2654435761u + 12345u;
+                    auto rnd = [&h] {  // -1..1
+                        h ^= h << 13, h ^= h >> 17, h ^= h << 5;
+                        return (double)(h & 0xffffff) / 0x7fffff - 1.0;
+                    };
+                    for (auto& cr : to) {
+                        if (cr.param.rfind("track:", 0) == 0 || cr.param.rfind("shape:", 0) == 0) continue;  // (their own tools)
+                        json* cv = curveJsonMut(c, cr);
+                        if (!cv || !cv->is_object() || !(*cv)["keys"].is_array() || (*cv)["keys"].size() < 2) continue;
+                        const json base = *cv;
+                        const json& keys = base["keys"];
+                        const double f0 = keys[0][0].get<double>(), f1 = keys[keys.size() - 1][0].get<double>();
+                        json nk = json::array();
+                        for (double f = f0; f <= f1 + 1e-9; f += ev) {
+                            const bool end = f == f0 || f + ev > f1 + 1e-9;
+                            nk.push_back(json::array({f, params::evalCurve(base, f) + (end ? 0.0 : a * rnd())}));
+                        }
+                        if (nk.back()[0].get<double>() < f1) nk.push_back(json::array({f1, keys[keys.size() - 1][1]}));
+                        (*cv)["keys"] = nk;
+                        (*cv)["interp"] = "smooth";
+                    }
+                });
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::EndMenu();
+        }
+        if (ImGui::MenuItem("fill gaps (a key on every frame)", nullptr, false, !target.empty())) {
+            // between each curve's keys: keys on the frames in between, from the curve as it is now
+            const std::set<CurveRef> to = target;
+            app.checkpoint();
+            edit(app, [to](Comp& c) {
+                for (auto& cr : to) {
+                    if (cr.param.rfind("track:", 0) == 0 || cr.param.rfind("shape:", 0) == 0) continue;  // (the Tracker fills its own)
+                    json* cv = curveJsonMut(c, cr);
+                    if (!cv || !cv->is_object() || !(*cv)["keys"].is_array() || (*cv)["keys"].size() < 2) continue;
+                    const json base = *cv;
+                    const json& keys = base["keys"];
+                    json nk = json::array();
+                    for (size_t i = 0; i < keys.size(); ++i) {
+                        nk.push_back(keys[i]);
+                        if (i + 1 < keys.size())
+                            for (double f = std::floor(keys[i][0].get<double>()) + 1; f < keys[i + 1][0].get<double>() - 1e-9; f += 1)
+                                nk.push_back(json::array({f, params::evalCurve(base, f)}));
+                    }
+                    (*cv)["keys"] = nk;
+                }
             });
         }
         ImGui::Separator();

@@ -1586,6 +1586,13 @@ private:
         const std::string tool = s.value("tool", std::string("paint"));
         const double size = s.value("size", 25.0);
         const double effect = s.value("effect", 1.0);
+        // dodge / burn: the tones it works on (a weight from the pixel's value)
+        const std::string toneRange = s.value("range", std::string("all"));
+        const int toneMode = toneRange == "shadows" ? 1 : toneRange == "midtones" ? 2 : toneRange == "highlights" ? 3 : 0;
+        auto toneW = [toneMode](float t) {
+            t = std::clamp(t, 0.0f, 1.0f);
+            return toneMode == 1 ? (1 - t) * (1 - t) : toneMode == 2 ? 4 * t * (1 - t) : toneMode == 3 ? t * t : 1.0f;
+        };
         const auto& pts = draw.pts;
         const roto::Brush brush = roto::brushOf(s);
         const int iA = img.ch("A");
@@ -1746,9 +1753,9 @@ private:
                         const float bl = blurred.empty() ? here : blurred[((size_t)(y - R.y1) * W + x) * nch + k];
                         src = here + (here - bl) * (float)effect;
                     } else if (tool == "dodge") {  // brighter
-                        src = here * (1.0f + 0.5f * (float)effect);
+                        src = here * (1.0f + 0.5f * (float)effect * toneW(here));
                     } else if (tool == "burn") {  // darker
-                        src = here * std::max(0.0f, 1.0f - 0.5f * (float)effect);
+                        src = here * std::max(0.0f, 1.0f - 0.5f * (float)effect * toneW(here));
                     } else {  // paint: colour premultiplied by the brush alpha
                         src = chn == "A" ? col[3] : chn == "R" ? col[0] * col[3] : chn == "G" ? col[1] * col[3]
                               : chn == "B" ? col[2] * col[3] : 0.0f;

@@ -249,8 +249,16 @@ public:
     bool askMatchProject = true;  // the setting: offer to match the project to a new script's first Read
     bool rightAnglePipes = false; // the setting: node graph pipes drawn with square corners
     bool altDragCuts = true;      // the setting: Alt+drag in the node graph cuts pipes (off: it pans)
+    bool sidePorts = true;        // the setting: A and mask inputs on the side facing their source (B stays on top)
+    float graphSnapPx = 16;       // the setting: how near (screen px) a dragged node snaps into line with its pipes
+    bool graphHorizontal = false; // the setting: the node graph flows left to right (inputs on the left, output on the right)
+    bool curvedPipes = false;     // the setting: node graph pipes drawn as smooth curves (wins over right-angle pipes)
+    bool pipeChannels = false;    // the setting: each pipe names the channels flowing down it (rgba, rgb+depth...)
+    bool nodeTimes = false;       // the setting: each node shows its own render time from the last viewer render
     int rotoShowPoints = 0;       // the setting: roto points shown on the selected / current / hovered shapes (0) or on all (1)
     bool autoProxy = true;        // the setting: quick low-res previews of slow renders while you work (viewer toolbar, #126)
+    std::string up3d = "y";      // 3D viewer up axis: "y" or "z" (the viewer's own views; the scene is unchanged)
+    std::string nav3d = "maya";  // 3D viewer mouse: "maya" (Alt + buttons; middle pans) or "blender" (middle orbits, Shift pans, Ctrl zooms)
     bool middleDragZooms = false; // the setting: a middle-button drag zooms (tablets without a wheel); Alt+middle-drag always does
     bool matchArmed = false;      // this script has had no media yet (the first Read's file brings the offer)
     double playbackCacheGB = 0;  // the setting; 0 = automatic (a quarter of the RAM, 3..64 GB)

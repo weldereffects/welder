@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <atomic>
 #include <thread>
@@ -326,6 +327,46 @@ bool savePng(const std::string& path, int w, int h) {
     return stbi_write_png(path.c_str(), w, h, 4, flipped.data(), w * 4) != 0;
 }
 
+// Node names, labels, notes and text in any language the OS can write: the system's own fonts
+// for scripts Roboto lacks (CJK, Korean, Arabic, Hebrew, Thai, Indic ...), merged behind it.
+// Glyphs load on demand (ImGui's dynamic atlas), so only the characters used cost anything.
+// Each file is read once and shared by the three UI fonts. WELDER_NO_LANG_FONTS=1 turns it off.
+static void mergeLanguageFonts(ImGuiIO& io, float size) {
+    if (const char* e = std::getenv("WELDER_NO_LANG_FONTS"); e && *e == '1') return;
+    static std::vector<std::vector<char>> files;
+    static bool loaded = false;
+    if (!loaded) {
+        loaded = true;
+        const char* candidates[] = {
+#if defined(_WIN32)
+            "C:/Windows/Fonts/segoeui.ttf",  "C:/Windows/Fonts/msyh.ttc",   "C:/Windows/Fonts/YuGothM.ttc",
+            "C:/Windows/Fonts/malgun.ttf",   "C:/Windows/Fonts/Nirmala.ttf", "C:/Windows/Fonts/LeelawUI.ttf",
+            "C:/Windows/Fonts/seguisym.ttf",
+#elif defined(__APPLE__)
+            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf", "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            "/System/Library/Fonts/AppleSDGothicNeo.ttc", "/System/Library/Fonts/Supplemental/Arial.ttf",
+#else
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf", "/usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+#endif
+        };
+        for (const char* c : candidates) {
+            std::ifstream f(c, std::ios::binary);
+            if (!f) continue;
+            std::vector<char> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            if (d.size() > 1024) files.push_back(std::move(d));
+        }
+    }
+    for (auto& d : files) {
+        ImFontConfig m;
+        m.MergeMode = true;
+        m.FontDataOwnedByAtlas = false;  // (shared by the three fonts; lives as long as the program)
+        io.Fonts->AddFontFromMemoryTTF(d.data(), (int)d.size(), size, &m);
+    }
+}
+
 std::string findFont(const std::string& exeDir) {
     for (fs::path p : {fs::path(exeDir) / "fonts", fs::path(exeDir) / ".." / "fonts", fs::path(exeDir) / ".." / "Resources" / "fonts",
                        fs::path(STRATA_SOURCE_DIR) / "third_party" / "fonts", fs::path(STRATA_SOURCE_DIR) / "third_party" / "imgui" / "fonts"}) {
@@ -513,6 +554,7 @@ int main(int argc, char** argv) {
     // settings (the disk cache size); screenshots run without a disk cache
     app.settingsPath = (fs::path(configDir()) / "settings.json").string();
     if (opt.screenshot.empty()) app.loadSettings();
+    if (const char* u = std::getenv("STRATA_TEST_UP3D"); u && *u) app.up3d = u;  // screenshots: the 3D viewer's up axis
     if (const char* dc = std::getenv("STRATA_TEST_DISKCACHE"); dc && *dc && !opt.screenshot.empty()) {  // tests: a disk cache there
         app.setCacheDir(dc);
         app.setDiskCacheGB(1);
@@ -559,8 +601,11 @@ int main(int argc, char** argv) {
         ImFontConfig cfg;
         cfg.OversampleH = 2;
         theme().regular = io.Fonts->AddFontFromFileTTF(haveRegular ? regular.c_str() : font.c_str(), 14.5f * scale, &cfg);
+        mergeLanguageFonts(io, 14.5f * scale);
         theme().medium = io.Fonts->AddFontFromFileTTF(font.c_str(), 14.5f * scale, &cfg);
+        mergeLanguageFonts(io, 14.5f * scale);
         theme().small = io.Fonts->AddFontFromFileTTF(font.c_str(), 11.5f * scale, &cfg);
+        mergeLanguageFonts(io, 11.5f * scale);
     }
     theme().uiScale = scale;
     applyTheme(app.themeName);
@@ -1439,12 +1484,24 @@ int main(int argc, char** argv) {
             static ImGuiKey held = ImGuiKey_None;
             static bool heldShift = false, heldCtrl = false;
             static float drag[4] = {0, 0, 0, 0};
+            static std::vector<float> gstroke;  // gdrag / gstroke: the path (screen)
             static bool dragging = false;
             if (frameCount >= start && frameCount < end) {
                 const int step = (frameCount - start) / per, k = (frameCount - start) % per;
                 const std::string& t = toks[step];
                 const size_t eq = t.find('=');
-                const std::string what = t.substr(0, eq), arg = eq == std::string::npos ? "" : t.substr(eq + 1);
+                std::string what = t.substr(0, eq), arg = eq == std::string::npos ? "" : t.substr(eq + 1);
+                // gclick / gdclick / grclick / gctrlclick / gshiftclick=x,y: the same, at a node graph point
+                if (what.size() > 1 && what[0] == 'g' && (what.substr(1) == "click" || what.substr(1) == "dclick" || what.substr(1) == "rclick" ||
+                                                          what.substr(1) == "ctrlclick" || what.substr(1) == "shiftclick")) {
+                    float gx = 0, gy = 0;
+                    std::sscanf(arg.c_str(), "%f,%f", &gx, &gy);
+                    const GraphState& g = ui.graph;
+                    char sb[64];
+                    std::snprintf(sb, sizeof sb, "%f,%f", g.canvasOrigin.x + (gx - g.pan.x) * g.zoom, g.canvasOrigin.y + (gy - g.pan.y) * g.zoom);
+                    what = what.substr(1);
+                    arg = sb;
+                }
                 if (k == 0) {
                     if (what == "at") {
                         float x = 0, y = 0;
@@ -1524,6 +1581,24 @@ int main(int argc, char** argv) {
                         tio.AddKeyEvent(ImGuiKey_LeftAlt, arg == "1");
                     } else if (what == "rightangle") {  // Preferences: right-angle pipes on (1) / off (0)
                         app.rightAnglePipes = arg == "1";
+                    } else if (what == "sideports") {  // Preferences: A and mask inputs on the side on (1) / off (0)
+                        app.sidePorts = arg == "1";
+                    } else if (what == "horizontal") {  // Preferences: the graph flows left to right (1) / top to bottom (0)
+                        app.graphHorizontal = arg == "1";
+                    } else if (what == "curved") {  // Preferences: curved pipes on (1) / off (0)
+                        app.curvedPipes = arg == "1";
+                    } else if (what == "gat") {  // gat=x,y: the mouse to that node graph point (then click / dclick / rclick)
+                        float gx = 0, gy = 0;
+                        std::sscanf(arg.c_str(), "%f,%f", &gx, &gy);
+                        const GraphState& g = ui.graph;
+                        tio.AddMousePosEvent(g.canvasOrigin.x + (gx - g.pan.x) * g.zoom, g.canvasOrigin.y + (gy - g.pan.y) * g.zoom);
+                    } else if (what == "bdrop") {  // a backdrop's place and size
+                        if (Node* n = app.node(arg))
+                            std::printf("KEYS bdrop %s %g,%g %gx%g collapsed %d label '%s'\n", arg.c_str(), n->ui.value("x", 0.0), n->ui.value("y", 0.0),
+                                        n->ui.value("w", 0.0), n->ui.value("h", 0.0), (int)n->ui.value("collapsed", false),
+                                        n->params.str("label", "").c_str());
+                    } else if (what == "ports") {  // where a node's inputs come in (side and graph position)
+                        std::printf("KEYS ports %s: %s\n", arg.c_str(), graphPortsText(app, arg).c_str());
                     } else if (what == "inputs") {  // a node's inputs, by name
                         if (Node* in = app.node(arg)) {
                             std::string s;
@@ -1571,6 +1646,28 @@ int main(int argc, char** argv) {
                         std::string sel;
                         for (auto& x : app.selection) sel += x + " ";
                         std::printf("KEYS   selected [%s] hover panel '%s' mouse %.0f,%.0f popup %d hoveredWin %s\n", sel.c_str(), ui.hoverPanel.c_str(), tio.MousePos.x, tio.MousePos.y, (int)ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId), GImGui->HoveredWindow ? GImGui->HoveredWindow->Name : "-");
+                    } else if (what == "ctrl") {  // Ctrl held (1) or let go (0)
+                        tio.AddKeyEvent(ImGuiMod_Ctrl, arg == "1");
+                        tio.AddKeyEvent(ImGuiKey_LeftCtrl, arg == "1");
+                    } else if (what == "gdrag" || what == "gstroke") {
+                        // gdrag=x0,y0,x1,y1 in node graph units; gstroke=x0,y0,x1,y1,...: a drag through
+                        // each point in turn (an Alt+drag cut's freehand path)
+                        gstroke.clear();
+                        for (size_t q = 0; q <= arg.size();) {
+                            size_t e = arg.find(',', q);
+                            if (e == std::string::npos) e = arg.size();
+                            gstroke.push_back((float)std::atof(arg.substr(q, e - q).c_str()));
+                            q = e + 1;
+                        }
+                        const GraphState& g = ui.graph;
+                        for (size_t q = 0; q + 1 < gstroke.size(); q += 2) {
+                            gstroke[q] = g.canvasOrigin.x + (gstroke[q] - g.pan.x) * g.zoom;
+                            gstroke[q + 1] = g.canvasOrigin.y + (gstroke[q + 1] - g.pan.y) * g.zoom;
+                        }
+                        if (gstroke.size() >= 4) {
+                            tio.AddMousePosEvent(gstroke[0], gstroke[1]);
+                            dragging = true;
+                        }
                     } else if (what == "dragnode") {  // dragnode=Node,dx,dy: drag a node by its middle, dx / dy in screen pixels
                         char nm[128] = {};
                         float dx = 0, dy = 0;
@@ -1617,6 +1714,19 @@ int main(int argc, char** argv) {
                         const float a = (k - 1) / 9.0f * 6.2831853f;
                         tio.AddMousePosEvent(drag[0] + drag[2] * std::cos(a), drag[1] + drag[2] * std::sin(a));
                     } else if (k == 11) {
+                        tio.AddMouseButtonEvent(0, false);
+                        dragging = false;
+                    }
+                } else if ((what == "gdrag" || what == "gstroke") && dragging) {
+                    const int pts = (int)gstroke.size() / 2;
+                    if (k == 2) tio.AddMouseButtonEvent(0, true);
+                    else if (k > 2 && k < 10) {  // along the path, through each point
+                        const float u = (k - 2) / 7.0f * (pts - 1);
+                        const int s0 = std::min(pts - 2, (int)u);
+                        const float f = u - s0;
+                        tio.AddMousePosEvent(gstroke[2 * s0] + (gstroke[2 * s0 + 2] - gstroke[2 * s0]) * f,
+                                             gstroke[2 * s0 + 1] + (gstroke[2 * s0 + 3] - gstroke[2 * s0 + 1]) * f);
+                    } else if (k == 10) {
                         tio.AddMouseButtonEvent(0, false);
                         dragging = false;
                     }
@@ -2126,6 +2236,7 @@ int main(int argc, char** argv) {
         drawDialogs(app, ui);
         mark("dialogs");
         tickPlayback(app, ui);
+        tickAudio(app, ui);
         handleHotkeys(app, ui);
         mark("playback and hotkeys");
         ui.hoverPanel = ui.hoverNext;

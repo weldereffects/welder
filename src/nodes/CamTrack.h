@@ -31,7 +31,7 @@ struct Track {
         if (i < 0 || i >= length()) return false;
         x = xy[2 * i];
         y = xy[2 * i + 1];
-        return true;
+        return x == x && y == y;  // (NaN: a gap, in tracks merged for the solve)
     }
 };
 

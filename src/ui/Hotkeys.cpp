@@ -74,8 +74,17 @@ const std::vector<Shortcut>& shortcuts() {
         {"Node Graph", "Y", "connect the first selected node to the output of the second", true},
         {"Node Graph", "Shift+Y", "connect the second selected node to the output of the first", true},
         {"Node Graph", "\\  /  Shift+\\", "snap all / selected nodes to the grid", true},
+        {"Node Graph", "L / Alt+Shift+A", "tidy: lay out the selected nodes (or all) as a clean tree, in the graph's flow", true},
+        {"Node Graph", "Alt+T", "thumbnail on / off for the selected nodes (any node; the Node tab has it too)", true},
+        {"Node Graph", "drag a pipe into empty space", "the node search: the node made there is wired to the pipe", true},
+        {"Node Graph", "click a port, click a node", "connect them (for nodes far apart; Esc cancels)", true},
+        {"Node Graph", "Ctrl+right-click a pipe", "disconnect it", true},
+        {"Node Graph", "Ctrl+click an output", "its layers: view one in the viewer, or add a ChannelOps that takes it out as RGBA", true},
+        {"Node Graph", "double-click a backdrop", "its body: collapse it; its title: title, label size, colour", true},
+        {"Node Graph", "drop a node on a backdrop's edge", "the backdrop grows round it (Shift+Ctrl held: it doesn't)", true},
         {"Node Graph", "Middle-drag", "pan (Alt+drag too, when Preferences > Alt+drag cuts pipes is off)", true},
-        {"Node Graph", "Alt+drag across pipes", "cut them (Preferences > Node Graph); Alt+drag a node: copies of the selection", true},
+        {"Node Graph", "Alt+drag across pipes", "cut every pipe the stroke crosses (Preferences > Node Graph); Alt+drag a node: copies of the selection", true},
+        {"Node Graph", "Ctrl while dragging a node", "no snapping into line with its pipes (a Dot made with Ctrl+drag snaps until Ctrl is pressed again)", true},
         {"Node Graph", "O / P", "insert Roto / RotoPaint", true},
         {"Node Graph", "Shift+A", "insert AddMix", false},
         {"Node Graph", "Ctrl+G / Ctrl+Alt+G", "group / ungroup", false},
@@ -92,6 +101,11 @@ const std::vector<Shortcut>& shortcuts() {
         {"Viewer", "Ctrl+1-9, Ctrl+0 / Alt+1-9, Alt+0", "zoom presets", true},
         {"Viewer", ", / .", "gain down / up", true},
         {"Viewer", "Q", "show / hide all overlays: roto shapes, transform handles, trackers, format and bbox", true},
+        {"Viewer", "Shift+O", "overscan: show or hide the pixels outside the format box", true},
+        {"Viewer", "D", "dual view: the image twice, side by side, then stacked, then off", true},
+        {"Viewer", "Shift+D", "dual view: cycle the second copy's channels (also B's when comparing side by side)", true},
+        {"Viewer", "Shift+Ctrl+drag", "pixel analyzer region (with Analyze on in the toolbar)", true},
+        {"Viewer", "Shift+rotate", "rotation handles snap to 5 degree steps", true},
         {"Viewer", "S", "viewer settings", true},
         {"Viewer", "P", "pause updates", true},
         {"Viewer", "U", "update once while paused", true},
@@ -117,6 +131,7 @@ const std::vector<Shortcut>& shortcuts() {
         {"Roto", "V", "draw tools: Bezier, B-spline, Ellipse, Rectangle (cycle)", true},
         {"Roto", "N / C / X", "RotoPaint: brush, eraser / clone, reveal / blur", true},
         {"Roto", "drag, Shift+drag", "paint tools: paint / resize the brush", true},
+        {"Roto", "Shift+X", "RotoPaint: swap the brush colour and the second colour", true},
         {"Roto", "Ctrl+click", "clone: set the source", true},
         {"Roto", "drag the jack", "move the shape's transform (handle: rotate)", true},
         {"Roto", "click / click-drag", "Bezier: add a point / add a point and pull its tangents", true},
@@ -438,6 +453,9 @@ void handleHotkeys(App& app, UiState& ui) {
         if (key(ImGuiKey_Comma, false, false, false, true)) { v.fstop -= 0.5f; return; }
         if (key(ImGuiKey_Period, false, false, false, true)) { v.fstop += 0.5f; return; }
         if (key(ImGuiKey_Q)) { v.overlays = !v.overlays; return; }
+        if (key(ImGuiKey_O, false, true)) { v.overscan = !v.overscan; return; }
+        if (key(ImGuiKey_D)) { v.dual = (v.dual + 1) % 3; v.fitPending = true; return; }
+        if (key(ImGuiKey_D, false, true)) { v.channelB = v.channelB >= 5 ? -1 : v.channelB + 1; return; }
         if (key(ImGuiKey_S)) { v.openSettings = true; return; }
         if (key(ImGuiKey_P)) { app.viewPaused = !app.viewPaused; if (!app.viewPaused) app.requestView(); return; }
         if (key(ImGuiKey_U)) { app.requestView(true); return; }
@@ -503,6 +521,8 @@ void handleHotkeys(App& app, UiState& ui) {
         if (key(ImGuiKey_O)) { createNode(app, ui, "Roto"); return; }
         if (key(ImGuiKey_P)) { createNode(app, ui, "RotoPaint"); return; }
         if (key(ImGuiKey_A, false, true, true)) { graphAutoAlign(app, ui); return; }  // Alt+Shift+A
+        if (key(ImGuiKey_L)) { graphAutoAlign(app, ui); return; }  // L: tidy (the selection, or everything)
+        if (key(ImGuiKey_T, false, false, true)) { graphToggleStamps(app); return; }  // Alt+T: thumbnails
         if (key(ImGuiKey_A, false, true)) { unavailable(app, "AddMix"); return; }
         if (key(ImGuiKey_Enter) || key(ImGuiKey_KeypadEnter)) {
             for (auto& s : app.selection) app.openPanel(s);

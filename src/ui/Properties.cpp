@@ -181,6 +181,7 @@ struct Ctx {
     Node* node;
     double frame;
     Format fmt;
+    std::string wideText{};  // a text field's whole value to show under its row (Ctrl+double-click)
 };
 
 std::vector<double> defaults(const KnobDef& k, int n, const Format& f) {
@@ -844,6 +845,16 @@ void stringEdit(Ctx& c, const KnobDef& k, const std::string& curVal, float width
     ImGui::SetNextItemWidth(width);
     bool enter = ImGui::InputText("##t", tmp, sizeof(tmp), ImGuiInputTextFlags_EnterReturnsTrue);
     buf = tmp;
+    // Ctrl+double-click: the whole value (a long file path) shown in full under the field, wrapped;
+    // again to fold it. Hovering a field too narrow for its text shows it whole.
+    static std::set<std::string> wide;
+    const std::string wkey = c.node->name + "/" + k.name;
+    const bool clipped = ImGui::CalcTextSize(curVal.c_str()).x > width - ImGui::GetStyle().FramePadding.x * 2;
+    if (ImGui::IsItemHovered() && ImGui::GetIO().KeyCtrl && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+        if (!wide.erase(wkey)) wide.insert(wkey);
+        ImGui::ClearActiveID();
+    } else if (ImGui::IsItemHovered() && !ImGui::IsItemActive() && clipped && !wide.count(wkey))
+        ImGui::SetTooltip("%s\n(Ctrl+double-click: show it in full)", curVal.c_str());
     std::string edited = curVal;
     if (kit::textMenu(edited)) {
         buf = edited;
@@ -854,6 +865,7 @@ void stringEdit(Ctx& c, const KnobDef& k, const std::string& curVal, float width
         std::string val = buf;
         change(c, k.name, [val](json& j) { j = val; });
     }
+    if (wide.count(wkey)) c.wideText = curVal;  // drawn under the row, after its buttons
 }
 
 // Multi-line text (applied when the field loses focus).
@@ -1144,6 +1156,8 @@ void curvesKnob(Ctx& c, const KnobDef& k, float avail) {
         bool dragging = false;
         json working;
         std::set<std::string> hidden;
+        bool big = false;  // double-click off the curve: the graph enlarged
+        double addedAt = -1;  // a click off the curve added a point then (a double-click there takes it back)
     };
     static std::map<std::string, State> states;
     State& stt = states[c.node->name + "/" + k.name];
@@ -1200,7 +1214,8 @@ void curvesKnob(Ctx& c, const KnobDef& k, float avail) {
     ImGui::EndGroup();
     ImGui::SameLine();
     // the graph
-    const float w = std::max(120.0f, ImGui::GetContentRegionAvail().x - 4), h = std::clamp(w * 0.6f, 140.0f, 260.0f);
+    const float w = std::max(120.0f, ImGui::GetContentRegionAvail().x - 4);
+    const float h = stt.big ? std::clamp(w * 1.0f, 320.0f, 720.0f) : std::clamp(w * 0.6f, 140.0f, 260.0f);
     ImVec2 p0 = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     double ylo = std::min(0.0, k.lo), yhi = std::max(1.0, k.hi);
@@ -1288,8 +1303,11 @@ void curvesKnob(Ctx& c, const KnobDef& k, float avail) {
             j[s] = np;
         });
     };
+    if (ImGui::IsItemHovered()) ImGui::SetItemTooltip("click: add a point, drag: move, double-click a point: delete it,\ndouble-click elsewhere: %s the graph", stt.big ? "shrink" : "enlarge");
     if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {
         int i = nearest();
+        if (i < 0 || ImGui::GetTime() - stt.addedAt < 0.6) stt.big = !stt.big;  // off the curve: enlarge / shrink
+        stt.addedAt = -1;
         if (i >= 0 && pts.size() > 1) {
             c.app.checkpoint();
             pts.erase(pts.begin() + i);
@@ -1306,6 +1324,7 @@ void curvesKnob(Ctx& c, const KnobDef& k, float avail) {
             LookupCurve cv = LookupCurve::fromJson(pts, {}, period);
             const double cy = cv.pts.empty() ? x : cv.eval(x);
             if (std::fabs(toS(x, cy).y - m.y) < 10) y = cy;
+            else stt.addedAt = ImGui::GetTime();
             pts.push_back(json::array({x, y}));
             commit(pts);
             std::sort(pts.begin(), pts.end(), [](const json& a, const json& b) { return a[0].get<double>() < b[0].get<double>(); });
@@ -1562,7 +1581,16 @@ void knob(Ctx& c, const KnobDef& k) {
     const bool enabled = k.enableWhen.empty() || condOk(c.node, k.enableWhen);
     if (!enabled) ImGui::BeginDisabled();
     gLabelReset = false;
+    c.wideText.clear();
     knobBody(c, k);
+    if (!c.wideText.empty()) {  // Ctrl+double-clicked text field: its whole value, wrapped under the row
+        ImGui::Indent(kit::labelWidth());
+        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+        ImGui::TextWrapped("%s", c.wideText.c_str());
+        ImGui::PopStyleColor();
+        ImGui::Unindent(kit::labelWidth());
+        c.wideText.clear();
+    }
     if (gLabelReset && enabled && !k.name.empty() && findParam(c.node, k.name)) {  // double-click on the name: reset (#76)
         c.app.checkpoint();
         std::string name = c.node->name, key = k.name;
@@ -1723,6 +1751,39 @@ void knobBody(Ctx& c, const KnobDef& k) {
         curvesKnob(c, k, avail);
     } else if (k.type == Knob::Text) {
         textEdit(c, k, getString(c.node, k.name, k.def.is_string() ? k.def.get<std::string>() : ""), avail);
+    } else if (k.type == Knob::String && k.name == "mask_channel") {
+        // the mask's channel: auto (alpha, else luminance, else red: resolveMaskChannel) shows what it
+        // picked from what's connected; or pick one, or type a layer's channel (mask.a)
+        const std::string cur = getString(c.node, k.name, "auto");
+        Node* mk = nullptr;
+        for (int i = 0; i < c.node->maxInputs() && !mk; ++i)
+            if (c.node->inputLabel(i) == "mask") mk = c.node->input(i);
+        const ChannelSet chans = mk ? c.app.channelsOf(mk->name) : ChannelSet{};
+        const MaskChannel res = resolveMaskChannel(chans, cur);
+        std::string lc = cur;
+        for (auto& ch : lc) ch = (char)std::tolower((unsigned char)ch);
+        const bool isAuto = lc == "auto" || lc.empty();
+        std::string preview = isAuto ? (mk && !res.name.empty() ? "auto (" + (res.luma ? std::string("luma") : res.name) + ")" : "auto") : cur;
+        if (!isAuto && mk && !res.luma && res.ch < 0) preview += " (missing)";
+        const float w = k.width > 0 ? k.width : std::min(avail, 220.0f);
+        if (kit::beginCombo("##maskch", preview.c_str(), w)) {
+            std::vector<std::string> opts = {"auto", "A", "luminance", "R", "G", "B"};
+            for (auto& ch : chans)
+                if (std::find(opts.begin(), opts.end(), ch) == opts.end()) opts.push_back(ch);
+            if (!isAuto && std::find(opts.begin(), opts.end(), cur) == opts.end()) opts.push_back(cur);
+            for (auto& o : opts) {
+                const bool sel = isAuto ? o == "auto" : o == cur;
+                if (ImGui::Selectable(o.c_str(), sel)) {
+                    c.app.checkpoint();
+                    change(c, k.name, [o](json& j) { j = o; });
+                }
+                if (o == "auto" && ImGui::IsItemHovered())
+                    ImGui::SetTooltip("The mask's alpha; with no alpha, its luminance (Rec.709 of R G B);\nwith neither, its red (or first) channel");
+            }
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered() && !ImGui::IsPopupOpen("##maskch"))
+            ImGui::SetTooltip(isAuto ? "Mask channel: auto picks alpha, else luminance, else red" : "Mask channel (auto: alpha, else luminance, else red)");
     } else if (k.type == Knob::String) {
         stringEdit(c, k, getString(c.node, k.name, k.def.is_string() ? k.def.get<std::string>() : ""), k.width > 0 ? k.width : avail);
     } else if (k.type == Knob::File && k.name == "font") {
@@ -3371,11 +3432,13 @@ void nodeTab(Ctx& c) {
         bool hide = n->ui.value("hide_input", false);
         if (kit::checkbox("hide input", &hide)) setUi("hide_input", hide ? json(true) : json());
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Don't draw the pipe into input 0 (the connection stays)");
-        if (n->type == "Read") {  // the classic postage stamp: a thumbnail on the node in the graph
+        if (n->type != "Dot" && n->type != "Viewer" && n->type != "Backdrop" && n->type != "StickyNote") {
+            // the classic postage stamp: a thumbnail on the node in the graph (Reads by default; any node with Alt+T)
             ImGui::SameLine();
-            bool ps = n->ui.value("postage_stamp", true);
-            if (kit::checkbox("postage stamp", &ps)) setUi("postage_stamp", ps ? json() : json(false));
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show a thumbnail of the current frame on the node in the graph");
+            const bool def = n->type == "Read";
+            bool ps = n->ui.value("postage_stamp", def);
+            if (kit::checkbox("postage stamp", &ps)) setUi("postage_stamp", ps == def ? json() : json(ps));
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show a thumbnail of the current frame on the node in the graph (Alt+T in the graph)");
         }
     }
     static const NodeDef nodeDef = {"(node)", "", {
@@ -3471,6 +3534,15 @@ static void nodePanelBody(App& app, UiState& ui, Node* n, bool* keepOpen) {
     ImGui::Indent(6);
     // Knob defaults use the project format (no render-engine queries on the UI thread).
     Ctx c{app, ui, n, app.frame, app.comp->format};
+    // its thumbnail (postage stamp on: Reads by default, any node with Alt+T in the graph)
+    {
+        unsigned tex = 0;
+        int tw = 0, th = 0;
+        if (graphStampTexture(app, n, &tex, &tw, &th) && tw > 0 && th > 0) {
+            const float w = std::min(220.0f, ImGui::GetContentRegionAvail().x), h = std::min(w * th / tw, 160.0f);
+            ImGui::Image((ImTextureID)(intptr_t)tex, ImVec2(h * tw / th, h));
+        }
+    }
 
     // Name (rename on Enter).
     {

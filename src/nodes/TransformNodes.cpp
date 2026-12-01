@@ -488,7 +488,7 @@ public:
     Mat3 matrixAt(Engine& e, double f) override {
         Mat3 M;
         if (mode() == "none") return M;
-        return toRenderScale(track::trackerMatrix(params.data, f), e.scale());
+        return toRenderScale(track::trackerMatrix(params.data, f) * track::placementMatrix(params.data), e.scale());
     }
     // A full-resolution 3x3 at render scale: S H S^-1.
     static Mat3 toRenderScale(const track::H9& H, double sc) {
@@ -921,10 +921,14 @@ public:
         if (params.has("type")) return params.str("type");
         return !params.has("format") && params.has("scale") ? "scale" : "to format";
     }
+    // a second input, "ref": with type "to input", its format is the one to reformat to
+    int maxInputs() const override { return 2; }
+    std::string inputLabel(int i) const override { return i == 1 ? "ref" : ""; }
     Format format(Engine& e, double frame) override {
         if (disabled()) return nodeFormat(e, this, input(0), frame);
         Format f = comp ? comp->format : Format();
         const std::string t = type();
+        if (t == "to input") return input(1) ? nodeFormat(e, this, input(1), frame) : scaledFormat(f, e.scale());
         Format in = nodeFormat(e, this, input(0), frame);
         const double sc = e.scale();
         const bool turn = params.flag("turn", false);
@@ -1388,8 +1392,9 @@ public:
         TransformNode::render(a, out);
         if (!input(1)) return;
         ImagePtr src = a.fetch(input(0), a.region);
-        ImagePtr m = a.fetch(input(1), a.region);
-        const int mc = m->ch(resolveChannelName(params.str("mask_channel", "A")));
+        const MaskPlane mp = maskPlane(a.fetch(input(1), a.region), maskSetting(this));
+        const ImagePtr m = mp.img;
+        const int mc = mp.ch;
         const bool inv = params.flag("invert_mask", false);
         std::vector<int> map(out.nch());
         for (int c = 0; c < out.nch(); ++c) map[c] = src->ch(out.channels[c]);
@@ -1969,8 +1974,9 @@ public:
                     }
             }
         if (input(1)) {  // mask: back towards the input
-            ImagePtr m = a.fetch(input(1), a.region);
-            const int mc = m->ch(resolveChannelName(params.str("mask_channel", "A")));
+            const MaskPlane mp = maskPlane(a.fetch(input(1), a.region), maskSetting(this));
+            const ImagePtr m = mp.img;
+            const int mc = mp.ch;
             std::vector<int> smap(out.nch());
             for (int c = 0; c < out.nch(); ++c) smap[c] = src->ch(out.channels[c]);
             for (int y = out.bounds.y1; y < out.bounds.y2; ++y)

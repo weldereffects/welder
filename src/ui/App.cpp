@@ -407,7 +407,15 @@ void App::loadSettings() {
             askMatchProject = j.value("ask_match_project", askMatchProject);
             rightAnglePipes = j.value("graph_right_angle_pipes", rightAnglePipes);
             altDragCuts = j.value("graph_alt_drag_cuts", altDragCuts);
+            sidePorts = j.value("graph_side_ports", sidePorts);
+            graphSnapPx = std::clamp(j.value("graph_snap_px", graphSnapPx), 0.0f, 40.0f);
+            graphHorizontal = j.value("graph_horizontal", graphHorizontal);
+            curvedPipes = j.value("graph_curved_pipes", curvedPipes);
+            pipeChannels = j.value("graph_pipe_channels", pipeChannels);
+            nodeTimes = j.value("graph_node_times", nodeTimes);
             middleDragZooms = j.value("middle_drag_zooms", middleDragZooms);
+            nav3d = j.value("nav_3d", nav3d);
+            up3d = j.value("up_3d", up3d);
             autoProxy = j.value("viewer_auto_proxy", autoProxy);
             uncPaths = j.value("unc_paths", uncPaths);
             autosaveSecs = j.value("autosave_seconds", autosaveSecs);
@@ -472,7 +480,15 @@ void App::saveSettings() {
     j["ask_match_project"] = askMatchProject;
     j["graph_right_angle_pipes"] = rightAnglePipes;
     j["graph_alt_drag_cuts"] = altDragCuts;
+    j["graph_side_ports"] = sidePorts;
+    j["graph_snap_px"] = graphSnapPx;
+    j["graph_horizontal"] = graphHorizontal;
+    j["graph_curved_pipes"] = curvedPipes;
+    j["graph_pipe_channels"] = pipeChannels;
+    j["graph_node_times"] = nodeTimes;
     j["middle_drag_zooms"] = middleDragZooms;
+    j["nav_3d"] = nav3d;
+    j["up_3d"] = up3d;
     j["viewer_auto_proxy"] = autoProxy;
     j["unc_paths"] = uncPaths;
     j["autosave_seconds"] = autosaveSecs;
@@ -2805,6 +2821,8 @@ void App::startCameraSolve(const std::string& name) {
                  {"lens_mode", n->params.str("lens_mode", "none")},
                  {"k1", n->params.num("k1", 0, 0)},
                  {"k2", n->params.num("k2", 0, 0)}};
+    if (n->params.data.contains("links")) opts["links"] = n->params.data["links"];
+    if (n->params.data.contains("guides")) opts["guides"] = n->params.data["guides"];
     checkpoint();
     {
         std::lock_guard<std::mutex> l(trackM_);
@@ -2869,6 +2887,11 @@ void App::camSolveLoop(std::string name, json tracksJ, json opts, int w, int h) 
         o.lensMode = lm == "solve k1" ? "k1" : lm == "solve k1 k2" ? "k1k2" : lm == "known" ? "known" : "none";
         o.lens.k1 = opts.value("k1", 0.0);
         o.lens.k2 = opts.value("k2", 0.0);
+        if (opts.contains("links")) o.links = camsolve::linksFromJson(opts["links"]);
+        if (opts.contains("guides")) {
+            o.guideFocal = camsolve::focalFromGuides(camsolve::guidesFromJson(opts["guides"]), w, h, o.haperture);
+            if (o.guideFocal > 0 && o.focalMode == "unknown") say(name + ": the guides give a focal length of about " + std::to_string((int)std::lround(o.guideFocal)) + " mm; trying it first");
+        }
         o.cancelled = [this] { return trackCancel_.load(); };
         o.progress = [this](double t, const std::string& s) {
             {

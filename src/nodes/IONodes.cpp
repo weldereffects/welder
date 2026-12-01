@@ -191,7 +191,7 @@ public:
     std::optional<ExrHeader> peek(double frame, double scale) {
         auto ffo = fileFrame(frame);
         if (!ffo) return std::nullopt;
-        if (scale < 1.0 && !params.str("proxy", "").empty()) return std::nullopt;
+        if (scale < 1.0 && !params.str("proxy", "").empty() && params.str("proxy_use", "in proxy mode") != "never") return std::nullopt;
         const std::string p = path(*ffo);
         if (movie::isMoviePath(p)) return std::nullopt;
         std::string e = std::filesystem::path(p).extension().string();
@@ -238,7 +238,8 @@ public:
         int ff = *ffo;
         // proxy: a smaller file standing in when working below full size
         const std::string proxy = params.str("proxy", "");
-        const bool useProxy = scale < 1.0 && !proxy.empty();
+        // proxy_use "never": this Read always decodes the full file (scaled down in proxy mode)
+        const bool useProxy = scale < 1.0 && !proxy.empty() && params.str("proxy_use", "in proxy mode") != "never";
         std::string p = useProxy ? pathOf(proxy, ff) : path(ff);
         std::string ms = params.str("missing_frames", "error");
         {
@@ -725,11 +726,14 @@ public:
     void beginExecute(Engine&, double, double) override {
         session_ = true;
         movie_.reset();
+        movie2_.reset();
     }
     void finishExecute(bool) override {
         session_ = false;
         auto m = std::move(movie_);
         if (m) m->close();
+        auto m2 = std::move(movie2_);
+        if (m2) m2->close();
     }
 
     // the classic file type: picking one sets the file's extension; typing a file
@@ -796,26 +800,39 @@ public:
                 o.timecodeFps = md.value("fps", comp->fps);
             }
         }
-        if (!o.raw) {
-            bool fl = writesFloat(p, o);
-            std::string cs = params.str("colorspace", "default");
+        // Several outputs from one render: the main file, then "also_write" (another file: an EXR
+        // sequence and a QuickTime, say), each in its own colour encoding.
+        const std::string also = params.str("also_write", "");
+        const std::string p2 = also.empty() ? "" : comp->resolvePath(expandFramePattern(also, (int)std::floor(frame + 0.5)));
+        const Image base = p2.empty() ? Image() : sel;
+        auto encodeFor = [&](const std::string& path, Image& im, WriteOptions& wo, const std::string& csKnob) {
+            if (wo.raw) return;
+            bool fl = writesFloat(path, wo);
+            std::string cs = params.str(csKnob, "default");
             std::string working = color::workingOf(comp);
             if (cs == "default") cs = fl ? working : color::defaultIntegerSpace(comp);
             std::string err;
             auto t = color::convert(color::configOf(comp), working, cs, &err);
             if (!t) throw RenderError(name + ": " + err);
-            if (fl) color::apply(*t, sel, false);
-            else o.encode = [t](float* rgb, long n, int stride) { t->apply(rgb, n, stride); };
+            if (fl) color::apply(*t, im, false);
+            else wo.encode = [t](float* rgb, long n, int stride) { t->apply(rgb, n, stride); };
+        };
+        encodeFor(p, sel, o, "colorspace");
+        if (movie::isMoviePath(p)) writeMovie(p, sel, fmt, o, frame, movie_);
+        else writeImage(p, sel, fmt, o);
+        if (!p2.empty() && p2 != p) {
+            Image sel2 = base;
+            WriteOptions o2 = o;
+            o2.encode = nullptr;
+            encodeFor(p2, sel2, o2, "also_colorspace");
+            if (movie::isMoviePath(p2)) writeMovie(p2, sel2, fmt, o2, frame, movie2_);
+            else writeImage(p2, sel2, fmt, o2);
         }
-        if (movie::isMoviePath(p)) {
-            writeMovie(p, sel, fmt, o, frame);
-            return;
-        }
-        writeImage(p, sel, fmt, o);
+        if (!session_ && (movie_ || movie2_)) finishExecute(true);  // a lone frame: a one-frame movie
     }
 
 private:
-    std::unique_ptr<movie::Writer> movie_;
+    std::unique_ptr<movie::Writer> movie_, movie2_;
     bool session_ = false;
 
     // deep samples only go to EXR
@@ -827,7 +844,8 @@ private:
     }
     std::string lastType_, lastFile_;
 
-    void writeMovie(const std::string& p, const Image& sel, const Format& fmt, const WriteOptions& o, double frame) {
+    void writeMovie(const std::string& p, const Image& sel, const Format& fmt, const WriteOptions& o, double frame,
+                    std::unique_ptr<movie::Writer>& movie_) {
         bool alpha = sel.ch("A") >= 0;
         raster::Raster r = toRaster(sel, fmt, o, alpha, true);
         if (!movie_) {
@@ -851,7 +869,6 @@ private:
             movie_.reset();
             throw;
         }
-        if (!session_) finishExecute(true);  // a lone frame: a one-frame movie
     }
 };
 
