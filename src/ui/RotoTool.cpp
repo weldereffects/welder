@@ -1337,6 +1337,12 @@ Node* activeRoto(App& app) {
     return n && (rotoLike(n) || n->type == "SplineWarp" || n->type == "SplineFlow") ? n : nullptr;
 }
 
+// A RotoPaint's brush is picked: Q then hides the strokes and shapes but keeps painting (#20).
+bool rotoBrushActive(App& app, UiState& ui) {
+    Node* n = activeRoto(app);
+    return n && paintNode(n) && paintTool(ui.roto.tool);
+}
+
 void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1, const ViewXf& xf, bool hoveredIn) {
     bool hovered = hoveredIn;
     Node* n = activeRoto(app);
@@ -1408,7 +1414,7 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
     // click picks the group's tool; holding it, right-clicking it or clicking its corner arrow
     // opens the group's menu.
     bool overToolbar = false;
-    {
+    if (!r.bare) {  // (Q hid the overlays while painting: no toolbar, just the brush)
         static int menuGroup = -1;
         static ImVec2 menuAt;
         std::vector<int> groups = {0, 1, 2};
@@ -1501,7 +1507,7 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
     // and ahead (green), fading with distance
     std::set<int> selItems;
     for (auto& [s, p] : r.sel) selItems.insert(s);
-    if (r.onion) {
+    if (r.onion && !r.bare) {
         const int back = r.onionFrames, ahead = r.onionAfter < 0 ? r.onionFrames : r.onionAfter, step = std::max(1, r.onionStep);
         for (int k = -back * step; k <= ahead * step; k += step) {
             if (k == 0) continue;
@@ -1529,7 +1535,7 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
         ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows)) {
         hoverShape = shapeAtScreen(ds, ImGui::GetIO().MousePos);
     }
-    for (size_t i = 0; i < ds.size(); ++i) {
+    for (size_t i = 0; i < ds.size() && !r.bare; ++i) {  // (bare: the strokes and shapes hidden, #20)
         const Disp& d = ds[i];
         const bool sel = selItems.count((int)i) > 0;
         ImU32 col = !d.visible || !d.alive ? kHidden : sel ? kCurveSel : d.stroke ? kStroke : kCurve;

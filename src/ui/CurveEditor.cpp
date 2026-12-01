@@ -129,8 +129,21 @@ const json* shapeKeysCurve(const Comp& c, const CurveRef& r, bool dirty) {
     if (!shapeRef(r, i, key) || key != "points") return nullptr;
     json* it = shapeItem(c, r.node, i);
     if (!it) return nullptr;
-    const json anim = it->value("anim", json::array());
-    ShapeKeysBase& b = gShapeBase[r.node + "|" + r.param];
+    const std::string id = r.node + "|" + r.param;
+    json& slot = gShapeKeys[id];
+    // Once a UI frame is enough: the Dope Sheet asks for every key of every row, and the points'
+    // keys can hold every point of every key - copying and comparing them each time made playback
+    // crawl with a roto's keys on screen (#46).
+    static std::map<std::string, int> builtOn;
+    const int uiFrame = ImGui::GetFrameCount();
+    if (!dirty) {
+        auto bf = builtOn.find(id);
+        if (bf != builtOn.end() && bf->second == uiFrame) return &slot;
+        builtOn[id] = uiFrame;
+    }
+    static const json kNoKeys = json::array();
+    const json& anim = it->contains("anim") ? (*it)["anim"] : kNoKeys;
+    ShapeKeysBase& b = gShapeBase[id];
     if (anim != b.written) {  // changed elsewhere (or new): these keys are the base
         b.base = anim;
         b.written = anim;
@@ -141,7 +154,6 @@ const json* shapeKeysCurve(const Comp& c, const CurveRef& r, bool dirty) {
         auto m = b.from.find(f);
         cv["keys"].push_back({f, m != b.from.end() ? m->second : f});
     }
-    json& slot = gShapeKeys[r.node + "|" + r.param];
     if (!dirty || !gShapeDirty.count({r.node, r.param})) slot = cv;
     if (dirty) gShapeDirty.insert({r.node, r.param});
     return &slot;
@@ -759,7 +771,9 @@ void drawCurveEditor(App& app, UiState& ui) {
                     if (k < 0) return;
                     json& key = (*cv)["keys"][k];
                     json& o = keyOptsMut(key);
-                    bool broken = o.contains("l") && o.contains("r") && std::fabs(o["l"].get<double>() - o["r"].get<double>()) > 1e-12;
+                    // "b": broken by "break tangents" while both sides still have the same slope (#139)
+                    bool broken = o.value("b", false) ||
+                                  (o.contains("l") && o.contains("r") && std::fabs(o["l"].get<double>() - o["r"].get<double>()) > 1e-12);
                     if (breakT || broken) {
                         if (!o.contains("r")) o["r"] = params::keySlope(*cv, k, 1);
                         if (!o.contains("l")) o["l"] = params::keySlope(*cv, k, 0);
@@ -811,20 +825,24 @@ void drawCurveEditor(App& app, UiState& ui) {
                     o["i"] = "user";
                     o["r"] = 0.0;
                     o.erase("l");
+                    o.erase("b");
                 } else if (mode == "break") {
                     o["r"] = params::keySlope(*cv, i, 1);
                     o["l"] = params::keySlope(*cv, i, 0);
                     o["i"] = "user";
+                    o["b"] = true;  // each handle now moves on its own, even before the slopes differ
                 } else if (mode == "unify") {
                     double s = 0.5 * (params::keySlope(*cv, i, 1) + params::keySlope(*cv, i, 0));
                     o["r"] = s;
                     o.erase("l");
+                    o.erase("b");
                 } else {
                     o["i"] = mode;
                     o.erase("l");
                     o.erase("r");
                     o.erase("lw");
                     o.erase("rw");
+                    o.erase("b");
                 }
                 if (o.empty()) (*cv)["keys"][i].erase(2);
             }

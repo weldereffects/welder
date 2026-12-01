@@ -257,6 +257,7 @@ struct RotoState {
     bool timelineSelOnly = false;  // the timeline marks only the selected shapes' keys  // frames ahead (-1: as many as back), every Nth frame
     bool featherLink = true;            // moving a point takes its feather point with it
     bool labelPoints = false, hideCurves = false, hidePoints = false, hideJack = false, hideJackOnMove = false;
+    bool bare = false;  // set by the viewer: Q hid the overlays while a brush is picked - paint on, nothing else drawn (#20)
     std::set<std::pair<int, int>> fsel; // selected feather points (Select Feather Points)
     int flyGroup = -1;                  // toolbar: the group being pressed (held: its menu opens)
     double flyPress = 0;
@@ -760,6 +761,7 @@ void drawTrackerPanel(App& app, UiState& ui, Node* n);
 // Bake a Tracker's match-move into keys (exports and roto shapes).
 std::vector<std::pair<double, json>> trackerMatchMove(Node* tracker, double ref);
 void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1, const ViewXf& xf, bool hovered);
+bool rotoBrushActive(App& app, UiState& ui);  // a RotoPaint's brush is the roto tool
 bool rotoHotkeys(App& app, UiState& ui);
 // The viewer's roto tool settings row (new shapes' colour / blend / opacity / lifetime, onion skin,
 // what's shown, lock / keys for the selection), under the viewer toolbar while a Roto is open.

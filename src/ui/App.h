@@ -155,7 +155,7 @@ public:
     uint64_t compLoads = 0;   // bumps when a comp is opened or a new one started (Python callbacks)
     uint64_t compSaves = 0;   // bumps on each save
     // Record the current state for undo (call at the start of a gesture).
-    void checkpoint();
+    void checkpoint(bool viewerPipes = false);  // viewerPipes: undoing it re-routes the viewers too (#46)
     // The same in two halves, for changes that come in over time (a Python script): the state
     // before, then once it is over, one undo step back to it.
     std::string undoState() const { return snapshot(); }

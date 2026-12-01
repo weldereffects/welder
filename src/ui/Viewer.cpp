@@ -1254,16 +1254,20 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     // Q hid the overlays, and with them the viewer tools: a click in the viewer while a tool node's
     // panel is showing (Roto, Tracker, Transform, any node with handles) brings them back, and the
     // click goes on to the tool (it was a roto that "wouldn't draw", a handle that wasn't there).
-    if (active && !v.overlays && v.hovered && !pk.active && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::GetIO().KeyAlt)
+    // A RotoPaint brush is the exception: Q hides the strokes and shapes, and painting goes on (#20).
+    const bool bareRoto = active && !v.overlays && rotoBrushActive(app, ui);
+    if (active && !v.overlays && !bareRoto && v.hovered && !pk.active && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+        !ImGui::GetIO().KeyAlt)
         if (Node* tn = activeToolNode(app)) {
             v.overlays = true;
             app.message("viewer overlays back on for " + tn->name + " (Q hides them)");
         }
     // Roto shapes and tools (when a Roto node's properties are open): in the active viewer.
     if (!active) {
-    } else if (v.overlays) {
+    } else if (v.overlays || bareRoto) {
         ViewXf xf{center, v.pan, v.zoom, vpar};
         ui.viewerImage = {res.image && v.tex && !v.texBounds.empty() ? v.tex : 0u, v.texBounds, v.texScale, dp};
+        ui.roto.bare = !v.overlays;
         drawRotoViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
     }
     if (v.overlays) {
@@ -1305,7 +1309,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
         drawCamTrackerViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
     }
     if (!v.overlays && !cinema) {  // Q hid the shapes and handles: say so, so a tool that ignores clicks isn't a mystery
-        const char* t = "overlays off [Q]";
+        const char* t = bareRoto ? "strokes hidden [Q]  -  painting on" : "overlays off [Q]";
         ImVec2 ts = ImGui::CalcTextSize(t);
         dl->AddText(ImVec2(p1.x - ts.x - 10, p1.y - ts.y - 8), IM_COL32(200, 200, 200, 150), t);
     }

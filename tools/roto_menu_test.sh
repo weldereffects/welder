@@ -57,4 +57,13 @@ ok = sorted(keys) == [1, 10, 20] and [p[:2] for p in keys[10]] == [p[:2] for p i
 if not ok: print("     keys:", keys)
 sys.exit(0 if ok else 1)
 PY'
+
+# RotoPaint: Q with a brush picked hides the strokes and shapes, and painting goes on (#20)
+cat > "$WORK/sq.weld" <<'JSON'
+{"strata": 1, "format": {"width": 1920, "height": 1080}, "frame_range": [1, 1], "fps": 24,
+ "nodes": [{"name": "Bg", "type": "Constant", "params": {"color": [0.1, 0.1, 0.1, 1]}},
+           {"name": "Roto1", "type": "RotoPaint", "inputs": ["Bg"], "params": {"shapes": []}}]}
+JSON
+out=$(run "at=1000,560;rototool=Brush;key=q;drag=500,400,700,450;drag=500,500,700,550;shapejson=Roto1" bare)
+ok "strokes hidden with Q: still paints" 'python3 -c "import json,sys; sys.exit(0 if len(json.loads(sys.argv[1]))==2 else 1)" "$(echo "$out" | grep shapejson | cut -d" " -f3-)"'
 exit $fail

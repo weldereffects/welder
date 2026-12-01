@@ -3314,6 +3314,34 @@ int main(int argc, char** argv) {
         CHECK(at(250, 300 + 40) < 0.01f);  // (a lump here before)
     });
 
+    test("roto: per-point feather has no half-alpha seam at the inner curve (#161)", [] {
+        // a square feathered 20 px inwards (and, second pass, outwards) at every point: going in from
+        // outside, alpha only ever rises - no darker line where the ramp meets the solid inside
+        for (double dir : {-1.0, 1.0}) {
+            roto::Pts pts = roto::rectangle(100.3, 100.3, 300.7, 300.7);
+            const double c = 200.5;
+            for (auto& p : pts) {
+                p.fx = (p.x < c ? -1 : 1) * 20 * dir;
+                p.fy = (p.y < c ? -1 : 1) * 20 * dir;
+            }
+            roto::Region rg{0, 0, 400, 400};
+            std::vector<float> cov;
+            roto::rasterizeShape(pts, 1.0, rg, 0, 1, cov);
+            auto at = [&](int x, int y) { return cov[(size_t)y * 400 + x]; };
+            for (int y : {150, 200, 251}) {
+                float prev = 0;
+                bool ok = true;
+                for (int x = 40; x <= 200; ++x) {
+                    if (at(x, y) < prev - 0.02f) ok = false;
+                    prev = std::max(prev, at(x, y));
+                }
+                CHECK(ok);
+            }
+            CHECK(at(200, 200) > 0.99f);
+            CHECK(at(60, 200) < 0.01f);
+        }
+    });
+
     test("cache respects its byte budget", [] {
         auto c = comp(json::array({{{"name", "P"}, {"type", "TestPattern"}}}), 512, 512);
         EngineOptions o;
@@ -4180,6 +4208,26 @@ int main(int argc, char** argv) {
                 if (rep) CHECK_NEAR(px(img, 5, 5, "A"), 0, 1e-6);  // outside the stroke: nothing
             }
         }
+    });
+
+    test("rotopaint: replace with an alpha is the painted picture, premultiplied (#20)", [] {
+        // a red paint stroke, then a dodge stroke over it: the dodge works on the red (the painted
+        // picture), not on the grey input, and outside the strokes everything is 0
+        json paint = {{"name", "P1"}, {"kind", "stroke"}, {"tool", "paint"}, {"size", 12}, {"hardness", 0.95},
+                      {"color", {1, 0, 0, 1}}, {"points", {{20, 24, 1}, {40, 24, 1}}}};
+        json dodge = {{"name", "D1"}, {"kind", "stroke"}, {"tool", "dodge"}, {"size", 12}, {"hardness", 0.95}, {"effect", 1.0},
+                      {"points", {{20, 24, 1}, {40, 24, 1}}}};
+        auto c = comp(json::array({
+            {{"name", "K"}, {"type", "Constant"}, {"params", {{"color", {0.4, 0.4, 0.4, 1}}}}},
+            {{"name", "RP"}, {"type", "RotoPaint"}, {"inputs", {"K"}},
+             {"params", {{"replace", true}, {"output", "rgba"}, {"shapes", json::array({paint, dodge})}}}},
+        }), 64, 48);
+        auto img = render(*c, "RP");
+        CHECK(px(img, 30, 24, "R") > 1.2f);  // red, dodged (was 0.6: the grey input dodged)
+        CHECK_NEAR(px(img, 30, 24, "G"), 0, 1e-4);
+        CHECK(px(img, 30, 24, "A") > 0.9f);
+        CHECK_NEAR(px(img, 5, 5, "R"), 0, 1e-6);
+        CHECK_NEAR(px(img, 5, 5, "A"), 0, 1e-6);
     });
 
     test("Keyer: the default range keys luminance, not a solid white alpha (#31)", [] {

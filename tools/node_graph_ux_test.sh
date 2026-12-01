@@ -64,4 +64,19 @@ ok "nudged a little: it stays on the corner" '[ "$(echo "$out" | grep "pos Dot1"
 out=$(run "alt=1;gstroke=20,100,80,100,80,160,320,160;alt=0;inputs=M;key=ctrl+z;inputs=M" cut)
 ok "the stroke cuts the pipes it crosses, only those" '[ "$(echo "$out" | grep "inputs M" | head -1)" = "KEYS inputs M: B=- A=Fg" ]'
 ok "one undo brings both back" '[ "$(echo "$out" | grep "inputs M" | tail -1)" = "KEYS inputs M: B=Bg A=Fg mask=Mk" ]'
+
+# Cutting viewers' pipes: undo puts them back (#46; undo otherwise leaves the viewers' routing alone)
+cat > "$WORK/comp.weld" <<'JSON'
+{"strata": 1, "format": {"width": 640, "height": 360}, "frame_range": [1, 1], "fps": 24,
+ "nodes": [
+  {"name": "Bg", "type": "Constant", "params": {"color": [0.2, 0.2, 0.2, 1]}, "ui": {"x": 0, "y": 0}},
+  {"name": "G", "type": "Grade", "inputs": ["Bg"], "params": {}, "ui": {"x": 0, "y": 200}},
+  {"name": "V", "type": "Viewer", "inputs": ["G", "Bg"], "params": {}, "ui": {"x": 0, "y": 420}},
+  {"name": "V2", "type": "Viewer", "inputs": ["G"], "params": {}, "ui": {"x": 300, "y": 420}}
+ ]}
+JSON
+out=$(run "alt=1;gstroke=-200,330,600,330;alt=0;inputs=V;key=ctrl+z;inputs=V;inputs=V2;key=ctrl+y;inputs=V" viewercut)
+ok "the stroke cuts the viewers' pipes" '[ "$(echo "$out" | grep "inputs V:" | sed -n 1p)" = "KEYS inputs V:" ]'
+ok "undo brings the viewers' pipes back" '[ "$(echo "$out" | grep "inputs V:" | sed -n 2p)" = "KEYS inputs V: 1=G 2=Bg" ] && echo "$out" | grep -q "inputs V2: 1=G"'
+ok "redo cuts them again" '[ "$(echo "$out" | grep "inputs V:" | sed -n 3p)" = "KEYS inputs V:" ]'
 exit $fail
