@@ -580,16 +580,24 @@ double smooth01(double t, double falloff, int type = kFeatherSmooth) {
     return falloff != 1.0 && falloff > 0 ? std::pow(s, falloff) : s;
 }
 
-// Triangle with per-vertex alpha, max-composited into cov.
+// Triangle with per-vertex alpha, max-composited into cov. Pixels whose centre is up to `reach`
+// pixels outside the triangle get the alpha carried on past its edge (clamped to 0..1), so a ramp
+// that meets the anti-aliased inside of the shape at full alpha has no half-covered seam (#161).
 void rasterTriangle(const V2& p0, const V2& p1, const V2& p2, double a0, double a1, double a2, const Region& r,
-                    double falloff, std::vector<float>& cov, int type) {
+                    double falloff, std::vector<float>& cov, int type, double reach = 0.0) {
     double area = (p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y);
     if (std::fabs(area) < 1e-9) return;
-    int x1 = std::max(r.x1, (int)std::floor(std::min({p0.x, p1.x, p2.x})));
-    int x2 = std::min(r.x2, (int)std::ceil(std::max({p0.x, p1.x, p2.x})) + 1);
-    int y1 = std::max(r.y1, (int)std::floor(std::min({p0.y, p1.y, p2.y})));
-    int y2 = std::min(r.y2, (int)std::ceil(std::max({p0.y, p1.y, p2.y})) + 1);
+    const int pad = reach > 0 ? (int)std::ceil(reach) : 0;
+    int x1 = std::max(r.x1, (int)std::floor(std::min({p0.x, p1.x, p2.x})) - pad);
+    int x2 = std::min(r.x2, (int)std::ceil(std::max({p0.x, p1.x, p2.x})) + 1 + pad);
+    int y1 = std::max(r.y1, (int)std::floor(std::min({p0.y, p1.y, p2.y})) - pad);
+    int y2 = std::min(r.y2, (int)std::ceil(std::max({p0.y, p1.y, p2.y})) + 1 + pad);
     const int W = r.x2 - r.x1;
+    // A barycentric weight of -t is t times the opposite vertex's height outside that edge.
+    const double aa = std::fabs(area);
+    const double h0 = aa / std::max(1e-12, std::hypot(p2.x - p1.x, p2.y - p1.y));
+    const double h1 = aa / std::max(1e-12, std::hypot(p0.x - p2.x, p0.y - p2.y));
+    const double h2 = aa / std::max(1e-12, std::hypot(p1.x - p0.x, p1.y - p0.y));
     for (int y = y1; y < y2; ++y) {
         double cy = y + 0.5;
         for (int x = x1; x < x2; ++x) {
@@ -597,7 +605,11 @@ void rasterTriangle(const V2& p0, const V2& p1, const V2& p2, double a0, double 
             double w0 = ((p1.x - cx) * (p2.y - cy) - (p2.x - cx) * (p1.y - cy)) / area;
             double w1 = ((p2.x - cx) * (p0.y - cy) - (p0.x - cx) * (p2.y - cy)) / area;
             double w2 = 1 - w0 - w1;
-            if (w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9) continue;
+            if (w0 < -1e-9 || w1 < -1e-9 || w2 < -1e-9) {
+                if (reach <= 0) continue;
+                const double out = std::max({-w0 * h0, -w1 * h1, -w2 * h2});
+                if (out > reach) continue;
+            }
             float v = (float)smooth01(w0 * a0 + w1 * a1 + w2 * a2, falloff, type);
             float& o = cov[(size_t)(y - r.y1) * W + (x - r.x1)];
             o = std::max(o, v);
@@ -802,8 +814,10 @@ void rasterizeShape(const Pts& curve, double scale, const Region& r, double feat
         // Skip slivers where the feather hasn't moved (nothing to ramp).
         if (std::hypot(mp[k].x - fp[k].x, mp[k].y - fp[k].y) < 0.05 && std::hypot(mp[k2].x - fp[k2].x, mp[k2].y - fp[k2].y) < 0.05)
             continue;
-        rasterTriangle(mp[k], mp[k2], fp[k2], a0, a1, 1 - a1, r, falloff, cov, type);
-        rasterTriangle(mp[k], fp[k2], fp[k], a0, 1 - a1, 1 - a0, r, falloff, cov, type);
+        // Carried on 0.75 px: the ramp reaches 1 where it meets the inner curve, whose own
+        // anti-aliased edge would otherwise leave a thin half-alpha line there (#161).
+        rasterTriangle(mp[k], mp[k2], fp[k2], a0, a1, 1 - a1, r, falloff, cov, type, 0.75);
+        rasterTriangle(mp[k], fp[k2], fp[k], a0, 1 - a1, 1 - a0, r, falloff, cov, type, 0.75);
     }
 }
 
@@ -1227,9 +1241,10 @@ public:
             std::vector<float> zero(out.channels.size(), 0.0f);
             out.fill(zero.data());
         }
+        const bool surface = surfaceReplace();
         if (params.flag("replace", false))  // the output channels start empty: only the shapes are in them
             for (const auto& o : outChannels())
-                if (int k = out.ch(o); k >= 0)
+                if (int k = out.ch(o); k >= 0 && (!surface || o == "A"))  // (painted surface: the alpha only)
                     for (int y = R.y1; y < R.y2; ++y) {
                         float* p = out.row(y);
                         for (int x = 0; x < R.width(); ++x) p[(size_t)x * out.nch() + k] = 0.0f;
@@ -1251,6 +1266,17 @@ public:
                 for (size_t i = 0; i < acc.size(); ++i) acc[i] += tmp.data[i];
             }
             for (size_t i = 0; i < acc.size(); ++i) out.data[i] = (float)(acc[i] / times.size());
+        }
+        if (surface) {  // the painted picture premultiplied by the strokes' (and shapes') alpha (#20)
+            const int iA = out.ch("A"), nch = out.nch(), W = R.width();
+            std::vector<int> ks;
+            for (const auto& o : outChannels())
+                if (o != "A" && out.ch(o) >= 0) ks.push_back(out.ch(o));
+            for (int y = R.y1; y < R.y2; ++y) {
+                float* p = out.row(y);
+                for (int x = 0; x < W; ++x, p += nch)
+                    for (int k : ks) p[k] *= p[iA];
+            }
         }
         // clip to: outside it the output channels are what came in
         const std::string clip = params.str("clip_to", "no clip");
@@ -1289,6 +1315,16 @@ public:
 
 private:
     bool paint_;
+
+    // RotoPaint with "replace" and an alpha in its output: the strokes work on the painted picture
+    // (the input, with every stroke before them), and what comes out is that picture premultiplied
+    // by the strokes' alpha - a clone, blur or smear patch with its own alpha, ready to merge over
+    // the plate (#20). (Without an alpha, "replace" keeps its old meaning: only the strokes.)
+    bool surfaceReplace() const {
+        if (!paint_ || !params.flag("replace", false)) return false;
+        const auto outs = outChannels();
+        return outs.size() > 1 && std::find(outs.begin(), outs.end(), "A") != outs.end();
+    }
 
     // ---- what a frame draws, worked out once and shared by all its tiles: which items are shown,
     // and each stroke's points (through its transforms) and bounds in pixels at the render scale.
@@ -1596,10 +1632,12 @@ private:
         const auto& pts = draw.pts;
         const roto::Brush brush = roto::brushOf(s);
         const int iA = img.ch("A");
-        // Every stroke has an alpha, as paint does (#20): its coverage. With "replace" the output starts
-        // empty, so the tools that work on the picture (blur, smear, dodge...) take it from the input,
-        // and the result is the stroke alone, premultiplied, ready to merge over the plate.
-        const bool replaced = params.flag("replace", false);
+        // Every stroke has an alpha, as paint does (#20): its coverage. With "replace" and no alpha out,
+        // the output starts empty, so the tools that work on the picture (blur, smear, dodge...) take it
+        // from the input. With an alpha out, they work on the painted picture as usual, and render()
+        // premultiplies the result by the alpha (surfaceReplace).
+        const bool surface = surfaceReplace();
+        const bool replaced = params.flag("replace", false) && !surface;
         auto under = [&](int k, int x, int y, float here) {  // what the tool works on at a pixel
             if (!replaced) return here;
             const int bc = bg ? bg->ch(img.channels[k]) : -1;
@@ -1730,7 +1768,7 @@ private:
                     const float here = under(k, px, y, p[k]);
                     if (tool == "eraser") {  // back to the input (replace: to nothing)
                         int bc = bg ? bg->ch(chn) : -1;
-                        src = !replaced && bc >= 0 && bg->bounds.contains(px, y) ? bg->at(px, y, bc) : 0.0f;
+                        src = !replaced && !(surface && alpha) && bc >= 0 && bg->bounds.contains(px, y) ? bg->at(px, y, bc) : 0.0f;
                     } else if (alpha && tool != "paint") {
                         src = 1.0f;  // (the stroke's coverage, as paint's: also a clone of an RGB plate read with alpha 0)
                     } else if (tool == "clone" || tool == "reveal") {

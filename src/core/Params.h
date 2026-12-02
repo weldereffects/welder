@@ -49,7 +49,7 @@ inline ExprHook& linkHook() {
 //        "smooth", or "user": Hermite with the key's own slopes), overriding
 //        the curve's "interp";
 //   "r" / "l": out / in slope in value per frame ("l" defaults to "r"; both
-//        set and different = broken tangents);
+//        set and different, or "b": true from "break tangents" = broken tangents);
 //   "rw" / "lw": out / in handle length in frames (a weighted Bezier tangent, #139); without
 //        them a handle is a third of its segment, which is the same curve as Hermite.
 // Smooth slopes come from the neighbouring keys (Catmull-Rom).

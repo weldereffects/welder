@@ -2973,7 +2973,7 @@ void drawNodeGraph(App& app, UiState& ui) {
             const Pipe* pp = pipeAt(io.MousePos, 8.0f, nullptr, nullptr);
             const std::string dst = pp->dst->name, srcN = pp->src->name;
             const int in = pp->input;
-            app.checkpoint();
+            app.checkpoint(pp->dst->type == "Viewer");
             app.edit([dst, in](Comp& c) {
                 if (Node* d = c.find(dst)) c.setInput(d, in, nullptr);
             });
@@ -3056,8 +3056,12 @@ void drawNodeGraph(App& app, UiState& ui) {
                 g.drag = GraphState::Drag::None;
                 if (!cut.empty()) {
                     std::vector<std::pair<std::string, int>> ends;
-                    for (const Pipe* pp : cut) ends.push_back({pp->dst->name, pp->input});
-                    app.checkpoint();
+                    bool viewerPipe = false;
+                    for (const Pipe* pp : cut) {
+                        ends.push_back({pp->dst->name, pp->input});
+                        viewerPipe = viewerPipe || pp->dst->type == "Viewer";
+                    }
+                    app.checkpoint(viewerPipe);
                     app.edit([ends](Comp& c) {
                         for (auto& [dst, in] : ends)
                             if (Node* d = c.find(dst)) c.setInput(d, in, nullptr);
@@ -3370,7 +3374,7 @@ void drawNodeGraph(App& app, UiState& ui) {
                 bool fromInput = g.drag == GraphState::Drag::FromInput;
                 bool hadInput = fromInput && n->input(idx);
                 if (fromInput && (!tn.empty() || hadInput)) {
-                    app.checkpoint();
+                    app.checkpoint(n->type == "Viewer");
                     app.edit([&app, nn, tn, idx](Comp& c) {
                         std::string err;
                         Node* dst = c.find(nn);
@@ -3399,7 +3403,7 @@ void drawNodeGraph(App& app, UiState& ui) {
                         for (int k = 0; k < maxIn; ++k)
                             if (!target->input(k) && target->inputLabel(k) != "mask") { slot = k; break; }
                     }
-                    app.checkpoint();
+                    app.checkpoint(target->type == "Viewer");
                     app.edit([&app, nn, tn, slot](Comp& c) {
                         std::string err;
                         Node* dst = c.find(tn);

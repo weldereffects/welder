@@ -562,9 +562,15 @@ void App::edit(std::function<void(Comp&)> fn) {
 
 std::string App::snapshot() const { return comp ? comp->toJson().dump() : "{}"; }
 
-void App::restore(const std::string& snap) {
+// An undo step made by a graph edit of a viewer's pipes (cut, disconnect, connect) is marked, so
+// undoing it puts those pipes back too (#46); other steps leave the viewers' routing alone.
+static const char kViewerPipesMark = '\x01';
+
+void App::restore(const std::string& snapIn) {
+    const bool viewerPipes = !snapIn.empty() && snapIn[0] == kViewerPipesMark;
+    const std::string snap = viewerPipes ? snapIn.substr(1) : snapIn;
     std::string keepView = viewed;
-    edit([this, snap, keepView](Comp&) {
+    edit([this, snap, keepView, viewerPipes](Comp&) {
         // Undo / redo don't re-route the viewers (as in the classic apps): their pipes, A / B and
         // wipe come back as they are now, and a viewer made since stays.
         struct Kept {
@@ -591,6 +597,7 @@ void App::restore(const std::string& snap) {
                 }
             }
             v->params.data = k.params;
+            if (viewerPipes) continue;  // (this step's own viewer pipes come back as they were)
             for (int i = 0; i < 10; ++i) {
                 Node* src = i < (int)k.ins.size() && !k.ins[i].empty() ? c->find(k.ins[i]) : nullptr;
                 c->setInput(v, i, src);
@@ -610,8 +617,8 @@ void App::restore(const std::string& snap) {
     });
 }
 
-void App::checkpoint() {
-    undo_.push_back(snapshot());
+void App::checkpoint(bool viewerPipes) {
+    undo_.push_back(viewerPipes ? kViewerPipesMark + snapshot() : snapshot());
     if (undo_.size() > 100) undo_.erase(undo_.begin());
     redo_.clear();
     dirty = true;
@@ -626,8 +633,8 @@ void App::pushUndoState(const std::string& before) {
 
 void App::undo() {
     if (undo_.empty()) return;
-    redo_.push_back(snapshot());
     std::string s = undo_.back();
+    redo_.push_back(!s.empty() && s[0] == kViewerPipesMark ? kViewerPipesMark + snapshot() : snapshot());
     undo_.pop_back();
     restore(s);
     message("undo");
@@ -635,8 +642,8 @@ void App::undo() {
 
 void App::redo() {
     if (redo_.empty()) return;
-    undo_.push_back(snapshot());
     std::string s = redo_.back();
+    undo_.push_back(!s.empty() && s[0] == kViewerPipesMark ? kViewerPipesMark + snapshot() : snapshot());
     redo_.pop_back();
     restore(s);
     message("redo");
