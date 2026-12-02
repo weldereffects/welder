@@ -2140,6 +2140,9 @@ std::vector<NodeDef> build() {
     d.push_back({"Scene3D", "3D",
                  {Width(C("camera_from", "camera", "auto", {"auto", "input", "imported"}), 100),
                   Same(Btn("scene3d_import", "import FBX / Alembic...", "Read a tracked camera and its points from an .fbx or .abc file into this node")),
+                  Same(Btn("abc_export", "export Alembic...",
+                           "Write the camera, the cards and the points (and any geometry feeding this node) to an .abc file, Y up, "
+                           "for Nuke, Maya, Houdini or Blender")),
                   InfoRow("scene3d", "scene"), Div("Imported camera"),
                   XYZ("translate", "translate", json::array({0, 0, 0}), -100, 100), XYZ("rotate", "rotate", json::array({0, 0, 0}), -180, 180),
                   C("rot_order", "rotation order", "ZXY", rotOrders), F("focal", "focal length", 50, 5, 300, "mm"),
@@ -2148,7 +2151,8 @@ std::vector<NodeDef> build() {
                   F("far", "far", 10000, 1, 1e6)},
                  "A tracked camera, its point cloud and named cards on the shot's surfaces. Connect a solved CameraTracker or a "
                  "Camera to 'cam', or import an FBX / Alembic camera. In the 3D viewer (Tab) select points (P), drag a card on "
-                 "their plane (C), and move it with W / E / R (L toggles world / local). Feed it to CardTransform's 'scene' input."});
+                 "their plane (C), and move it with W / E / R (L toggles world / local). Feed it to CardTransform's 'scene' input. "
+                 "export Alembic writes the camera, cards and points to an .abc file for other 3D apps."});
     d.push_back({"VanishingCamera", "3D",
                  {InfoRow("vanishcam", "camera"),
                   Div("Lines"),
@@ -2176,7 +2180,10 @@ std::vector<NodeDef> build() {
                   Div("Overlay"), B("show_grid", "ground grid", true), F("grid_size", "grid cell", 1, 0.01, 100, "scene units"),
                   Div("Export"),
                   Btn("vcam_camera", "Camera node", "A Camera node with this camera baked in (for export, or to animate from)"),
-                  Same(Btn("vcam_scene3d", "Scene3D with a floor card", "A Scene3D on this camera with a card lying on the ground at the origin"))},
+                  Same(Btn("vcam_scene3d", "Scene3D with a floor card", "A Scene3D on this camera with a card lying on the ground at the origin")),
+                  Btn("abc_export", "Alembic (.abc)...",
+                      "Write this camera, with the cards and points of every Scene3D built on it, to an .abc file (Y up) for Nuke, "
+                      "Maya, Houdini or Blender")},
                  "A camera solved from lines drawn on a still along the scene's axes - floor edges, a building's corners. Drag lines in "
                  "the viewer (red X, green Y up, blue Z), drag the origin cross onto the ground, set the scale. Feed it to Scene3D's cam input, "
                  "Card3D or ScanlineRender like a Camera."});

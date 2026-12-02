@@ -1984,6 +1984,13 @@ int main(int argc, char** argv) {
                     vanishCamButton(app, vn, "vcam_scene3d");
                 }
             }
+            if (frameCount == start + per * (int)items.size() + 15) {  // STRATA_TEST_VANISH_ABC=<file>: the Alembic export
+                if (const char* abc = std::getenv("STRATA_TEST_VANISH_ABC"); abc && *abc && vn) {
+                    const bool ok = exportAlembicTo(app, vn, abc);
+                    std::printf("VANISH abc %s %s\n", ok ? "wrote" : "failed", app.status.c_str());
+                    std::fflush(stdout);
+                }
+            }
             if (frameCount == start + per * (int)items.size() + 20 && std::getenv("STRATA_TEST_VANISH_EXPORT"))
                 for (auto& n : app.comp->nodes) {
                     if (n->type == "Camera") std::printf("VANISH export %s %s\n", n->name.c_str(), n->params.data.dump().c_str());

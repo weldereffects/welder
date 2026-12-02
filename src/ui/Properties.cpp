@@ -16,6 +16,7 @@
 #include "nodes/Geo.h"
 #include "nodes/Scene3D.h"
 #include "nodes/SceneImport.h"
+#include "nodes/AbcExport.h"
 #include "nodes/MLNodes.h"
 #include "nodes/TrackMaskScene.h"
 #include "nodes/NodeUtils.h"
@@ -40,6 +41,35 @@ json slateTexts(Node* n);  // nodes/SlateNode.cpp
 }
 
 namespace strata::ui {
+
+bool exportAlembicTo(App& app, Node* n, const std::string& path0) {
+    if (!n || !app.comp) return false;
+    const std::string name = n->name;
+    std::string path = path0;
+    if (path.size() < 4 || path.substr(path.size() - 4) != ".abc") path += ".abc";
+    Comp& comp = *app.comp;
+    abcexport::Scene s = abcexport::gather(comp, abcexport::exportRoots(comp, n), comp.firstFrame, comp.lastFrame, &app.uiEngine());
+    if (s.cameras.empty() && s.meshes.empty() && s.points.empty()) {
+        app.message(name + ": nothing 3D to export");
+        return false;
+    }
+    std::string err;
+    if (!abcexport::write(path, s, &err)) {
+        app.message(name + ": " + err);
+        return false;
+    }
+    app.message(name + ": wrote " + path + " (" + s.summary() + ", Y up)");
+    return true;
+}
+
+void exportAlembic(App& app, UiState& ui, Node* n) {
+    if (!n) return;
+    const std::string name = n->name;
+    App* a = &app;
+    openFileDialog(ui, "Export Alembic (.abc)", true, {".abc"}, [a, name](const std::string& path) {
+        if (Node* x = a->node(name)) exportAlembicTo(*a, x, path);
+    });
+}
 
 ImVec2 gTestKnobPos(-1, -1);  // STRATA_TEST_ALTKEY: the knob's value box on screen
 
@@ -3358,6 +3388,10 @@ void buttonAction(Ctx& c, const std::string& action) {
             });
             a->message(nm + ": imported " + pj.value("import_info", std::string()));
         });
+        return;
+    }
+    if (action == "abc_export") {  // Scene3D / VanishingCamera: the scene and camera as Alembic
+        exportAlembic(c.app, c.ui, c.node);
         return;
     }
     if (action == "reflink_this_frame") {  // ReferenceLink: the frame being viewed is the reference

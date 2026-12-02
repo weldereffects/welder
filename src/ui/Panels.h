@@ -789,6 +789,10 @@ void openFileDialog(UiState& ui, const std::string& title, bool saving, std::vec
 void openFolderDialog(UiState& ui, const std::string& title, std::function<void(const std::string&)> onOk,
                       const std::string& startDir = "");
 void drawFileDialog(App& app, UiState& ui);
+// Asks for an .abc path and writes the node's 3D (Scene3D, VanishingCamera, CameraTracker...) there.
+void exportAlembic(App& app, UiState& ui, Node* n);
+// The same without the dialog (".abc" added when missing); false (with a message) when nothing was written.
+bool exportAlembicTo(App& app, Node* n, const std::string& path);
 // Render > Render (F5) / Render Selected (F7) / a Write's Render button: the classic Render dialog.
 void openRenderDialog(App& app, UiState& ui, bool selectedOnly, std::vector<std::string> writes = {});
 void testSelectInBrowser(const std::string& name);

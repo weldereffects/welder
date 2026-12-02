@@ -1048,6 +1048,10 @@ void drawCamTrackerPanel(App& app, UiState& ui, Node* n) {
     double fps = app.comp->fps;
     if (ImGui::Button("Blender .py")) saveAs("Export camera (Blender)", ".py", [sp, name, fps] { return camexport::blender(*sp, name, fps); });
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("A script that builds the camera and the point cloud: Blender > Scripting > Open > Run Script");
+    ImGui::SameLine();
+    if (ImGui::Button(".abc")) exportAlembic(app, ui, n);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Alembic: the animated camera and the point cloud (with the cards of any Scene3D built on this tracker), Y up");
     ImGui::EndDisabled();
 }
 

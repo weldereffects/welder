@@ -47,6 +47,9 @@
 #include "core/HalfImage.h"
 #include "nodes/Rife.h"
 #include "nodes/CamExport.h"
+#include "nodes/AbcExport.h"
+#include <Alembic/AbcCoreOgawa/All.h>
+#include <Alembic/AbcGeom/All.h>
 #include "nodes/Geo.h"
 #include "nodes/Scene3D.h"
 #include "nodes/VanishCam.h"
@@ -5164,6 +5167,98 @@ int main(int argc, char** argv) {
             CHECK(kc && cam->project(V3(0.3, 0.2, -0.4), 64, 48, u1, v1) && kc->project(V3(0.3, 0.2, -0.4), 64, 48, u2, v2));
             CHECK(std::fabs(u1 - u2) < 1e-3 && std::fabs(v1 - v2) < 1e-3);
         }
+    });
+
+    test("Alembic export: VanishingCamera + Scene3D cards, read back", [] {
+        using cam3d::V3;
+        namespace AG = Alembic::AbcGeom;
+        json p = vanish::starterLines(64, 48);
+        p["image_size"] = {64, 48};
+        json sp = json::object();
+        scene3d::writeCard(sp, "Floor", V3(0, 0, 0), V3(-90, 0, 0), 4, 4);
+        scene3d::writeCard(sp, "Wall", V3(0, 1, -2), V3(0, 0, 0), 2, 1);
+        sp["Wall/translate"] = {{{"keys", {{1, 0.0}, {5, 2.0}}}, {"interp", "linear"}}, 1, -2};
+        auto c = comp(json::array({{{"name", "V"}, {"type", "VanishingCamera"}, {"params", p}},
+                                   {{"name", "S"}, {"type", "Scene3D"}, {"params", sp}, {"inputs", {nullptr, "V"}}},
+                                   {{"name", "Cube1"}, {"type", "Cube"}}}));
+        c->firstFrame = 1;
+        c->lastFrame = 5;
+        c->fps = 25;
+        Node* v = c->find("V");
+        auto roots = abcexport::exportRoots(*c, v);
+        CHECK(roots.size() == 2 && roots[1] == c->find("S"));
+        abcexport::Scene s = abcexport::gather(*c, roots, 1, 5, nullptr);
+        // the Scene3D shows V's camera: written once, as V
+        CHECK(s.cameras.size() == 1 && s.cameras[0].name == "V" && s.cameras[0].samples.size() == 1);
+        CHECK(s.meshes.size() == 2 && s.frames == 5);
+        const abcexport::MeshTrack* floor = nullptr;
+        const abcexport::MeshTrack* wall = nullptr;
+        for (auto& m : s.meshes) (m.name == "Floor" ? floor : wall) = &m;
+        CHECK(floor && wall && wall->name == "Wall" && floor->quad && floor->samples.size() == 1 && wall->samples.size() == 5);
+        CHECK(s.summary() == "1 camera, 2 cards, frames 1-5");
+        const auto cam = *cam3d::cameraAt(v, 1);
+
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / "welder_abc_test.abc";
+        std::string err;
+        CHECK(abcexport::write(path.string(), s, &err));
+        {
+            AG::IArchive ar(Alembic::AbcCoreOgawa::ReadArchive(), path.string());
+            AG::IObject top = ar.getTop();
+            CHECK(top.getNumChildren() == 3);
+            AG::IXform cx(top, "V");
+            AG::XformSample xs;
+            cx.getSchema().get(xs);
+            AG::M44d m = xs.getMatrix();
+            for (int i = 0; i < 3; ++i) {
+                CHECK(std::fabs(m[3][i] - cam.C[i]) < 1e-9);
+                for (int j = 0; j < 3; ++j) CHECK(std::fabs(m[j][i] - cam.R.m[i][j]) < 1e-9);
+            }
+            AG::ICamera ic(cx, "VShape");
+            AG::CameraSample cs;
+            ic.getSchema().get(cs);
+            CHECK(std::fabs(cs.getFocalLength() - cam.focal) < 1e-9);
+            CHECK(std::fabs(cs.getHorizontalAperture() - cam.haperture / 10) < 1e-9);
+            CHECK(std::fabs(cs.getVerticalAperture() - cam.haperture * 48 / 64 / 10) < 1e-9);
+            // the wall slides along X over the frames (25 fps from frame 1)
+            AG::IXform wx(top, "Wall");
+            CHECK(wx.getSchema().getNumSamples() == 5);
+            const auto ts = wx.getSchema().getTimeSampling();
+            CHECK(std::fabs(ts->getSampleTime(0) - 1.0 / 25) < 1e-9 && std::fabs(ts->getSampleTime(4) - 5.0 / 25) < 1e-9);
+            wx.getSchema().get(xs, AG::ISampleSelector((Alembic::Abc::index_t)4));
+            CHECK(std::fabs(xs.getMatrix()[3][0] - 2) < 1e-9 && std::fabs(xs.getMatrix()[3][2] + 2) < 1e-9);
+            CHECK(std::fabs(xs.getMatrix()[0][0] - 2) < 1e-9);  // its 2 x 1 size in the transform
+            // the floor: one clockwise quad; through its transform it lies flat on Y = 0, 4 x 4
+            AG::IXform fx(top, "Floor");
+            fx.getSchema().get(xs);
+            AG::IPolyMesh pm(fx, "FloorShape");
+            AG::IPolyMeshSchema::Sample ms;
+            pm.getSchema().get(ms);
+            CHECK(ms.getFaceCounts()->size() == 1 && (*ms.getFaceCounts())[0] == 4);
+            const auto& P = *ms.getPositions();
+            const auto& I = *ms.getFaceIndices();
+            AG::V3d w[4];
+            for (int k = 0; k < 4; ++k) {
+                AG::V3d q(P[I[k]].x, P[I[k]].y, P[I[k]].z);
+                xs.getMatrix().multVecMatrix(q, w[k]);
+                CHECK(std::fabs(w[k].y) < 1e-9 && std::fabs(std::fabs(w[k].x) - 2) < 1e-9);
+            }
+            // clockwise seen from above (+Y, the card's front): the right-hand normal points down
+            AG::V3d nrm = (w[1] - w[0]).cross(w[2] - w[0]);
+            CHECK(nrm.y < 0);
+        }
+        // a Cube: triangles, welded corners, facevarying UVs and normals
+        {
+            abcexport::Scene g = abcexport::gather(*c, {c->find("Cube1")}, 1, 1, nullptr);
+            CHECK(g.meshes.size() == 1 && !g.meshes[0].quad && g.cameras.empty());
+            CHECK(abcexport::write(path.string(), g, &err));
+            AG::IArchive ar(Alembic::AbcCoreOgawa::ReadArchive(), path.string());
+            AG::IPolyMesh pm(AG::IXform(ar.getTop(), "Cube1"), "Cube1Shape");
+            AG::IPolyMeshSchema::Sample ms;
+            pm.getSchema().get(ms);
+            CHECK(ms.getPositions()->size() == 8 && ms.getFaceCounts()->size() == 12);
+            CHECK(pm.getSchema().getUVsParam().valid() && pm.getSchema().getNormalsParam().valid());
+        }
+        std::filesystem::remove(path);
     });
 
     test("Scene3D: Insert / Match Move / Stabilize homographies round-trip on an animated camera", [] {
