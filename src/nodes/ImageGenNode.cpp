@@ -191,7 +191,12 @@ void ImageGenNode::selectTake(int index, const std::string& key) {
         if (!m.is_object()) m = json::object();
         if (!m.contains("main") || !m["main"].is_object()) m["main"] = json::object();
         m["main"]["result"] = key;
-        if (job("main").empty()) m["main"]["job"] = key;
+        // the job goes along too unless a run is still going: a finished job that isn't the result
+        // is what the ML poll attaches as the new result, so an older run picked from Take flicked
+        // straight back to the latest (#152)
+        const std::string cur = job("main");
+        const std::string st = cur.empty() ? std::string() : ml::jobStatus(cur).state;
+        if (cur.empty() || (st != "queued" && st != "running")) m["main"]["job"] = key;
     }
     params.data["take"] = std::max(0, index);
 }

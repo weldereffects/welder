@@ -1563,10 +1563,18 @@ void channelsKnob(Ctx& c, const KnobDef& k, float avail) {
     }
 }
 
-// A divider's title ("@ext Options": the Write's file type).
+// A divider's title ("@ext Options": the Write's file type; "@ext2": its also-write file's).
 std::string dividerLabel(Ctx& c, const KnobDef& k) {
     std::string l = k.label;
-    auto at = l.find("@ext");
+    auto at = l.find("@ext2");
+    if (at != std::string::npos) {
+        std::string f = getString(c.node, "also_write", ""), ext;
+        auto dot = f.rfind('.');
+        if (dot != std::string::npos) ext = f.substr(dot + 1);
+        l.replace(at, 5, ext);
+        return l;
+    }
+    at = l.find("@ext");
     if (at != std::string::npos) {
         std::string f = getString(c.node, "file", ""), ext;
         auto dot = f.rfind('.');
@@ -1951,6 +1959,13 @@ bool condOk(const Node* n, const std::string& cond) {
     if (eq == std::string::npos) return true;
     std::string key = cond.substr(0, eq), vals = cond.substr(eq + 1);
     std::string defv;
+    if (key == "@ext2") {  // the also-write file's extension (nothing without one)
+        std::string f = getString(n, "also_write", "");
+        auto dot = f.rfind('.');
+        std::string ext = dot == std::string::npos ? "" : f.substr(dot + 1);
+        for (auto& ch : ext) ch = (char)std::tolower((unsigned char)ch);
+        return !ext.empty() && ("|" + vals + "|").find("|" + ext + "|") != std::string::npos;
+    }
     if (key == "@ext") {  // the file's extension
         std::string f = getString(n, "file", "");
         auto dot = f.rfind('.');
@@ -1975,6 +1990,7 @@ bool condOk(const Node* n, const std::string& cond) {
 
 // One "key=v1|v2" of a knob's "when": does the knob `key` hold one of the values?
 static bool whenOne(const Node* n, const NodeDef& def, const std::string& when) {
+    if (when == "@hidden") return false;  // a param kept for scripts and files, drawn by a custom row instead
     if (when.rfind("@", 0) == 0) return condOk(n, when);
     size_t eq = when.find('=');
     if (eq == std::string::npos) return true;
@@ -2997,6 +3013,162 @@ void infoKnob(Ctx& c, const KnobDef& k) {
         }
         return;
     }
+    if (k.info == "chops_rows") {  // ChannelOps: its six rows, with channel pickers and up / down (#166)
+        Node* n = c.node;
+        const ChannelSet bCh = n->input(0) ? c.app.channelsOf(n->input(0)->name) : rgbaChannels();
+        const ChannelSet aCh = n->input(1) ? c.app.channelsOf(n->input(1)->name) : ChannelSet{};
+        static const char* kOps[] = {"none", "copy", "swap", "fill", "add", "multiply", "remove"};
+        constexpr int kRows = 6;
+        auto str = [&](const std::string& key) { return n->params.str(key, key.rfind("op", 0) == 0 ? "none" : ""); };
+        auto setStr = [&](const std::string& key, const std::string& v) { change(c, key, [v](json& j) { j = v; }); };
+        // the layers of a channel set ("diffuse" for diffuse.R ...), for remove
+        auto layersOf = [](const ChannelSet& cs) {
+            std::vector<std::string> l;
+            for (auto& ch : cs)
+                if (auto d = ch.find('.'); d != std::string::npos && std::find(l.begin(), l.end(), ch.substr(0, d)) == l.end())
+                    l.push_back(ch.substr(0, d));
+            return l;
+        };
+        // a text field you can type in, with a list to pick from (filtered by what's typed in the search box)
+        auto picker = [&](const char* id, const std::string& key, bool isFrom, const std::string& op) {
+            std::string cur = str(key);
+            char buf[256];
+            std::snprintf(buf, sizeof buf, "%s", cur.c_str());
+            ImGui::PushID(id);
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 6.5f);
+            ImGui::InputTextWithHint("##t", isFrom ? "from" : "to", buf, sizeof buf);
+            if (ImGui::IsItemDeactivatedAfterEdit()) {
+                c.app.checkpoint();
+                setStr(key, buf);
+            }
+            ImGui::SameLine(0, 1);
+            if (ImGui::ArrowButton("##pick", ImGuiDir_Down)) ImGui::OpenPopup("pick");
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Pick a channel");
+            if (ImGui::BeginPopup("pick")) {
+                static char filter[64] = "";
+                if (ImGui::IsWindowAppearing()) {
+                    filter[0] = 0;
+                    ImGui::SetKeyboardFocusHere();
+                }
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 12);
+                ImGui::InputTextWithHint("##f", "search", filter, sizeof filter);
+                std::string fl = filter;
+                for (auto& ch : fl) ch = (char)std::tolower((unsigned char)ch);
+                auto match = [&](const std::string& s) {
+                    std::string l = s;
+                    for (auto& ch : l) ch = (char)std::tolower((unsigned char)ch);
+                    return fl.empty() || l.find(fl) != std::string::npos;
+                };
+                ImGui::BeginChild("##list", ImVec2(ImGui::GetFontSize() * 14, ImGui::GetFontSize() * 16));
+                auto item = [&](const std::string& v, const std::string& shown) {
+                    if (!match(shown)) return;
+                    if (ImGui::Selectable(shown.c_str(), v == cur)) {
+                        c.app.checkpoint();
+                        setStr(key, v);
+                        ImGui::CloseCurrentPopup();
+                    }
+                };
+                if (!aCh.empty() || !isFrom) ImGui::SeparatorText(isFrom ? "B input" : "channels");
+                for (auto& ch : bCh) item(ch, ch);
+                if (isFrom && op == "remove") {
+                    ImGui::SeparatorText("whole layers");
+                    for (auto& l : layersOf(bCh)) item(l, l);
+                }
+                if (isFrom && !aCh.empty() && op != "swap" && op != "remove") {
+                    ImGui::SeparatorText("A input");
+                    for (auto& ch : aCh) item("A:" + ch, "A:" + ch);
+                }
+                if (!isFrom && fl.size() > 0 && std::find(bCh.begin(), bCh.end(), std::string(filter)) == bCh.end()) {
+                    ImGui::Separator();
+                    if (ImGui::Selectable(("new channel: " + std::string(filter)).c_str())) {
+                        c.app.checkpoint();
+                        setStr(key, filter);
+                        ImGui::CloseCurrentPopup();
+                    }
+                }
+                ImGui::EndChild();
+                ImGui::EndPopup();
+            }
+            ImGui::PopID();
+        };
+        // swap rows r and r+1 (all four values; an animated amount goes along as it is)
+        auto swapRows = [&](int r) {
+            const std::string a = std::to_string(r + 1), b = std::to_string(r + 2);
+            c.app.checkpoint();
+            const std::string name = n->name;
+            c.app.edit([name, a, b](Comp& comp) {
+                Node* m = comp.find(name);
+                if (!m) return;
+                for (const char* f : {"op", "from", "to", "amount"}) {
+                    json& x = m->params.data[f + a];
+                    json& y = m->params.data[f + b];
+                    std::swap(x, y);
+                    if (x.is_null()) m->params.data.erase(f + a);
+                    if (y.is_null()) m->params.data.erase(f + b);
+                }
+                m->paramsChanged();
+            });
+        };
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextDisabled("Done top to bottom (the arrows on the left move a row). Type a channel or pick one with the arrow; "
+                            "A:<channel> reads the A input.");
+        ImGui::PopTextWrapPos();
+        const float pickW = ImGui::GetFontSize() * 6.5f + 1 + ImGui::GetFrameHeight();
+        for (int r = 0; r < kRows; ++r) {
+            const std::string i = std::to_string(r + 1);
+            ImGui::PushID(r);
+            // up / down: the order matters
+            ImGui::BeginDisabled(r == 0);
+            if (ImGui::ArrowButton("##up", ImGuiDir_Up)) swapRows(r - 1);
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Move this row up (done earlier)");
+            ImGui::SameLine(0, 2);
+            ImGui::BeginDisabled(r == kRows - 1);
+            if (ImGui::ArrowButton("##down", ImGuiDir_Down)) swapRows(r);
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Move this row down (done later)");
+            ImGui::SameLine();
+            std::string op = str("op" + i);
+            ImGui::SetNextItemWidth(ImGui::GetFontSize() * 5.5f);
+            if (kit::beginComboFlat("##op", op.c_str())) {
+                for (const char* o : kOps)
+                    if (ImGui::Selectable(o, op == o)) {
+                        c.app.checkpoint();
+                        setStr("op" + i, o);
+                    }
+                ImGui::EndCombo();
+            }
+            const bool off = op == "none" || op.empty();
+            if (off) ImGui::BeginDisabled();
+            ImGui::SameLine();  // (columns kept in line: a row without from / to leaves its gap)
+            if (op != "fill") picker("from", "from" + i, true, op);
+            else ImGui::Dummy(ImVec2(pickW, ImGui::GetFrameHeight()));
+            ImGui::SameLine();
+            if (op != "remove") picker("to", "to" + i, false, op);
+            else ImGui::Dummy(ImVec2(pickW, ImGui::GetFrameHeight()));
+            if (op == "copy" || op == "fill" || op == "add" || op == "multiply") {
+                ImGui::SameLine();
+                const json& av = n->params.data.contains("amount" + i) ? n->params.data["amount" + i] : json();
+                float amt = (float)n->params.num("amount" + i, c.app.frame, 1);
+                ImGui::SetNextItemWidth(ImGui::GetFontSize() * 3.5f);
+                if (params::isAnimated(av)) {
+                    ImGui::BeginDisabled();
+                    ImGui::DragFloat("##amt", &amt, 0.01f, 0, 1, "%.3f");
+                    ImGui::EndDisabled();
+                    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                        ImGui::SetTooltip("Animated: change its keys in the Curve Editor");
+                } else {
+                    ImGui::DragFloat("##amt", &amt, 0.01f, 0, 1, "%.3f");
+                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("amount (fill: the value)");
+                    if (ImGui::IsItemActivated()) c.app.checkpoint();
+                    if (ImGui::IsItemEdited()) change(c, "amount" + i, [amt](json& j) { j = amt; });
+                }
+            }
+            if (off) ImGui::EndDisabled();
+            ImGui::PopID();
+        }
+        return;
+    }
     if (k.info == "copy_rows") {  // the classic Copy: "Copy channel [A channel] to [channel]", four rows
         Node* n = c.node;
         ChannelSet fromCh = n->input(1) ? c.app.channelsOf(n->input(1)->name) : ChannelSet{};
@@ -3736,6 +3908,12 @@ static void nodePanelBody(App& app, UiState& ui, Node* n, bool* keepOpen) {
             if (on) ImGui::PopStyleColor();
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
         };
+        if (n->type == "Qualifier" || n->type == "CurveKeyer") {  // #166: a starting point from the picture
+            ImGui::Separator();
+            modeButton("sample colour", "keyer sample",
+                       "Drag a box (or click) in the viewer over the colour to key: sets the hue, saturation and luma\n"
+                       "ranges from what's in it. Shift+drag adds more to them. Esc stops.");
+        }
         if (n->type == "ZDefocus") {
             ImGui::Separator();
             modeButton("pick focus", "focus", "Click what should be sharp in the viewer: sets the focus plane from its depth.");

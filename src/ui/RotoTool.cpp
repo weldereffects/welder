@@ -2903,11 +2903,21 @@ void drawRotoToolbar(App& app, UiState& ui) {
     }
     if (paintTool(r.tool)) {  // the brush: what the next stroke is
         if (r.tool == Tool::Brush) {
-            ImGui::ColorEdit4("##bcol", r.brushColor, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("brush colour");
-            ImGui::SameLine(0, 2);
-            ImGui::ColorEdit4("##bcol2", r.brushBgColor, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("second colour (Shift+X swaps the two)");
+            // right-click either swatch, or the arrows between them, to swap the two (#166: pen-friendly)
+            auto swapColours = [&] {
+                for (int k = 0; k < 4; ++k) std::swap(r.brushColor[k], r.brushBgColor[k]);
+            };
+            const ImGuiColorEditFlags cf = ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_NoOptions;
+            ImGui::ColorEdit4("##bcol", r.brushColor, cf);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("brush colour (right-click: swap with the second colour)");
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) swapColours();
+            ImGui::SameLine(0, 1);
+            if (ImGui::SmallButton("<>##bswap")) swapColours();
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("swap the two colours (Shift+X)");
+            ImGui::SameLine(0, 1);
+            ImGui::ColorEdit4("##bcol2", r.brushBgColor, cf);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("second colour (right-click or Shift+X: swap the two)");
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) swapColours();
             ImGui::SameLine();
         }
         label("size");

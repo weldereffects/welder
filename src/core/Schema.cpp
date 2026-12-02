@@ -234,8 +234,8 @@ std::vector<NodeDef> build() {
                   Width(CS("colorspace", "Output Transform", "default", {"default", "working"}), 200),
                   Same(B("raw", "raw data", false)),
                   [] { KnobDef k = File("also_write", "also write"); k.tip =
-                    "A second output from the same render (an EXR sequence and a QuickTime, say). Its type comes from its extension; "
-                    "a movie uses the codec settings below"; return k; }(),
+                    "A second output from the same render (an EXR sequence and a QuickTime, say). Its type comes from its extension, "
+                    "and its options show under the main file's"; return k; }(),
                   Width(CS("also_colorspace", "its Output Transform", "default", {"default", "working"}), 200),
                   Div("@ext Options"),
                   When(B("deep", "deep", false,
@@ -274,6 +274,17 @@ std::vector<NodeDef> build() {
                        "@ext=mov|mkv|mp4 & codec=h.264|h.265"),
                   When(Tip(I("keyframes", "keyframe every", 0, 0, 600), "frames from one keyframe to the next; 0: about two seconds. "
                          "Smaller scrubs faster in editors, larger is smaller"), "@ext=mov|mkv|mp4 & codec=h.264|h.265"),
+                  // the also-write file's own options (#166); H.264 / H.265 encoder settings are shared with the main file's
+                  When(Div("also write: @ext2 Options"), "@ext2=exr|dpx|tif|tiff|png|mov|mxf|mkv|avi|mp4"),
+                  When(Width(C("also_datatype", "datatype", "half", {"half", "float"}), 90), "@ext2=exr"),
+                  When(Width(C("also_compression", "compression", "zip", {"none", "rle", "zips", "zip", "piz", "pxr24", "b44", "b44a", "dwaa", "dwab"}), 90), "@ext2=exr"),
+                  When(F("also_dwa_level", "dw compression level", 45, 0, 200), "@ext2=exr"),
+                  When(Width(C("also_bit_depth", "datatype", "default", {"default", "8", "10", "12", "16", "32 float"}), 90), "@ext2=dpx|tif|tiff|png"),
+                  When(Width(C("also_tiff_compression", "compression", "zip", {"none", "lzw", "zip", "packbits"}), 90), "@ext2=tif|tiff"),
+                  When(Width(C("also_codec", "codec", "prores 422 hq", {"prores 4444", "prores 4444 xq", "prores 422 hq", "prores 422",
+                    "prores 422 lt", "prores 422 proxy", "dnxhr 444", "dnxhr hqx", "dnxhr hq", "dnxhr sq", "dnxhr lb",
+                    "mjpeg", "mpeg4", "ffv1", "png", "h.264", "h.265"}), 160), "@ext2=mov|mxf|mkv|avi|mp4"),
+                  When(I("also_quality", "quality", 90, 1, 100), "@ext2=mov|mxf|mkv|avi|mp4"),
                   Div(""),
                   B("use_limit", "limit to range", false),
                   Same(EnableIf(Field(I("first", "", 1, -100000, 100000), 64), "use_limit=true"), true),
@@ -1550,13 +1561,24 @@ std::vector<NodeDef> build() {
                            S("B", "B channel", "A"), S("output", "output", "A")}),
                  "Combines one channel of A with one of B (union, intersect, stencil...) into the output channel."});
     d.push_back({"ChannelOps", "Channel",
-                 {Div("op  /  from  /  to  /  amount"),
-                  Width(C("op1", "op", "none", {"none", "copy", "swap", "fill", "add", "multiply", "remove"}), 80), Same(Width(S("from1", "", ""), 90), true), Same(Width(S("to1", "", ""), 90), true), Same(Field(F("amount1", "", 1, 0, 1), 50), true),
-                  Width(C("op2", "", "none", {"none", "copy", "swap", "fill", "add", "multiply", "remove"}), 80), Same(Width(S("from2", "", ""), 90), true), Same(Width(S("to2", "", ""), 90), true), Same(Field(F("amount2", "", 1, 0, 1), 50), true),
-                  Width(C("op3", "", "none", {"none", "copy", "swap", "fill", "add", "multiply", "remove"}), 80), Same(Width(S("from3", "", ""), 90), true), Same(Width(S("to3", "", ""), 90), true), Same(Field(F("amount3", "", 1, 0, 1), 50), true),
-                  Width(C("op4", "", "none", {"none", "copy", "swap", "fill", "add", "multiply", "remove"}), 80), Same(Width(S("from4", "", ""), 90), true), Same(Width(S("to4", "", ""), 90), true), Same(Field(F("amount4", "", 1, 0, 1), 50), true),
-                  Width(C("op5", "", "none", {"none", "copy", "swap", "fill", "add", "multiply", "remove"}), 80), Same(Width(S("from5", "", ""), 90), true), Same(Width(S("to5", "", ""), 90), true), Same(Field(F("amount5", "", 1, 0, 1), 50), true),
-                  Width(C("op6", "", "none", {"none", "copy", "swap", "fill", "add", "multiply", "remove"}), 80), Same(Width(S("from6", "", ""), 90), true), Same(Width(S("to6", "", ""), 90), true), Same(Field(F("amount6", "", 1, 0, 1), 50), true)},
+                 [] {
+                     // the rows are drawn by the "chops_rows" info row (pickers, up / down); the params stay
+                     // knobs, hidden, for scripts, expressions and saved comps
+                     std::vector<KnobDef> k = {InfoRow("chops_rows", "")};
+                     for (int i = 1; i <= 6; ++i) {
+                         const std::string n = std::to_string(i);
+                         KnobDef op = C("op", "op", "none", {"none", "copy", "swap", "fill", "add", "multiply", "remove"});
+                         op.name = "op" + n;
+                         KnobDef fr = S("from", "from", "");
+                         fr.name = "from" + n;
+                         KnobDef to = S("to", "to", "");
+                         to.name = "to" + n;
+                         KnobDef am = F("amount", "amount", 1, 0, 1);
+                         am.name = "amount" + n;
+                         for (KnobDef* d : {&op, &fr, &to, &am}) k.push_back(When(*d, "@hidden"));
+                     }
+                     return k;
+                 }(),
                  "Channel operations in one node, done top to bottom: copy (to = from), swap, fill (to = amount; made if missing), "
                  "add (to += from x amount), multiply, remove (a channel, or a whole layer). From: R G B A, layer.channel, "
                  "or A:<channel> for the A input (alpha from another image: copy A:A to A)."});

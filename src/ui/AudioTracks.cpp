@@ -32,6 +32,19 @@ std::shared_ptr<const audio::Clip> clipFor(App& app, const Comp::Project::AudioT
     return c;
 }
 
+// A file name cut to fit `w` pixels with "..." in the middle (#166: long names ran into the controls).
+std::string fitName(const std::string& s, float w) {
+    if (ImGui::CalcTextSize(s.c_str()).x <= w) return s;
+    size_t keepL = s.size() / 2, keepR = s.size() - keepL;
+    while (keepL + keepR > 2) {
+        if (keepL >= keepR) --keepL;
+        else --keepR;
+        const std::string t = s.substr(0, keepL) + "..." + s.substr(s.size() - keepR);
+        if (ImGui::CalcTextSize(t.c_str()).x <= w) return t;
+    }
+    return "...";
+}
+
 }  // namespace
 
 void addAudioTrack(App& app, const std::string& path) {
@@ -189,12 +202,15 @@ void drawAudioSection(App& app, UiState& ui) {
         const auto& t = c.project.audio[i];
         ImGui::PushID((int)i);
         ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(std::filesystem::path(t.path).filename().string().c_str());
+        const float nameW = ImGui::GetFontSize() * 10;
+        ImGui::TextUnformatted(fitName(std::filesystem::path(t.path).filename().string(), nameW).c_str());
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", t.path.c_str());
-        ImGui::SameLine(150);
+        ImGui::SameLine(nameW + ImGui::GetStyle().ItemSpacing.x * 2);
         double st = t.start;
         ImGui::SetNextItemWidth(70);
-        ImGui::InputDouble("start##s", &st, 0, 0, "%g");
+        const double lo = -1e6, hi = 1e6;
+        ImGui::DragScalar("start##s", ImGuiDataType_Double, &st, 0.25f, &lo, &hi, "%g");  // drag, or double-click to type
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("The frame the sound starts on. Drag, or double-click to type.");
         if (ImGui::IsItemDeactivatedAfterEdit()) {
             app.checkpoint();
             app.edit([i, st](Comp& cc) { if (i < cc.project.audio.size()) cc.project.audio[i].start = st; });
@@ -264,10 +280,11 @@ void toggleEditMode(App& app, UiState& ui) {
     std::string cut;
     for (int k = 1; cut.empty(); ++k)
         if (!app.node("EditCut" + std::to_string(k))) cut = "EditCut" + std::to_string(k);
+    const int defH = app.editHandlesDefault;
     app.checkpoint();
-    app.edit([shot, a = a, b = b, x, y, cut](Comp& cc) {
+    app.edit([shot, a = a, b = b, x, y, cut, defH](Comp& cc) {
         removeEditCut(cc);
-        if (!buildEditCut(cc, shot, a, b, x, y, cut).empty()) {
+        if (!buildEditCut(cc, shot, a, b, x, y, cut, defH).empty()) {
             cc.project.timelineRange = "input";
             cc.project.hasInOut = false;
         }
@@ -281,22 +298,54 @@ void toggleEditMode(App& app, UiState& ui) {
 
 void drawEditSection(App& app, UiState& ui) {
     Comp& c = *app.comp;
+    const int defH = c.project.editHandles >= 0 ? c.project.editHandles : app.editHandlesDefault;
+    // a frame count: drag it, double-click to type; set() gets the new value once the edit is done
+    auto frames = [&](const char* id, int v, const char* tip, auto set) {
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 4);
+        ImGui::DragInt(id, &v, 0.2f, 0, 100000, v == 0 ? "all" : "%d");
+        if (ImGui::IsItemHovered() && tip) ImGui::SetTooltip("%s", tip);
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            v = std::max(0, v);
+            app.checkpoint();
+            app.edit([set, v](Comp& cc) { set(cc, v); });
+        }
+    };
     for (int side = 0; side < 2; ++side) {
         const auto& list = side == 0 ? c.project.editBefore : c.project.editAfter;
         ImGui::PushID(side);
         for (size_t i = 0; i < list.size(); ++i) {
             ImGui::PushID((int)i);
+            const std::string entry = list[i];
             ImGui::AlignTextToFramePadding();
             ImGui::TextDisabled(side == 0 ? "before" : "after");
             ImGui::SameLine(70);
-            ImGui::TextUnformatted(std::filesystem::path(list[i]).filename().string().c_str());
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", list[i].c_str());
+            const float nameW = ImGui::GetFontSize() * 12;
+            ImGui::TextUnformatted(fitName(std::filesystem::path(entry).filename().string(), nameW).c_str());
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", entry.c_str());
+            ImGui::SameLine(70 + nameW + ImGui::GetStyle().ItemSpacing.x * 2);
+            auto it = c.project.editShotHandles.find(entry);
+            const bool own = it != c.project.editShotHandles.end();
+            frames("frames##h", own ? it->second : defH,
+                   side == 0 ? "How many of this shot's last frames play before the cut (0 = all of it)"
+                             : "How many of this shot's first frames play after the cut (0 = all of it)",
+                   [entry](Comp& cc, int v) { cc.project.editShotHandles[entry] = v; });
+            if (own) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("default")) {
+                    app.checkpoint();
+                    app.edit([entry](Comp& cc) { cc.project.editShotHandles.erase(entry); });
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Use the frame count below for this shot too");
+            }
             ImGui::SameLine();
             if (ImGui::SmallButton("x")) {
                 app.checkpoint();
-                app.edit([side, i](Comp& cc) {
+                app.edit([side, i, entry](Comp& cc) {
                     auto& l = side == 0 ? cc.project.editBefore : cc.project.editAfter;
                     if (i < l.size()) l.erase(l.begin() + (long)i);
+                    if (std::find(cc.project.editBefore.begin(), cc.project.editBefore.end(), entry) == cc.project.editBefore.end() &&
+                        std::find(cc.project.editAfter.begin(), cc.project.editAfter.end(), entry) == cc.project.editAfter.end())
+                        cc.project.editShotHandles.erase(entry);
                 });
             }
             ImGui::PopID();
@@ -313,17 +362,33 @@ void drawEditSection(App& app, UiState& ui) {
     if (ImGui::SmallButton("+ shot before")) pick(true);
     ImGui::SameLine();
     if (ImGui::SmallButton("+ shot after")) pick(false);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("frames of each shot");
     ImGui::SameLine();
-    int h = c.project.editHandles;
-    ImGui::SetNextItemWidth(90);
-    ImGui::InputInt("frames of each (0 = all)", &h);
-    if (ImGui::IsItemDeactivatedAfterEdit() && h >= 0) {
-        app.checkpoint();
-        app.edit([h](Comp& cc) { cc.project.editHandles = h; });
+    frames("##hall", defH,
+           "How many frames of the shots around this one play next to the cuts (0 = all of them).\n"
+           "A shot's own number, set on its row, wins over this. New comps start with Preferences > Edit mode handles.",
+           [](Comp& cc, int v) { cc.project.editHandles = v; });
+    ImGui::SameLine();
+    ImGui::TextUnformatted("  this shot's handles");
+    ImGui::SameLine();
+    {
+        int v = c.project.editOwnHandles;
+        ImGui::SetNextItemWidth(ImGui::GetFontSize() * 4);
+        ImGui::DragInt("##own", &v, 0.2f, 0, 100000, "%d");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Frames of the viewed shot itself shown past each end of its play range (where it has them),\n"
+                              "so the cut shows its handles too");
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            v = std::max(0, v);
+            app.checkpoint();
+            app.edit([v](Comp& cc) { cc.project.editOwnHandles = v; });
+        }
     }
     if (ImGui::Button(ui.editMode ? "Leave edit mode" : "Play in edit mode")) toggleEditMode(app, ui);
     ImGui::SameLine();
     ImGui::TextDisabled("the viewed shot's play range, cut between these (Viewer > Edit Mode)");
+    if (ui.editMode) ImGui::TextDisabled("Changes here show the next time edit mode starts.");
 }
 
 }  // namespace strata::ui

@@ -2868,7 +2868,26 @@ void drawNodeGraph(App& app, UiState& ui) {
             Node* exact = nodeAt(mouseG);
             Node* hit = exact ? exact : nearTiny;  // (zoomed far out: a node just next to the mouse)
             Node* corner = hit ? nullptr : cornerAt(mouseG);
-            if (dotPipe && !hit) {  // a Dot into the pipe, then carry it
+            // Ctrl+click near a node's output: its layers. Checked before the Ctrl+click Dot, with a
+            // wider reach than the port, since the pipes leaving the port are right there (#166).
+            Node* layerOut = nullptr;
+            if (io.KeyCtrl && !io.KeyShift) {
+                if (hoverOut) layerOut = hoverOut;
+                else if (!exact || exact->type == "Dot" || isAnnotation(exact) ||
+                         (gHorizontal ? mouseG.x > pos(exact).x + size(exact).x - 8 : mouseG.y > pos(exact).y + size(exact).y - 8)) {
+                    float bestD = std::max(grabR * 2.0f, 16.0f);
+                    for (auto& up : comp.nodes) {
+                        if (up->type == "Dot" || up->type == "Viewer" || !vis(up.get()) || isAnnotation(up.get())) continue;
+                        const ImVec2 o = outPort(up.get());
+                        const float d = std::hypot(o.x - io.MousePos.x, o.y - io.MousePos.y);
+                        if (d < bestD) { bestD = d; layerOut = up.get(); }
+                    }
+                }
+            }
+            if (layerOut) {
+                g.layerPick = layerOut->name;
+                ImGui::OpenPopup("layer_pick");
+            } else if (dotPipe && !hit) {  // a Dot into the pipe, then carry it
                 std::string name;
                 for (int k = 1;; ++k)
                     if (!app.node(name = "Dot" + std::to_string(k))) break;
@@ -3537,10 +3556,22 @@ void drawNodeGraph(App& app, UiState& ui) {
         }
         ImGui::Separator();
         if (ImGui::MenuItem("View selected", "1", false, app.selection.size() == 1)) app.viewPipe(1, *app.selection.begin());
+        if (ImGui::MenuItem("Layers...", "Ctrl+click output", false, app.selection.size() == 1)) {
+            g.layerPick = *app.selection.begin();
+            g.openLayerPick = true;  // (opened next frame, outside this menu)
+        }
         if (ImGui::MenuItem("Properties", "Enter", false, !app.selection.empty()))
             for (auto& s : app.selection) app.openPanel(s);
         if (ImGui::MenuItem("Properties in a floating window", nullptr, false, !app.selection.empty()))
             for (auto& s : app.selection) openFloatPanel(app, ui, s);
+        // the clipboard from the mouse too (#166); paste lands where the menu was opened
+        if (ImGui::MenuItem("Cut", "Ctrl+X", false, !app.selection.empty())) graphCopy(app, true);
+        if (ImGui::MenuItem("Copy", "Ctrl+C", false, !app.selection.empty())) graphCopy(app, false);
+        if (ImGui::MenuItem("Paste", "Ctrl+V")) {
+            g.mouseGraph = g.createAt;
+            graphPaste(app, ui);
+        }
+        if (ImGui::MenuItem("Duplicate", "Alt+C", false, !app.selection.empty())) graphDuplicate(app, false);
         if (ImGui::MenuItem("Delete", "Del", false, !app.selection.empty())) graphDelete(app);
         ImGui::Separator();
         Node* one = app.selection.size() == 1 ? app.node(*app.selection.begin()) : nullptr;
@@ -3570,7 +3601,11 @@ void drawNodeGraph(App& app, UiState& ui) {
         ImGui::EndPopup();
     }
 
-    // ---- Ctrl+click on an output: the node's layers
+    // ---- Ctrl+click on an output (or the right-click menu's Layers...): the node's layers
+    if (g.openLayerPick) {
+        g.openLayerPick = false;
+        ImGui::OpenPopup("layer_pick");
+    }
     if (ImGui::BeginPopup("layer_pick")) {
         Node* ln = app.node(g.layerPick);
         if (!ln) ImGui::CloseCurrentPopup();

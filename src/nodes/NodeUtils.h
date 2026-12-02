@@ -132,9 +132,10 @@ std::optional<std::pair<double, double>> nodeFrameRange(Node* n);
 // Edit mode: the shot `shot` (frames first..last) cut between the project's editBefore / editAfter
 // shots (the last / first editHandles frames of each, or all of them), as Reads, FrameRanges and an
 // AppendClip (named cutName when that's free) marked ui.edit_mode, placed from (x, y). Returns the AppendClip's name ("" when there is
-// nothing to cut to). removeEditCut takes them all out again.
+// nothing to cut to). removeEditCut takes them all out again. defaultHandles: used where the
+// project's editHandles is -1 (Preferences > edit mode handles).
 std::string buildEditCut(Comp& c, const std::string& shot, double first, double last, double x, double y,
-                         const std::string& cutName = "");
+                         const std::string& cutName = "", int defaultHandles = 8);
 void removeEditCut(Comp& c);
 
 }  // namespace strata

@@ -202,6 +202,7 @@ struct GraphState {
     std::vector<std::string> selOrder;  // selection in click order (Y / Shift+Y)
     ImVec2 lastSize = {800, 400};
     ImVec2 mouseGraph = {0, 0};
+    bool openLayerPick = false;  // the right-click menu's Layers... (the popup opens outside the menu)
     bool hovered = false;
     bool openTab = false, openFind = false, openRename = false, openInfo = false;
     char renameBuf[128] = {0};
@@ -429,9 +430,14 @@ struct CurveEditorState {
     std::set<KeySel> sel;
     std::set<CurveRef> hidden;
     // dragging
-    int drag = 0;          // 0 none, 1 keys, 2 tangent, 3 marquee, 4 pan
+    int drag = 0;          // 0 none, 1 keys, 2 tangent, 3 marquee, 4 pan, 5 scrub, 7 transform box
     ImVec2 dragStart;
     std::map<KeySel, std::pair<double, double>> dragOrig;  // key -> (frame, value) at drag start
+    // the transform box around 2+ selected keys (#166): which handle is dragged (0 left, 1 right,
+    // 2 bottom, 3 top, 4-7 corners), and the box (frames / values) at the drag's start
+    int boxHandle = -1;
+    double boxF0 = 0, boxF1 = 0, boxV0 = 0, boxV1 = 0;
+    bool showBox = true;
     KeySel dragHandleKey;
     int dragHandleSide = 1;
     bool snap = true;

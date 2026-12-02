@@ -313,6 +313,7 @@ struct Browser {
     int sortCol = 0;
     bool sortAsc = true;
     std::vector<Place> favourites;
+    std::vector<std::string> recent;  // folders files were last picked in, newest first (#166)
     bool favLoaded = false;
     int favSel = -1;
     std::string favFile;
@@ -339,6 +340,8 @@ void loadFavourites(App& app) {
         if (in) {
             json j = json::parse(in);
             for (auto& f : j.value("favourites", json::array())) gB.favourites.push_back({f.value("name", ""), f.value("path", "")});
+            for (auto& r : j.value("recent", json::array()))
+                if (r.is_string() && gB.recent.size() < 15) gB.recent.push_back(r.get<std::string>());
             return;
         }
     } catch (...) {
@@ -346,10 +349,19 @@ void loadFavourites(App& app) {
 }
 void saveFavourites() {
     if (gB.favFile.empty()) return;
-    json j = {{"favourites", json::array()}};
+    json j = {{"favourites", json::array()}, {"recent", gB.recent}};
     for (auto& f : gB.favourites) j["favourites"].push_back({{"name", f.name}, {"path", f.path}});
     std::ofstream out(P(gB.favFile));
     out << j.dump(2);
+}
+
+// A folder a file was picked in goes to the top of Recent (kept to 15).
+void noteRecent(const std::string& dir) {
+    if (dir.empty()) return;
+    std::erase(gB.recent, dir);
+    gB.recent.insert(gB.recent.begin(), dir);
+    if (gB.recent.size() > 15) gB.recent.resize(15);
+    saveFavourites();
 }
 
 void go(FileDialogState& d, const std::string& dir, bool history = true) {
@@ -590,6 +602,15 @@ void drawFileDialog(App& app, UiState& ui) {
             drvAt = ImGui::GetTime();
         }
         for (auto& dv : drv) placeRow(dv, true, -1);
+        if (!gB.recent.empty()) {
+            ImGui::Spacing();
+            ImGui::SeparatorText("Recent");
+            for (auto& r : gB.recent) {
+                std::string nm = u8(P(r).filename());
+                if (nm.empty()) nm = r;
+                placeRow({nm, r}, false, -1);
+            }
+        }
     }
     ImGui::EndChild();
     // + edit - under the places, as is standard (drawn over the bottom of the column)
@@ -966,6 +987,10 @@ void drawFileDialog(App& app, UiState& ui) {
             gB.previewFor.clear();
         }
         ImGui::EndPopup();
+        if (!paths.empty()) {
+            std::error_code ec;
+            noteRecent(d.pickDir || fs::is_directory(P(paths.front()), ec) ? paths.front() : u8(P(paths.front()).parent_path()));
+        }
         if (cb)
             for (auto& p : paths) cb(netpath::maybeUnc(p));  // S:\... -> \\server\share\... (the preference)
     };

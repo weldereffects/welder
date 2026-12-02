@@ -58,9 +58,13 @@ public:
         };
         std::vector<AudioTrack> audio;
         // Edit mode: the shots cut before and after this one (movies / sequences), played around it.
-        // handles: how many of their frames to show next to the cut (0 = all of them)
+        // handles: how many of their frames to show next to the cut (0 = all of them, -1 = the
+        // Preferences default); shotHandles: per shot file, over that. ownHandles: frames of this
+        // shot itself shown past each end of its play range (#166).
         std::vector<std::string> editBefore, editAfter;
-        int editHandles = 24;
+        int editHandles = -1;
+        std::map<std::string, int> editShotHandles;
+        int editOwnHandles = 0;
     } project;
     std::filesystem::path baseDir;  // relative file paths resolve against this
     std::vector<std::unique_ptr<Node>> nodes;

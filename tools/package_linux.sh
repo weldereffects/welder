@@ -69,6 +69,8 @@ cp -r "$ROOT/licenses" "$STAGE/licenses"
 mkdir -p "$STAGE/examples/nk"
 cp "$ROOT"/examples/*.weld "$STAGE/examples/"
 cp "$ROOT"/examples/nk/*.nk "$STAGE/examples/nk/"
+mkdir -p "$STAGE/examples/scripts"
+cp -r "$ROOT"/examples/scripts/pipeline "$STAGE/examples/scripts/"   # production tracker publish examples (#166)
 cp "$ROOT/tools/linux/README-LINUX.txt" "$STAGE/"
 python3 "$ROOT/tools/build_manual.py" "$STAGE/Welder-Manual.html" --os linux   # Help > User Manual
 install -m 755 "$ROOT/tools/linux/welder-launcher.sh" "$STAGE/Welder"

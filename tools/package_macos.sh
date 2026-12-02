@@ -113,6 +113,8 @@ cp "$STAGE/Welder-Manual.html" "$RES/"   # Help > User Manual opens the one insi
 mkdir -p "$STAGE/examples/nk"
 cp "$ROOT"/examples/*.weld "$STAGE/examples/"
 cp "$ROOT"/examples/nk/*.nk "$STAGE/examples/nk/"
+mkdir -p "$STAGE/examples/scripts"
+cp -r "$ROOT"/examples/scripts/pipeline "$STAGE/examples/scripts/"   # production tracker publish examples (#166)
 
 # ---- signing: a Developer ID (and notarization) when configured, else ad hoc
 if [ -n "${MAC_SIGN_ID:-}" ]; then

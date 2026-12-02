@@ -379,6 +379,152 @@ static void drawDeepReadout(App& app, ViewerState& v, int x, int y) {
     ImGui::EndTooltip();
 }
 
+// Qualifier / CurveKeyer: their ranges from a box dragged over the colour to key, read from the
+// node's input (#166). add (Shift): widen the ranges already set to take these in too.
+static void keyerSample(App& app, const std::string& name, const Box& box, bool add) {
+    Node* n = app.node(name);
+    if (!n || box.empty()) return;
+    ImagePtr im = app.pickImage(name, 0, box, app.frame);
+    if (!im) return;
+    const int ci[3] = {im->ch("R"), im->ch("G"), im->ch("B")};
+    std::vector<float> sats, lums;
+    double hx = 0, hy = 0, hw = 0;
+    std::vector<float> hues;
+    for (int y = box.y1; y < box.y2; ++y)
+        for (int x = box.x1; x < box.x2; ++x) {
+            if (!im->bounds.contains(x, y)) continue;
+            float c[3];
+            for (int k = 0; k < 3; ++k) c[k] = ci[k] >= 0 ? im->at(x, y, ci[k]) : 0.0f;
+            const float mx = std::max({c[0], c[1], c[2]}), mn = std::min({c[0], c[1], c[2]}), d = mx - mn;
+            const float l = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
+            const float s = mx > 1e-6f ? std::clamp(d / mx, 0.0f, 1.0f) : 0.0f;
+            sats.push_back(s);
+            lums.push_back(l);
+            if (d > 1e-6f && s > 0.02f) {  // (greys have no hue)
+                float h = mx == c[0] ? (c[1] - c[2]) / d : mx == c[1] ? 2 + (c[2] - c[0]) / d : 4 + (c[0] - c[1]) / d;
+                h *= 60;
+                if (h < 0) h += 360;
+                hues.push_back(h);
+                hx += s * std::cos(h * 3.14159265358979 / 180);
+                hy += s * std::sin(h * 3.14159265358979 / 180);
+                hw += s;
+            }
+        }
+    if (sats.empty()) return;
+    // the middle 96% of each, so a stray pixel at the box's edge doesn't open the range right up
+    auto pct = [](std::vector<float> v, double p) {
+        std::sort(v.begin(), v.end());
+        return v[(size_t)std::clamp(p * (v.size() - 1), 0.0, (double)(v.size() - 1))];
+    };
+    float sLo = pct(sats, 0.02), sHi = pct(sats, 0.98), lLo = pct(lums, 0.02), lHi = pct(lums, 0.98);
+    const bool hasHue = hw > 0 && hues.size() * 4 >= sats.size();
+    double hc = 0, hWidth = 360;
+    if (hasHue) {
+        hc = std::atan2(hy, hx) * 180 / 3.14159265358979;
+        if (hc < 0) hc += 360;
+        std::vector<float> dev;
+        for (float h : hues) {
+            double dd = std::fabs(h - hc);
+            dev.push_back((float)std::min(dd, 360 - dd));
+        }
+        hWidth = std::clamp(2.0 * pct(dev, 0.96), 8.0, 360.0);
+    }
+    const double fr = app.frame;
+    if (n->type == "Qualifier") {
+        if (add) {  // widen what's there
+            auto sr = n->params.vec<2>("sat_range", fr, {0.2, 1});
+            auto lr = n->params.vec<2>("luma_range", fr, {0, 1});
+            sLo = std::min(sLo, (float)sr[0]);
+            sHi = std::max(sHi, (float)sr[1]);
+            lLo = std::min(lLo, (float)lr[0]);
+            lHi = std::max(lHi, (float)lr[1]);
+            if (hasHue) {
+                const double oc = n->params.num("hue_center", fr, 120), ow = n->params.num("hue_width", fr, 60);
+                // the arc covering both windows (the shorter way round)
+                const double a0 = oc - ow / 2, a1 = oc + ow / 2, shift = std::remainder(hc - oc, 360.0);
+                const double b0 = oc + shift - hWidth / 2, b1 = oc + shift + hWidth / 2;
+                const double lo = std::min(a0, b0), hi = std::max(a1, b1);
+                hWidth = std::min(360.0, hi - lo);
+                hc = std::fmod((lo + hi) / 2 + 720, 360.0);
+            }
+        }
+        const float sSoft = std::max(0.02f, (sHi - sLo) * 0.25f), lSoft = std::max(0.02f, (lHi - lLo) * 0.25f);
+        const double hSoft = std::clamp(hWidth * 0.5, 6.0, 60.0);
+        app.checkpoint();
+        app.edit([name, hasHue, hc, hWidth, hSoft, sLo, sHi, lLo, lHi, sSoft, lSoft](Comp& c) {
+            Node* m = c.find(name);
+            if (!m) return;
+            auto& d = m->params.data;
+            d["use_hue"] = hasHue;
+            if (hasHue) {
+                d["hue_center"] = std::round(hc * 10) / 10;
+                d["hue_width"] = std::round(hWidth * 10) / 10;
+                d["hue_soft"] = std::round(hSoft * 10) / 10;
+            }
+            d["use_sat"] = true;
+            d["sat_range"] = json::array({sLo, sHi});
+            d["sat_soft"] = sSoft;
+            d["use_luma"] = true;
+            d["luma_range"] = json::array({lLo, lHi});
+            d["luma_soft"] = lSoft;
+            m->paramsChanged();
+        });
+    } else {  // CurveKeyer: curves that are 1 over the sampled ranges, falling to 0 past a soft edge
+        auto ramp = [](double lo, double hi, double soft, double xmax) {
+            json pts = json::array();
+            std::vector<std::pair<double, double>> p;
+            if (lo - soft > 0) p.push_back({0, 0});
+            p.push_back({std::max(0.0, lo - soft), lo - soft > 0 ? 0 : 1});
+            p.push_back({std::max(0.0, lo), 1});
+            p.push_back({std::min(xmax, hi), 1});
+            p.push_back({std::min(xmax, hi + soft), hi + soft < xmax ? 0 : 1});
+            if (hi + soft < xmax) p.push_back({xmax, 0});
+            double last = -1;
+            for (auto& [x, y] : p)
+                if (x > last + 1e-4) {
+                    pts.push_back(json::array({std::round(x * 1000) / 1000, y}));
+                    last = x;
+                }
+            return pts;
+        };
+        json hue;
+        if (hasHue) {  // in sextants (red 0 ... magenta 5); a window across red is cut at 0 / 6
+            const double c6 = hc / 60, w6 = hWidth / 120, s6 = std::clamp(hWidth / 120, 0.1, 1.0);
+            auto member = [&](double x) {
+                double dd = std::fabs(x - c6);
+                dd = std::min(dd, 6 - dd);
+                return dd <= w6 ? 1.0 : dd >= w6 + s6 ? 0.0 : 1 - (dd - w6) / s6;
+            };
+            std::vector<double> xs = {0, 6};
+            for (double x : {c6 - w6 - s6, c6 - w6, c6 + w6, c6 + w6 + s6}) xs.push_back(std::fmod(x + 12, 6.0));
+            std::sort(xs.begin(), xs.end());
+            hue = json::array();
+            double last = -1;
+            for (double x : xs)
+                if (x > last + 1e-4) {
+                    hue.push_back(json::array({std::round(x * 1000) / 1000, member(x)}));
+                    last = x;
+                }
+        }
+        const json sat = ramp(sLo, sHi, std::max(0.03f, (sHi - sLo) * 0.25f), 1);
+        const json luma = ramp(lLo, std::min(1.0f, lHi), std::max(0.03f, (lHi - lLo) * 0.25f), 1);
+        app.checkpoint();
+        app.edit([name, hue, sat, luma](Comp& c) {
+            Node* m = c.find(name);
+            if (!m) return;
+            auto& d = m->params.data;
+            if (!hue.is_null()) d["hue_key"] = json{{"hue", hue}};
+            d["range_key"] = json{{"sat", sat}, {"luma", luma}};
+            m->paramsChanged();
+        });
+    }
+    char msg[200];
+    std::snprintf(msg, sizeof msg, "%s: hue %s, saturation %.2f-%.2f, luma %.2f-%.2f", name.c_str(),
+                  hasHue ? (std::to_string((int)std::lround(hc)) + " +/- " + std::to_string((int)std::lround(hWidth / 2))).c_str() : "any",
+                  sLo, sHi, lLo, lHi);
+    app.message(msg);
+}
+
 // Cryptomatte / focus picking: one click in the viewer, read from the node's input.
 static void pickSpecial(App& app, PickerState& pk, int x, int y) {
     Node* n = app.node(pk.node);
@@ -1205,6 +1351,8 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
                 std::snprintf(msg, sizeof msg, "%s.%s = %g %g", node.c_str(), knob.c_str(), x, y);
                 app.message(msg);
                 pk.active = false;
+            } else if (pk.mode == "keyer sample") {
+                keyerSample(app, pk.node, Box(x1, y1, x2, y2), io.KeyShift);
             } else if (pk.mode != "color") {
                 pickSpecial(app, pk, (int)std::floor(mi.x), (int)std::floor(mi.y));
             } else if (pk.fromInput) {
@@ -1246,6 +1394,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
                            : pk.mode == "crypto remove" ? "PICK MATTES: click objects to remove them   Esc: stop"
                            : pk.mode == "focus"         ? "PICK FOCUS: click what should be sharp   Esc: stop"
                            : pk.mode == "point"         ? "PICK POINT: click to place it   Esc: stop"
+                           : pk.mode == "keyer sample"  ? "SAMPLE: drag a box over the colour to key (Shift: add to it)   Esc: stop"
                            : pk.mode == "roi"           ? "ROI: drag a box to render inside   Esc: stop"
                            : pk.fromInput ? "PICK (input): click or drag over the screen   Esc: stop" : "PICK: click or drag   Esc: stop";
         dl->AddText(ImVec2(p0.x + 10, p1.y - 22), IM_COL32(255, 210, 120, 255), hint);

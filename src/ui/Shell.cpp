@@ -1136,6 +1136,17 @@ static void drawPreferences(App& app, UiState& ui) {
             app.saveSettings();
         }
     }
+    ImGui::SeparatorText("Edit mode");
+    {
+        kit::rowLabel("handles", "How many frames of the shots before and after this one play next to the cuts in edit mode\n"
+                                 "(0 = all of them). Project > edit mode can change it for a comp, or for one shot.");
+        ImGui::SetNextItemWidth(90);
+        ImGui::DragInt("##edithandles", &app.editHandlesDefault, 0.2f, 0, 100000, app.editHandlesDefault == 0 ? "all" : "%d frames");
+        if (ImGui::IsItemDeactivatedAfterEdit()) {
+            app.editHandlesDefault = std::max(0, app.editHandlesDefault);
+            app.saveSettings();
+        }
+    }
     ImGui::SeparatorText("Node Graph");
     {
         int flow = app.graphHorizontal ? 1 : 0;

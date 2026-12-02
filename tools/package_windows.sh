@@ -99,6 +99,8 @@ cp -r "$ROOT/licenses" "$STAGE/licenses"
 mkdir -p "$STAGE/examples/nk"
 cp "$ROOT"/examples/*.weld "$STAGE/examples/"
 cp "$ROOT"/examples/nk/*.nk "$STAGE/examples/nk/"
+mkdir -p "$STAGE/examples/scripts"
+cp -r "$ROOT"/examples/scripts/pipeline "$STAGE/examples/scripts/"   # production tracker publish examples (#166)
 python3 "$ROOT/tools/nk2strata.py" "$STAGE/examples/nk/shot010_comp_v003.nk" -q   # pre-translated copy
 sed "s/@VERSION@/$VERSION/g" "$ROOT/tools/windows/README-WINDOWS.txt" > "$STAGE/README-WINDOWS.txt"
 python3 "$ROOT/tools/build_manual.py" "$STAGE/Welder-Manual.html" --os win   # Help > User Manual
