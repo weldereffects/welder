@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- Source for https://welderfx.com/. tools/build_website.py inlines the images and writes dist/website/index.html. -->
+<title>Welder: open-source compositor</title>
+<meta name="description" content="Welder: a free, open-source, node-based compositor. 32-bit float linear, OpenColorIO and ACES, OpenFX plug-ins, .nk script import, deep compositing, Python, and AI tools on your own GPU.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;800;900&family=IBM+Plex+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap">
+<link rel="canonical" href="https://welderfx.com/">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="icon" type="image/png" href="/favicon-32.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#121315">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Welder">
+<meta property="og:title" content="Welder: the open-source compositor">
+<meta property="og:description" content="A free, node-based compositor. 32-bit float linear, OpenColorIO and ACES, OpenFX plug-ins, .nk script import, deep compositing and AI tools.">
+<meta property="og:url" content="https://welderfx.com/">
+<meta property="og:image" content="https://welderfx.com/img/og.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+/* Layout: the page reads like the app itself — a viewer up top, then the node graph:
+   sections hang off one yellow pipe down the left edge, each section a node on it. */
+:root {
+  --bg: #121315;        /* the app's graphite */
+  --panel: #1b1d20;
+  --line: #2c2f34;
+  --fg: #eceae4;
+  --muted: #9a9890;
+  --accent: #ffc600;    /* Welder yellow, from the logo */
+  --accent-ink: #1a1400;
+  --display: "Big Shoulders Display", "Arial Narrow", "Roboto Condensed", Impact, sans-serif;
+  --body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Consolas, monospace;
+  --wrap: 1180px;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+img { max-width: 100%; }
+[hidden] { display: none !important; }
+html { scroll-behavior: smooth; }
+main, footer { overflow-x: clip; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body {
+  background: var(--bg); color: var(--fg);
+  font: 16px/1.6 var(--body);
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--accent); }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.wrap {
+  max-width: var(--wrap); margin: 0 auto;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+h1, h2, h3 { font-family: var(--display); text-wrap: balance; margin: 0; line-height: 0.95; }
+h2 { font-size: clamp(2.4rem, 5vw, 3.6rem); font-weight: 800; text-transform: uppercase; letter-spacing: 0.01em; }
+h3 { font-size: 1.5rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.02em; }
+p { margin: 0; }
+.label {
+  font: 500 0.72rem/1 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted);
+}
+
+/* ---------- top bar */
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--bg); }
+.top {
+  position: sticky; top: env(safe-area-inset-top, 0px); z-index: 9;
+  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter: blur(10px); border-bottom: 1px solid var(--line);
+}
+.top .wrap { display: flex; align-items: center; gap: 24px; padding-block: 12px; }
+.brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--fg); }
+.brand svg { width: 38px; height: auto; }
+.brand b { font: 900 1.45rem/1 var(--display); letter-spacing: 0.06em; text-transform: uppercase; }
+.top nav { display: flex; gap: 22px; margin-left: auto; flex-wrap: wrap; }
+.top nav a { color: var(--muted); text-decoration: none; font-size: 0.92rem; font-weight: 500; }
+.top nav a:hover { color: var(--fg); }
+.top nav a.dl { color: var(--accent); }
+@media (max-width: 640px) { .top nav a:not(.dl) { display: none; } }
+
+/* ---------- hero */
+.hero { padding-block: clamp(48px, 8vw, 96px) 40px; }
+.hero-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 40px; }
+.hero h1 {
+  font-size: clamp(3.4rem, 10vw, 7.6rem); font-weight: 900; text-transform: uppercase; letter-spacing: -0.005em;
+}
+.hero h1 em { font-style: normal; color: var(--accent); }
+.hero .lede { max-width: 58ch; font-size: 1.18rem; color: #cfccc3; margin-top: 22px; }
+.ctas { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 30px; align-items: center; }
+.btn {
+  display: inline-flex; align-items: center; gap: 10px; padding: 14px 22px; border-radius: 3px;
+  font: 600 1rem/1 var(--body); text-decoration: none; border: 1px solid var(--line); color: var(--fg);
+  transition: border-color .15s, background .15s;
+}
+.btn:hover { border-color: var(--muted); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.btn.primary:hover { background: #ffd23a; }
+.btn.donate { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.btn.donate span { color: var(--accent); }
+.btn small { font: 500 0.72rem/1 var(--mono); opacity: 0.75; }
+.meta { font: 400 0.82rem/1.5 var(--mono); color: var(--muted); margin-top: 18px; }
+.meta span + span::before { content: " · "; color: var(--line); }
+
+/* viewer frame around the hero screenshot */
+.viewer { border: 1px solid var(--line); background: #0b0c0d; border-radius: 4px; overflow: hidden; }
+.viewer-bar {
+  display: flex; flex-wrap: wrap; gap: 6px 16px; padding: 8px 12px; border-bottom: 1px solid var(--line);
+  font: 400 0.72rem/1.3 var(--mono); color: var(--muted); background: var(--panel);
+}
+.viewer-bar .on { color: var(--accent); }
+.viewer-bar .right { margin-left: auto; }
+.viewer img { display: block; width: 100%; height: auto; aspect-ratio: 1800 / 962; }
+
+/* ---------- the pipe: sections hang off one wire, like nodes in the graph */
+.graph { position: relative; }
+.graph::before {
+  content: ""; position: absolute; top: 0; bottom: 0; width: 2px; background: var(--accent); opacity: 0.55;
+  left: max(24px, calc((100% - var(--wrap)) / 2 + 24px));
+}
+.node { position: relative; padding-block: clamp(56px, 8vw, 96px); }
+.node > .wrap { padding-left: max(64px, env(safe-area-inset-left, 0px)); }
+.node::before {
+  /* the node's input port on the pipe */
+  content: ""; position: absolute; width: 12px; height: 12px; border-radius: 50%;
+  background: var(--bg); border: 2px solid var(--accent);
+  left: calc(max(24px, calc((100% - var(--wrap)) / 2 + 24px)) - 5px);
+  top: calc(clamp(56px, 8vw, 96px) + 0.9rem);
+}
+.node-head { display: grid; gap: 14px; margin-bottom: 40px; max-width: 70ch; }
+.node-head p { color: #c9c6bd; font-size: 1.06rem; }
+
+/* spec strip */
+.specs { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.specs div { padding: 22px 18px; border-left: 1px solid var(--line); display: grid; gap: 6px; align-content: start; }
+.specs div:first-child { border-left: 0; }
+.specs b { font: 800 1.9rem/1 var(--display); text-transform: uppercase; }
+.specs span { font-size: 0.86rem; color: var(--muted); }
+@media (max-width: 560px) { .specs div { border-left: 0; border-top: 1px solid var(--line); } .specs div:first-child { border-top: 0; } }
+
+/* feature list: node-shaped tiles */
+.features { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 16px; }
+.feat { border: 1px solid var(--line); background: var(--panel); border-radius: 4px; display: grid; grid-template-rows: auto 1fr; min-width: 0; }
+.feat-title {
+  display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line);
+  font: 600 0.95rem/1.2 var(--body);
+}
+.feat-title::before { content: ""; width: 4px; align-self: stretch; background: var(--tint, var(--accent)); border-radius: 2px; }
+.feat-title .tag { margin-left: auto; }
+.feat-body { padding: 14px 16px 18px; display: grid; gap: 10px; align-content: start; }
+.feat-body p { color: #c9c6bd; font-size: 0.95rem; }
+.nodes { display: flex; flex-wrap: wrap; gap: 6px; }
+.nodes code { font: 400 0.74rem/1 var(--mono); padding: 5px 7px; border: 1px solid var(--line); border-radius: 3px; color: var(--muted); }
+
+/* what's new: a release log, newest first */
+.log { display: grid; gap: 0; border-top: 1px solid var(--line); }
+.log > div { display: grid; grid-template-columns: 9rem minmax(0, 1fr); gap: 8px 24px; padding: 18px 0; border-bottom: 1px solid var(--line); }
+.log b { font: 800 1.6rem/1 var(--display); text-transform: uppercase; color: var(--fg); }
+.log p { color: #c9c6bd; font-size: 0.97rem; }
+.log p strong { color: var(--fg); font-weight: 600; }
+@media (max-width: 560px) { .log > div { grid-template-columns: minmax(0, 1fr); } }
+.more { margin-top: 18px; font-size: 0.95rem; }
+
+/* screenshots: viewer slots 1–9, as in the app */
+.slots { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.slot {
+  font: 500 0.82rem/1 var(--body); color: var(--muted); background: transparent; cursor: pointer;
+  border: 1px solid var(--line); border-radius: 3px; padding: 10px 14px; display: inline-flex; gap: 10px; align-items: center;
+}
+.slot kbd { font: 500 0.72rem/1 var(--mono); color: var(--muted); border: 1px solid var(--line); border-radius: 2px; padding: 3px 5px; }
+.slot[aria-selected="true"] { color: var(--fg); border-color: var(--accent); }
+.slot[aria-selected="true"] kbd { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.shot-caption { margin-top: 14px; color: #c9c6bd; max-width: 75ch; }
+.hint { font: 400 0.75rem/1 var(--mono); color: var(--muted); margin-left: auto; align-self: center; }
+@media (max-width: 640px) { .hint { display: none; } }
+
+/* scripts / terminal */
+.split { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); gap: 32px; align-items: start; }
+.split ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 14px; }
+.split li { padding-left: 22px; position: relative; color: #c9c6bd; }
+.split li::before { content: ""; position: absolute; left: 0; top: 0.62em; width: 10px; height: 2px; background: var(--accent); }
+.split li b { color: var(--fg); font-weight: 600; }
+.term { border: 1px solid var(--line); border-radius: 4px; background: #0b0c0d; min-width: 0; }
+.term-bar { padding: 8px 12px; border-bottom: 1px solid var(--line); font: 400 0.72rem/1 var(--mono); color: var(--muted); }
+.term pre { margin: 0; padding: 16px; overflow-x: auto; font: 400 0.84rem/1.75 var(--mono); color: #d8d5cc; }
+.term .c { color: #6f6d66; }
+.term .p { color: var(--accent); }
+
+/* downloads */
+.dl-table { width: 100%; border-collapse: collapse; min-width: 640px; }
+.table-scroll { overflow-x: auto; border: 1px solid var(--line); border-radius: 4px; }
+.dl-table th, .dl-table td { text-align: left; padding: 16px 18px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.dl-table tr:last-child td { border-bottom: 0; }
+.dl-table th { font: 500 0.72rem/1 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); background: var(--panel); }
+.dl-table td:first-child { font-weight: 600; white-space: nowrap; }
+.dl-table code { font: 400 0.8rem/1.5 var(--mono); color: var(--fg); }
+.dl-table .soon { color: var(--muted); }
+.tag { font: 500 0.68rem/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; border: 1px solid var(--line); border-radius: 2px; padding: 4px 6px; color: var(--muted); margin-left: 8px; }
+.tag.new { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.price { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 16px; margin-top: 24px; }
+.price > div { border: 1px solid var(--line); border-radius: 4px; padding: 20px; display: grid; gap: 10px; align-content: start; }
+.price > div.hl { border-color: var(--accent); }
+.price p { color: #c9c6bd; font-size: 0.95rem; }
+.steps { margin: 0; padding-left: 1.2em; color: #c9c6bd; display: grid; gap: 6px; font-size: 0.95rem; }
+
+/* footer */
+footer { border-top: 1px solid var(--line); padding-block: 36px 48px; color: var(--muted); font-size: 0.9rem; }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 16px 32px; align-items: center; }
+footer a { color: var(--fg); }
+footer .right { margin-left: auto; display: flex; gap: 20px; flex-wrap: wrap; }
+
+/* the logo's one moment: its bars weld in */
+.mark polygon { transform-box: fill-box; }
+@media (prefers-reduced-motion: no-preference) {
+  .hero .mark polygon { animation: weld .7s cubic-bezier(.2,.8,.2,1) both; }
+  .hero .mark polygon:nth-child(2) { animation-delay: .08s; }
+  .hero .mark polygon:nth-child(3) { animation-delay: .22s; }
+  .hero .mark polygon:nth-child(4) { animation-delay: .3s; }
+  .hero .mark polygon:nth-child(5) { animation-delay: .38s; }
+  @keyframes weld { from { opacity: .15; transform: translateX(-14px); } to { opacity: 1; transform: none; } }
+}
+.hero .mark { width: clamp(84px, 11vw, 132px); height: auto; margin-bottom: 26px; display: block; }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="Welder home">
+      <svg viewBox="0 0 1077 615" aria-hidden="true"><polygon fill="#fff" points="0,1 167,1 496,615 331,615"/><polygon fill="#fff" points="263,0 430,0 759,614 593,614"/><polygon fill="#ffc600" points="531,0 1077,0 1023,115 592,115"/><polygon fill="#ffc600" points="645,216 974,216 920,332 707,332"/><polygon fill="#ffc600" points="761,433 871,433 835,510 802,510"/></svg>
+      <b>Welder</b>
+    </a>
+    <nav aria-label="Sections">
+      <a href="#features">Features</a>
+      <a href="#new">What's new</a>
+      <a href="#screens">Screenshots</a>
+      <a href="#scripts">Scripting</a>
+      <a href="https://github.com/weldereffects/welder" target="_blank" rel="noopener">GitHub</a>
+      <a href="@@DONATE_URL@@" target="_blank" rel="noopener">Donate</a>
+      <a class="dl" href="#download">Download</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div>
+        <svg class="mark" viewBox="0 0 1077 615" role="img" aria-label="Welder logo"><polygon fill="#fff" points="0,1 167,1 496,615 331,615"/><polygon fill="#fff" points="263,0 430,0 759,614 593,614"/><polygon fill="#ffc600" points="531,0 1077,0 1023,115 592,115"/><polygon fill="#ffc600" points="645,216 974,216 920,332 707,332"/><polygon fill="#ffc600" points="761,433 871,433 835,510 802,510"/></svg>
+        <h1>The compositor<br>for <em>real shots.</em></h1>
+        <p class="lede">Welder is a free, open-source, node-based compositor. It works in 32-bit float linear with OpenColorIO and ACES, runs OpenFX plug-ins, and opens your .nk scripts. Roto, paint, keying, tracking, 3D, deep compositing and AI tools on your own GPU are all in the box.</p>
+        <div class="ctas">
+          <a class="btn primary" href="https://welderfx.gumroad.com/l/welder" target="_blank" rel="noopener">Download Welder @@VERSION@@ <small>free</small></a>
+          <a class="btn" href="https://github.com/weldereffects/welder" target="_blank" rel="noopener">Source on GitHub</a>
+          <a class="btn donate" href="@@DONATE_URL@@" target="_blank" rel="noopener"><span aria-hidden="true">♥</span> Donate</a>
+        </div>
+        <p class="meta"><span>Public beta</span><span>Windows 10 / 11</span><span>Linux x86_64</span><span>macOS 11+</span><span>AGPL-3.0</span></p>
+      </div>
+      <figure class="viewer" style="margin:0">
+        <div class="viewer-bar"><span class="on">Viewer1</span><span>A: Roto1</span><span>rgba</span><span>ACES 2.0 · SDR 100</span><span class="right">frame 67 · 3840×2160</span></div>
+        <img id="hero-img" src="@@IMG hero-roto@@" alt="Welder's editor: a Bezier roto shape drawn around a bird's beak in the viewer, with the node graph below and the Roto properties on the right." width="1800" height="962">
+      </figure>
+    </div>
+  </section>
+
+  <div class="graph">
+    <section class="node" aria-labelledby="core-h">
+      <div class="wrap">
+        <div class="node-head">
+          <span class="label">Engine</span>
+          <h2 id="core-h">Built for finishing</h2>
+          <p>Every image is 32-bit float, premultiplied, with any number of channels and layers. Renders are pulled through the graph in 256-pixel tiles, on every core, and only for what's on screen. The heavy nodes run on your GPU, with the CPU as a fallback.</p>
+        </div>
+        <div class="specs">
+          <div><b>32-bit float</b><span>Linear, premultiplied, arbitrary layers like <code>depth.Z</code></span></div>
+          <div><b>ACES 2.0</b><span>OpenColorIO 2.5, ACEScg working space by default, plus AgX and Filmic views</span></div>
+          <div><b>GPU + CPU</b><span>Colour, Merge, flow and more on the GPU, timed against the CPU</span></div>
+          <div><b>Deep</b><span>Deep EXRs in and out, DeepMerge, holdouts and deep defocus</span></div>
+          <div><b>OpenFX 1.4</b><span>Your OFX plug-ins, with their own knobs</span></div>
+          <div><b>.nk in &amp; out</b><span>Import scripts, paste nodes, write .nk back</span></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="node" id="features" aria-labelledby="feat-h">
+      <div class="wrap">
+        <div class="node-head">
+          <span class="label">Toolset</span>
+          <h2 id="feat-h">What's in it</h2>
+          <p>The classic layout and hotkeys: viewer, node graph, properties bin, curve editor and dope sheet. B is Blur in the graph and the blue channel in the viewer. Lay the graph out top to bottom or left to right.</p>
+        </div>
+        <div class="features">
+          <article class="feat">
+            <div class="feat-title">Roto and paint</div>
+            <div class="feat-body">
+              <p>Bezier, B-spline, ellipse and rectangle shapes with per-point feather, and Power Roto with X-splines, magnetic freehand that snaps to edges, brush reshape, point groups and tweens. Clone, reveal, repair, dodge and burn, grain-matched and tracked to the plate, with onion skin.</p>
+              <div class="nodes"><code>Roto</code><code>RotoPaint</code><code>PowerRoto</code></div>
+            </div>
+          </article>
+          <article class="feat" style="--tint:#5fd17a">
+            <div class="feat-title">Keying</div>
+            <div class="feat-body">
+              <p>Screen keying, IBK, chroma, hue and luminance keyers, a Qualifier and CurveKeyer you set by dragging over the picture, despill, and Cryptomatte with objects picked straight from the viewer.</p>
+              <div class="nodes"><code>ScreenKeyer</code><code>IBKColour</code><code>ChromaKeyer</code><code>Qualifier</code><code>CurveKeyer</code><code>Cryptomatte</code></div>
+            </div>
+          </article>
+          <article class="feat" style="--tint:#d88cf0">
+            <div class="feat-title">Tracking and camera</div>
+            <div class="feat-body">
+              <p>Point tracks with a live corner pin and gap filling, planar tracking, and an automatic 3D camera tracker with linked tracks and axis guides. VanishingCamera solves a camera from lines drawn on one still. Export cameras to .nk, .chan, Blender or Alembic.</p>
+              <div class="nodes"><code>Tracker</code><code>PlanarTracker</code><code>CameraTracker</code><code>VanishingCamera</code></div>
+            </div>
+          </article>
+          <article class="feat" style="--tint:#6fb6ff">
+            <div class="feat-title">3D and deep</div>
+            <div class="feat-body">
+              <p>Cards fitted to tracked points in Scene3D, images pinned to them with CardTransform, projections and a scanline renderer with deep output. Merge, hold out, grade and defocus deep images. Gaussian splats, and renders through your own Blender.</p>
+              <div class="nodes"><code>Scene3D</code><code>CardTransform</code><code>ScanlineRender</code><code>DeepMerge</code><code>DeepHoldout</code><code>BlenderRender</code></div>
+            </div>
+          </article>
+          <article class="feat" style="--tint:#ff5d6c">
+            <div class="feat-title">AI nodes</div>
+            <div class="feat-body">
+              <p>Click-to-track mattes for up to 16 objects, AI green-screen keying with CorridorKey, depth, reconstruction and mattes without a green screen. Runs on NVIDIA, and the masking tools on AMD and Intel GPUs too. Models download the first time you use them, and work offline after.</p>
+              <div class="nodes"><code>TrackMask</code><code>CorridorKey</code><code>AlphaGen</code><code>Depth</code><code>Reconstruct</code></div>
+            </div>
+          </article>
+          <article class="feat" style="--tint:#ff5d6c">
+            <div class="feat-title">Generate and restyle</div>
+            <div class="feat-body">
+              <p>ImageGen makes and edits stills with FLUX.2 and FLUX 3 [klein], with a contact sheet of takes. LTX-2.5 turns a rough layout into a rendered shot, with a style input and a stack of LoRAs, and upscales, relights and inpaints.</p>
+              <div class="nodes"><code>ImageGen</code><code>LTX</code></div>
+            </div>
+          </article>
+          <article class="feat" style="--tint:#ff8a4c">
+            <div class="feat-title">Retiming and blur</div>
+            <div class="feat-body">
+              <p>Optical-flow retimes on the GPU and RIFE frame interpolation. Depth-layered defocus with real bokeh and lens imperfections, vector blur, an exponential glow, and a denoiser for fine grain and blotchy noise alike.</p>
+              <div class="nodes"><code>OFlow</code><code>RIFE</code><code>ZDefocus</code><code>VectorBlur</code><code>Denoise</code></div>
+            </div>
+          </article>
+          <article class="feat" style="--tint:#ffc600">
+            <div class="feat-title">Looks and effects</div>
+            <div class="feat-body">
+              <p>Film burns, light leaks, dust, halation, lens flares, a prism lens, VHS and datamosh. Psychic Rendering adds motion-aware effects that follow the picture: curl-noise flow, kaleidoscope folds, spectral splits and motion trails.</p>
+              <div class="nodes"><code>FilmBurn</code><code>LightLeak</code><code>Halation</code><code>PixelMosh</code><code>FlowBreath</code><code>TemporalTracer</code></div>
+            </div>
+          </article>
+          <article class="feat" style="--tint:#5fd17a">
+            <div class="feat-title">Viewer and review</div>
+            <div class="feat-body">
+              <p>Waveform, RGB parade, vectorscope and histogram, a region analyzer, overscan, dual view, pixel aspect, ROI and cinema mode. Markup draws review notes over the picture, and audio and an edit mode play your shot in context.</p>
+              <div class="nodes"><code>Scopes</code><code>Markup</code><code>Edit mode</code></div>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="node" id="new" aria-labelledby="new-h">
+      <div class="wrap">
+        <div class="node-head">
+          <span class="label">Release log</span>
+          <h2 id="new-h">What's new</h2>
+          <p>A release every few days, shaped by what artists report. The highlights, newest first.</p>
+        </div>
+        <div class="log">
+          <div><b>0.3.0</b><p><strong>Alembic export</strong> of cameras, cards and point clouds from VanishingCamera, Scene3D and CameraTracker, built in. A <strong>transform box</strong> and a live <strong>noise modifier</strong> in the Curve Editor, a right-click menu in the node graph, and sample colour for Qualifier and CurveKeyer.</p></div>
+          <div><b>0.2.9</b><p><strong>Left-to-right node graphs</strong>, scopes and a pixel analyzer, AgX and Filmic views, the <strong>Qualifier</strong>, <strong>CurveKeyer</strong> and <strong>ChannelOps</strong> nodes, audio on the timeline, an edit mode, context variables in paths, linked tracks and guides for the camera solve, and Dev mode to try a fix before its release.</p></div>
+          <div><b>0.2.8</b><p><strong>Cinema mode</strong>, weighted tangents and loops in the Curve Editor, shape keys in the Dope Sheet, anamorphic viewing, outlines and shadows on Text, and download buttons for ImageGen's models.</p></div>
+          <div><b>0.2.7</b><p>Deep compositing finished: GPU flatten and merge, <strong>deep ZDefocus</strong> and deep EXRs from Write. Much cleaner <strong>TrackMask</strong> mattes at full resolution, and ROI, proxy and pause in the viewer toolbar.</p></div>
+          <div><b>0.2.6</b><p><strong>Python scripting</strong> and a Script Editor, a built-in <strong>MCP server</strong> for AI assistants, <strong>deep compositing</strong>, <strong>VanishingCamera</strong>, <strong>H.264 and H.265</strong> export through your GPU's encoder, AI masking on AMD and Intel GPUs, and more nodes on the GPU.</p></div>
+          <div><b>0.2.4 – 0.2.5</b><p><strong>TrackMask</strong> grows to 16 objects with text prompts, refiners and Convert to Splines. One Windows download with an update check, ML on offline machines, and smoother 4K playback.</p></div>
+          <div><b>0.2.0 – 0.2.3</b><p><strong>Power Roto</strong>, <strong>Scene3D</strong> cards, <strong>CorridorKey</strong>, <strong>Markup</strong>, three batches of film looks, <strong>Psychic Rendering</strong>, and the GPU switched on in the downloads, optical flow included.</p></div>
+          <div><b>0.1.4 – 0.1.9</b><p><strong>ImageGen</strong> with FLUX.2 and FLUX 3 [klein], more <strong>LTX</strong> video tools (layout to render, clean plate, SDR to HDR, pose control), Photoshop files with their layers, panels on a second screen, and Mac builds that open on every Mac.</p></div>
+        </div>
+        <p class="more">Every change, release by release: <a href="https://github.com/weldereffects/welder/releases" target="_blank" rel="noopener">release notes on GitHub</a>.</p>
+      </div>
+    </section>
+
+    <section class="node" id="screens" aria-labelledby="shots-h">
+      <div class="wrap">
+        <div class="node-head">
+          <span class="label">Viewer</span>
+          <h2 id="shots-h">See it working</h2>
+          <p>The current beta at work. Switch views with the buttons, or press 1–9 like viewer slots in the app.</p>
+        </div>
+        <div class="slots" role="tablist" aria-label="Screenshots">
+          <button class="slot" role="tab" id="s1" aria-selected="true" aria-controls="shot" data-i="0"><kbd>1</kbd>Roto</button>
+          <button class="slot" role="tab" id="s2" aria-selected="false" aria-controls="shot" data-i="1"><kbd>2</kbd>Planar tracker</button>
+          <button class="slot" role="tab" id="s3" aria-selected="false" aria-controls="shot" data-i="2"><kbd>3</kbd>Camera tracker</button>
+          <button class="slot" role="tab" id="s4" aria-selected="false" aria-controls="shot" data-i="3"><kbd>4</kbd>Camera solve</button>
+          <button class="slot" role="tab" id="s5" aria-selected="false" aria-controls="shot" data-i="4"><kbd>5</kbd>TrackMask</button>
+          <button class="slot" role="tab" id="s6" aria-selected="false" aria-controls="shot" data-i="5"><kbd>6</kbd>ImageGen</button>
+          <button class="slot" role="tab" id="s7" aria-selected="false" aria-controls="shot" data-i="6"><kbd>7</kbd>VanishingCamera</button>
+          <button class="slot" role="tab" id="s8" aria-selected="false" aria-controls="shot" data-i="7"><kbd>8</kbd>Scene3D</button>
+          <button class="slot" role="tab" id="s9" aria-selected="false" aria-controls="shot" data-i="8"><kbd>9</kbd>Psychic Rendering</button>
+        </div>
+        <figure class="viewer" id="shot" role="tabpanel" aria-labelledby="s1" style="margin:0">
+          <div class="viewer-bar"><span class="on" id="shot-node">Viewer1 · A: Roto1</span><span>rgba</span><span>ACES 2.0 · SDR 100</span><span class="right" id="shot-res">3840×2160</span></div>
+          <img id="shot-img" src="" alt="" width="1800" height="962">
+        </figure>
+        <p class="shot-caption" id="shot-cap"></p>
+      </div>
+    </section>
+
+    <section class="node" id="scripts" aria-labelledby="scr-h">
+      <div class="wrap">
+        <div class="node-head">
+          <span class="label">Pipeline</span>
+          <h2 id="scr-h">Bring your scripts</h2>
+          <p>Welder opens .nk scripts and writes them back, drives from Python, and renders from the command line for batch and farm work.</p>
+        </div>
+        <div class="split">
+          <ul>
+            <li><b>.nk import.</b> Groups, gizmos, clones, curves, expressions and backdrops come across, with about 40 node classes mapped, OFX nodes included. Anything that can't be translated is listed in a report.</li>
+            <li><b>Python.</b> The <code>welder</code> module builds and edits comps, sets keys, reads pixels as numpy arrays and renders. A Script Editor, a Scripts menu, <code>init.py</code>, callbacks and buttons on nodes. Any Python 3.8 or newer, your own venv too.</li>
+            <li><b>AI assistants.</b> A built-in MCP server lets Claude or another MCP client make nodes, set knobs and keys, render and look at the result in your open comp. Off by default, local only, and each change is one undo step.</li>
+            <li><b>Output.</b> EXR (deep too), DPX, TIFF, ProRes and DNxHR, plus H.264 and H.265 through your GPU's own encoder. Write can save a second file from the same render, and metadata flows from Read to Write.</li>
+            <li><b>Production.</b> Context variables like <code>${shot}</code> in paths, saved workspaces, precomp backdrops that cache to disk, and example publish scripts for Kitsu, ftrack and Flow.</li>
+            <li><b>Autosave</b> every 30 seconds, with crash recovery.</li>
+          </ul>
+          <div class="term">
+            <div class="term-bar">terminal</div>
+<pre><span class="c"># open a comp, or a .nk script</span>
+<span class="p">$</span> welder_ui shot.nk
+
+<span class="c"># render every Write node, frames 1001–1100</span>
+<span class="p">$</span> welder render shot.weld -f 1001-1100
+
+<span class="c"># run a Python script, no window</span>
+<span class="p">$</span> welder python build.py --comp shot.weld
+
+<span class="c"># let an AI assistant drive the editor</span>
+<span class="p">$</span> welder mcp
+
+<span class="c"># and back out to .nk</span>
+<span class="p">$</span> welder nk shot.weld -o shot.nk</pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="node" id="download" aria-labelledby="dl-h">
+      <div class="wrap">
+        <div class="node-head">
+          <span class="label">Welder @@VERSION@@ · public beta</span>
+          <h2 id="dl-h">Download</h2>
+          <p>Welder is free and open source under the AGPL-3.0. Get it from GitHub at no cost, or through Gumroad, where you can pay what you want to support development. Once installed, Welder tells you when a new version is out.</p>
+        </div>
+        <div class="table-scroll">
+          <table class="dl-table">
+            <thead><tr><th scope="col">Platform</th><th scope="col">Files</th><th scope="col">Needs</th></tr></thead>
+            <tbody>
+              <tr>
+                <td>Windows 10 / 11</td>
+                <td><code>welder-@@VERSION@@-win64.zip</code><br><span class="soon">One zip: .nk import and the RIFE models are included.</span></td>
+                <td>OpenGL 3.3 GPU. Vulkan for GPU nodes and RIFE.</td>
+              </tr>
+              <tr>
+                <td>Linux x86_64</td>
+                <td><code>welder-@@VERSION@@-linux-x86_64.tar.gz</code><br><span class="soon">RIFE models included.</span></td>
+                <td>glibc 2.28 or newer: Rocky, Alma and RHEL 8 / 9, Ubuntu 20.04+, Debian 11+. X11 or XWayland.</td>
+              </tr>
+              <tr>
+                <td>macOS</td>
+                <td><code>welder-@@VERSION@@-macos-arm64.zip</code> (Apple silicon)<br><code>welder-@@VERSION@@-macos-x86_64.zip</code> (Intel)</td>
+                <td>macOS 11 or newer. No GPU nodes or AI tools on the Mac yet.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="price">
+          <div class="hl">
+            <h3>Gumroad</h3>
+            <p>Pay what you want, including nothing. Every update lands in your Gumroad library.</p>
+            <a class="btn primary" href="https://welderfx.gumroad.com/l/welder" target="_blank" rel="noopener" style="justify-self:start">Get Welder on Gumroad</a>
+          </div>
+          <div>
+            <h3>GitHub</h3>
+            <p>Every release, with its notes, and the full source code.</p>
+            <a class="btn" href="https://github.com/weldereffects/welder/releases" target="_blank" rel="noopener" style="justify-self:start">GitHub releases</a>
+          </div>
+          <div>
+            <h3>First run</h3>
+            <ol class="steps">
+              <li><b>Windows:</b> right-click the zip, Properties, tick Unblock. Unzip it and run <code>Welder.bat</code>.</li>
+              <li><b>Linux:</b> unpack and run <code>./Welder</code>.</li>
+              <li><b>macOS:</b> move Welder.app to Applications, then right-click it and choose Open the first time.</li>
+            </ol>
+            <p>The builds aren't code-signed yet. If Windows warns you, click More info, then Run anyway.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="node" id="support" aria-labelledby="sup-h">
+      <div class="wrap">
+        <div class="node-head">
+          <span class="label">Support</span>
+          <h2 id="sup-h">Keep Welder free</h2>
+          <p>Welder is built by one compositor and given away. If it saves you time on a shot, a donation helps pay for the build machines, test footage and the hours that go into every release.</p>
+        </div>
+        <div class="ctas" style="margin-top:0">
+          <a class="btn primary" href="@@DONATE_URL@@" target="_blank" rel="noopener">Donate with PayPal</a>
+          <a class="btn" href="https://welderfx.gumroad.com/l/welder" target="_blank" rel="noopener">Pay what you want on Gumroad</a>
+        </div>
+      </div>
+    </section>
+
+    <section class="node" aria-labelledby="beta-h">
+      <div class="wrap">
+        <div class="node-head">
+          <span class="label">Beta</span>
+          <h2 id="beta-h">Tell us what breaks</h2>
+          <p>This is a test build. Try it on real shots, save often, and keep it off deliveries you can't redo. Report bugs on <a href="https://github.com/weldereffects/welder/issues/new/choose" target="_blank" rel="noopener">GitHub Issues</a>, or use Help › Report a Bug in Welder. Include the version, your OS and GPU, what you did, and after a crash the newest file from Help › Open Crash Reports Folder.</p>
+        </div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a class="brand" href="#top" aria-label="Back to top">
+      <svg viewBox="0 0 1077 615" aria-hidden="true" style="width:30px"><polygon fill="#fff" points="0,1 167,1 496,615 331,615"/><polygon fill="#fff" points="263,0 430,0 759,614 593,614"/><polygon fill="#ffc600" points="531,0 1077,0 1023,115 592,115"/><polygon fill="#ffc600" points="645,216 974,216 920,332 707,332"/><polygon fill="#ffc600" points="761,433 871,433 835,510 802,510"/></svg>
+      <b style="font-size:1.1rem">Welder</b>
+    </a>
+    <span>Free and open source, AGPL-3.0.</span>
+    <div class="right">
+      <a href="https://github.com/weldereffects/welder" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/weldereffects/welder/tree/main/docs" target="_blank" rel="noopener">Manual</a>
+      <a href="https://github.com/weldereffects/welder/releases" target="_blank" rel="noopener">Release notes</a>
+      <a href="https://welderfx.gumroad.com/l/welder" target="_blank" rel="noopener">Gumroad</a>
+      <a href="@@DONATE_URL@@" target="_blank" rel="noopener">Donate</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var shots = [
+    { src: document.getElementById("hero-img").src, node: "Viewer1 · A: Roto1", res: "3840×2160", w: 1800, h: 962,
+      alt: "A Bezier roto shape around a bird's beak, with the shape list in the Roto properties.",
+      cap: "Roto: Bezier shapes with per-point feather, drawn and edited in the viewer. Shapes, layers and their transforms are listed in the properties bin." },
+    { src: "@@IMG planar-tracker@@", node: "Viewer1 · A: PlanarTracker1", res: "3840×2160", w: 1800, h: 963,
+      alt: "A planar track region on the side of a lit bridge at night.",
+      cap: "PlanarTracker: draw a region on a flat surface and track it through the shot, then drive a corner pin for match-moves or stabilising." },
+    { src: "@@IMG camera-tracker@@", node: "Viewer1 · A: CameraTracker1", res: "3840×2160", w: 1800, h: 940,
+      alt: "Drone footage of a city with tracked features shown over the plate.",
+      cap: "CameraTracker: automatic feature tracking on a drone plate, ready to solve. Link a feature's tracks when it leaves frame and comes back." },
+    { src: "@@IMG camera-solve@@", node: "Viewer1 · 3D", res: "3840×2160", w: 1800, h: 951,
+      alt: "The solved camera and point cloud shown in Welder's 3D viewer.",
+      cap: "The solve in the 3D viewer: the camera path and point cloud, with exports to .nk apps, Blender and Alembic." },
+    { src: "@@IMG trackmask@@", node: "Viewer1 · A: TrackMask1", res: "3840×2160", w: 1800, h: 963,
+      alt: "A pony in a field, masked in red after a single click.",
+      cap: "TrackMask: click the subject once and it's masked through the whole shot. Up to 16 objects, found by a click or a text prompt, with clean full-resolution edges." },
+    { src: "@@IMG imagegen@@", node: "Viewer1 · A: ImageGen1", res: "", w: 1600, h: 1050,
+      alt: "ImageGen's contact sheet of generated takes of a sunrise over hills, beside the node's properties.",
+      cap: "ImageGen: generate and edit stills with FLUX.2 and FLUX 3 [klein] inside the comp. Every take lands on a contact sheet; promote one and branch from it." },
+    { src: "@@IMG vanishing-camera@@", node: "Viewer1 · A: VanishingCamera1", res: "", w: 1600, h: 1200,
+      alt: "Vanishing lines drawn along the floor and walls of a test room, with the solved floor grid over the picture and the camera readout in the properties.",
+      cap: "VanishingCamera: draw lines along floor and wall edges on one still, and it solves the focal length, angle and position. One click builds a Scene3D with a floor card." },
+    { src: "@@IMG scene3d@@", node: "Viewer1 · 3D quad", res: "", w: 1600, h: 1200,
+      alt: "Scene3D's quad view: top, front, side and camera views of a tracked point cloud with a card.",
+      cap: "Scene3D: bring in a tracked camera and point cloud, fit cards to picked points in the quad view, then pin images to them with CardTransform." },
+    { src: "@@IMG psychic@@", node: "Viewer1 · Psychic Rendering", res: "", w: 1800, h: 728,
+      alt: "A contact sheet of FlowBreath, FractalFold, SpectralPhase and TemporalTracer results on a colourful noise plate.",
+      cap: "Psychic Rendering: motion-aware effects that follow the picture, on the GPU. FlowBreath, FractalFold, SpectralPhase and TemporalTracer." }
+  ];
+  var tabs = Array.prototype.slice.call(document.querySelectorAll(".slot"));
+  var img = document.getElementById("shot-img");
+  var cap = document.getElementById("shot-cap");
+  var node = document.getElementById("shot-node");
+  var res = document.getElementById("shot-res");
+  var panel = document.getElementById("shot");
+  function show(i, focus) {
+    var s = shots[i];
+    img.src = s.src; img.alt = s.alt; img.width = s.w; img.height = s.h;
+    img.style.aspectRatio = s.w + " / " + s.h;
+    cap.textContent = s.cap; node.textContent = s.node; res.textContent = s.res;
+    tabs.forEach(function (t, j) {
+      t.setAttribute("aria-selected", j === i ? "true" : "false");
+      t.tabIndex = j === i ? 0 : -1;
+    });
+    panel.setAttribute("aria-labelledby", tabs[i].id);
+    if (focus) tabs[i].focus();
+  }
+  tabs.forEach(function (t, i) {
+    t.addEventListener("click", function () { show(i); });
+    t.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowRight") { e.preventDefault(); show((i + 1) % tabs.length, true); }
+      if (e.key === "ArrowLeft") { e.preventDefault(); show((i + tabs.length - 1) % tabs.length, true); }
+    });
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    var t = e.target; if (t && /INPUT|TEXTAREA|SELECT/.test(t.tagName)) return;
+    var n = parseInt(e.key, 10);
+    if (n >= 1 && n <= shots.length) show(n - 1);
+  });
+  shots.forEach(function (s) { var p = new Image(); p.src = s.src; });
+  show(1);
+})();
+</script>
+</body>
+</html>

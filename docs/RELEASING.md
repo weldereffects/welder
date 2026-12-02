@@ -19,3 +19,16 @@ For each version, write `docs/release-notes/<version>.md`: what changed since th
 
 Pushing a `v<version>` tag (or publishing a GitHub release with that tag) runs every build and
 attaches the packages to the release.
+
+## Website
+
+welderfx.com is one self-contained page. Its source is `website/index.html`, with screenshots in
+`website/img/` (WebP, at most 1800 px wide). After a release, add the version to the page's
+"What's new" log, then build and upload:
+
+```
+python3 tools/build_website.py --donate-url '<PayPal donate link>'   # -> dist/website/index.html
+```
+
+The version comes from `CMakeLists.txt`. Upload `dist/website/index.html` over `index.html` on the
+web host; `/img/og.jpg` and the favicons stay as they are there.
