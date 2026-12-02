@@ -3,10 +3,11 @@
 # STRATA_TEST_VANISH in src/ui/main.cpp): a room corner rendered through a known camera (a
 # checkered floor and two walls), lines dragged along its floor tiles (X, Z) and wall edges (Y),
 # the origin dragged onto the floor point under the world origin, then the solved camera is
-# compared with the one that rendered the plate.
+# compared with the one that rendered the plate. Then the export buttons, and the Alembic export
+# (camera + the Scene3D's floor card) through the app.
 #
 #   tools/vanish_camera_test.sh [build dir]
-#   VANISH_SHOT=out.png tools/vanish_camera_test.sh   keeps the screenshot
+#   VANISH_SHOT=out.png tools/vanish_camera_test.sh   keeps the screenshot (VANISH_ABC=out.abc: the .abc)
 #
 # Needs python3 with numpy and Pillow, and a display or xvfb-run.
 set -euo pipefail
@@ -74,9 +75,10 @@ read -r TX TY TZ TF < <(sed -n 2p "$WORK/setup.txt")
 
 cmd=("$UI" "$WORK/comp.weld" --view VanishingCamera1 --props VanishingCamera1 --size 1600x1200 --screenshot "$WORK/shot.png")
 if [ -z "${DISPLAY:-}" ]; then cmd=(xvfb-run -a -s "-screen 0 1600x1300x24" "${cmd[@]}"); fi
-out=$(HOME="$WORK/home" STRATA_TEST_VANISH="$ITEMS" STRATA_TEST_VANISH_EXPORT=1 timeout 180 "${cmd[@]}" 2>&1 | grep "^VANISH" || true)
+out=$(HOME="$WORK/home" STRATA_TEST_VANISH="$ITEMS" STRATA_TEST_VANISH_EXPORT=1 STRATA_TEST_VANISH_ABC="$WORK/scene.abc" timeout 180 "${cmd[@]}" 2>&1 | grep "^VANISH" || true)
 printf '%s\n' "$out"
 [ -n "${VANISH_SHOT:-}" ] && cp "$WORK/shot.png" "$VANISH_SHOT" || true
+[ -n "${VANISH_ABC:-}" ] && cp "$WORK/scene.abc" "$VANISH_ABC" || true
 
 python3 - "$TX" "$TY" "$TZ" "$TF" <<PY
 import re, sys
@@ -102,5 +104,7 @@ if m:
 expect("Camera node exported", re.search(r'VANISH export Camera\d* .*"focal":', out) is not None)
 expect("Scene3D on the plate and this camera, a floor card facing up",
        re.search(r"VANISH export Scene3D\d* inputs Plate VanishingCamera1, camera yes, cards 1 normal -?0.000 1.000 -?0.000", out) is not None)
+expect("Alembic export: the camera once and the Scene3D's floor card",
+       re.search(r"VANISH abc wrote .*scene\.abc \(1 camera, 1 card, frame 1, Y up\)", out) is not None)
 sys.exit(fail)
 PY

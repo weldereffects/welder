@@ -67,6 +67,17 @@ target_include_directories(strata_thirdparty SYSTEM INTERFACE
   third_party/stb
   third_party/openfx/include)
 
+# ---------------------------------------------------------------- Alembic (vendored, Ogawa only)
+# Writes .abc scenes (Scene3D / VanishingCamera export). Imath comes from the OpenEXR build.
+file(GLOB_RECURSE ALEMBIC_SOURCES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/third_party/alembic/lib/Alembic/*.cpp)
+add_library(strata_alembic STATIC ${ALEMBIC_SOURCES})
+target_include_directories(strata_alembic SYSTEM PUBLIC third_party/alembic/lib)
+target_link_libraries(strata_alembic PUBLIC strata_openexr)
+set_target_properties(strata_alembic PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(NOT MSVC)
+  target_compile_options(strata_alembic PRIVATE -w)
+endif()
+
 # ---------------------------------------------------------------- core library
 add_library(strata_core STATIC
   src/core/Engine.cpp
@@ -151,6 +162,7 @@ add_library(strata_core STATIC
   src/nodes/CamTrack.cpp
   src/nodes/CamSolve.cpp
   src/nodes/CamExport.cpp
+  src/nodes/AbcExport.cpp
   src/nodes/CameraTrackerNode.cpp
   src/nodes/Retime.cpp
   src/nodes/Rife.cpp
@@ -176,7 +188,7 @@ add_library(strata_core STATIC
   src/nodes/UtilityNodes.cpp
   src/ofx/OfxHost.cpp)
 target_include_directories(strata_core PUBLIC src)
-target_link_libraries(strata_core PUBLIC strata_thirdparty strata_openexr Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(strata_core PUBLIC strata_thirdparty strata_openexr strata_alembic Threads::Threads ${CMAKE_DL_LIBS})
 if(WIN32)
   target_link_libraries(strata_core PUBLIC shell32 dbghelp mpr ws2_32 crypt32)
 endif()
