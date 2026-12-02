@@ -421,6 +421,7 @@ void App::loadSettings() {
             autosaveSecs = j.value("autosave_seconds", autosaveSecs);
             rotoShowPoints = j.value("roto_show_points", rotoShowPoints);
             floatNewPanels = j.value("float_new_panels", floatNewPanels);
+            editHandlesDefault = std::max(0, j.value("edit_handles", editHandlesDefault));
             if (j.contains("ui_scale") && j["ui_scale"].is_number()) uiScaleSetting = j["ui_scale"].get<float>();
             if (j.contains("ui_theme") && j["ui_theme"].is_string()) {  // ("theme" was written by every save before: ignored)
                 themeName = j["ui_theme"].get<std::string>();
@@ -494,6 +495,7 @@ void App::saveSettings() {
     j["autosave_seconds"] = autosaveSecs;
     j["roto_show_points"] = rotoShowPoints;
     j["float_new_panels"] = floatNewPanels;
+    j["edit_handles"] = editHandlesDefault;
     if (uiScaleSetting > 0) j["ui_scale"] = uiScaleSetting;
     else j.erase("ui_scale");
     if (themeChosen) j["ui_theme"] = themeName;

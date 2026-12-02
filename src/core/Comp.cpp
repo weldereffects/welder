@@ -94,7 +94,11 @@ std::unique_ptr<Comp> Comp::fromJson(const json& j, const std::filesystem::path&
                 if (e.contains(k) && e[k].is_array())
                     for (const json& f : e[k])
                         if (f.is_string()) (k[0] == 'b' ? c->project.editBefore : c->project.editAfter).push_back(f.get<std::string>());
-            c->project.editHandles = e.value("handles", 24);
+            c->project.editHandles = e.value("handles", -1);
+            c->project.editOwnHandles = std::max(0, e.value("own_handles", 0));
+            if (e.contains("shot_handles") && e["shot_handles"].is_object())
+                for (auto& [k, v] : e["shot_handles"].items())
+                    if (v.is_number_integer()) c->project.editShotHandles[k] = std::max(0, v.get<int>());
         }
         if (p.contains("audio") && p["audio"].is_array())
             for (const json& a : p["audio"]) {
@@ -239,8 +243,11 @@ json Comp::toJson() const {
     if (project.proxyScale != 0.5) p["proxy_scale"] = project.proxyScale;
     if (!project.projectDir.empty()) p["project_directory"] = project.projectDir;
     if (!project.vars.empty()) p["context"] = project.vars;
-    if (!project.editBefore.empty() || !project.editAfter.empty() || project.editHandles != 24)
+    if (!project.editBefore.empty() || !project.editAfter.empty() || project.editHandles != -1) {
         p["edit"] = {{"before", project.editBefore}, {"after", project.editAfter}, {"handles", project.editHandles}};
+        if (!project.editShotHandles.empty()) p["edit"]["shot_handles"] = project.editShotHandles;
+        if (project.editOwnHandles > 0) p["edit"]["own_handles"] = project.editOwnHandles;
+    }
     if (!project.audio.empty()) {
         json a = json::array();
         for (const auto& t : project.audio) {

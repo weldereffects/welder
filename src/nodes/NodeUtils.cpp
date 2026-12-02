@@ -394,7 +394,7 @@ std::optional<std::pair<double, double>> nodeFrameRange(Node* n) {
 
 
 std::string buildEditCut(Comp& c, const std::string& shot, double first, double last, double x, double y,
-                         const std::string& cutName) {
+                         const std::string& cutName, int defaultHandles) {
     Node* cur = c.find(shot);
     const auto& pr = c.project;
     if (!cur || (pr.editBefore.empty() && pr.editAfter.empty())) return "";
@@ -404,8 +404,12 @@ std::string buildEditCut(Comp& c, const std::string& shot, double first, double 
     };
     auto mark = [&](double dx, double dy) { return json{{"x", x + dx}, {"y", y + dy}, {"edit_mode", true}}; };
     std::vector<Node*> clips;
-    const int h = std::max(0, pr.editHandles);
-    auto neighbour = [&](const std::string& file, bool before, double dx) {
+    auto handlesOf = [&](const std::string& file) {
+        auto it = pr.editShotHandles.find(file);
+        return std::max(0, it != pr.editShotHandles.end() ? it->second : pr.editHandles >= 0 ? pr.editHandles : defaultHandles);
+    };
+    auto neighbour = [&](const std::string& entry, const std::string& file, bool before, double dx) {
+        const int h = handlesOf(entry);
         Node* r = c.addNode("Read", uniq(before ? "EditBefore" : "EditAfter"), {{"file", file}}, mark(dx, 0));
         updateReadRange(r);
         r->paramsChanged();
@@ -419,12 +423,18 @@ std::string buildEditCut(Comp& c, const std::string& shot, double first, double 
         clips.push_back(out);
     };
     double dx = 0;
-    for (const auto& f : pr.editBefore) neighbour(c.resolvePath(f), true, (dx += 130) - 130);
+    for (const auto& f : pr.editBefore) neighbour(f, c.resolvePath(f), true, (dx += 130) - 130);
+    // this shot, with its own handles past the play range where it has the frames
+    if (const int oh = std::max(0, pr.editOwnHandles); oh > 0) {
+        const auto rr = nodeFrameRange(cur);
+        first = rr ? std::max(rr->first, first - oh) : first - oh;
+        last = rr ? std::min(rr->second, last + oh) : last + oh;
+    }
     Node* sh = c.addNode("FrameRange", uniq("EditShot"), {{"first_frame", first}, {"last_frame", last}}, mark(dx, 90));
     c.setInput(sh, 0, cur);
     clips.push_back(sh);
     dx += 130;
-    for (const auto& f : pr.editAfter) neighbour(c.resolvePath(f), false, (dx += 130) - 130);
+    for (const auto& f : pr.editAfter) neighbour(f, c.resolvePath(f), false, (dx += 130) - 130);
     Node* cut = c.addNode("AppendClip", !cutName.empty() && !c.find(cutName) ? cutName : uniq("EditCut"), {{"firstFrame", 1}}, mark(dx * 0.5 - 65, 200));
     for (size_t i = 0; i < clips.size(); ++i) c.setInput(cut, (int)i, clips[i]);
     return cut->name;

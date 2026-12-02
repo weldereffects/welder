@@ -79,7 +79,7 @@ const std::vector<Shortcut>& shortcuts() {
         {"Node Graph", "drag a pipe into empty space", "the node search: the node made there is wired to the pipe", true},
         {"Node Graph", "click a port, click a node", "connect them (for nodes far apart; Esc cancels)", true},
         {"Node Graph", "Ctrl+right-click a pipe", "disconnect it", true},
-        {"Node Graph", "Ctrl+click an output", "its layers: view one in the viewer, or add a ChannelOps that takes it out as RGBA", true},
+        {"Node Graph", "Ctrl+click an output", "its layers: view one in the viewer, or add a ChannelOps that takes it out as RGBA (also right-click > Layers...)", true},
         {"Node Graph", "double-click a backdrop", "its body: collapse it; its title: title, label size, colour", true},
         {"Node Graph", "drop a node on a backdrop's edge", "the backdrop grows round it (Shift+Ctrl held: it doesn't)", true},
         {"Node Graph", "Middle-drag", "pan (Alt+drag too, when Preferences > Alt+drag cuts pipes is off)", true},

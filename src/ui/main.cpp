@@ -773,7 +773,9 @@ int main(int argc, char** argv) {
         // While a panel is maximized the dockspace is only kept alive (not drawn): the
         // docked panels keep their places and come back untouched on restore.
         lockTimelineHeight();  // only the viewer and node graph resize; the timeline keeps its height
-        ImGui::DockSpaceOverViewport(dock, vp, ui.maximized.empty() ? 0 : ImGuiDockNodeFlags_KeepAliveOnly);
+        // (#165) a panel maximized on another monitor's window leaves the main window's layout as it is
+        static bool maxInMain = true;
+        ImGui::DockSpaceOverViewport(dock, vp, ui.maximized.empty() || !maxInMain ? 0 : ImGuiDockNodeFlags_KeepAliveOnly);
         mark("frame setup");
         if (!ui.cinema) drawMenuBar(app, ui);
         mark("menu bar");
@@ -788,8 +790,23 @@ int main(int argc, char** argv) {
             static std::string focusedPanel;            // and the panel that had keyboard focus
             static std::string restored;
             static int reselect = 0;
+            // Panels on other monitors (torn off into windows of their own) stay as they are while a
+            // panel is maximized: a maximized viewer on the left screen kept the node graph on the right
+            // one (#165). A panel maximized out there fills its own window's area, not the main one.
+            static std::set<std::string> elsewhere;  // panels in other OS windows than the maximized one
+            static ImVec2 maxPos, maxSize;           // where a panel maximized outside the main window goes
             const bool justMaximized = lastMax != ui.maximized;
             if (justMaximized && !ui.maximized.empty() && lastMax.empty()) {
+                elsewhere.clear();
+                ImGuiWindow* mw = ImGui::FindWindowByName(ui.maximized.c_str());
+                const ImGuiViewport* host = mw && mw->Viewport && mw->WasActive ? mw->Viewport : vp;
+                maxInMain = host == vp || ui.cinema;
+                if (maxInMain) host = vp;
+                maxPos = host->WorkPos;
+                maxSize = host->WorkSize;
+                for (const char* n : kPanelNames)
+                    if (ImGuiWindow* w = ImGui::FindWindowByName(n); w && w->WasActive && w->Viewport && w->Viewport != host)
+                        elsewhere.insert(n);
                 shownTabs.clear();
                 for (const char* n : kPanelNames)
                     if (ImGuiWindow* w = ImGui::FindWindowByName(n); w && w->DockNode && w->DockNode->TabBar &&
@@ -802,19 +819,27 @@ int main(int argc, char** argv) {
                 restored = lastMax;
                 reselect = 2;  // once the hidden panels are back in their dock areas: their tabs and focus as they were
             }
+            if (ui.maximized.empty()) {
+                elsewhere.clear();
+                maxInMain = true;
+            }
             lastMax = ui.maximized;
-            // a maximized viewer keeps the timeline under it
-            const bool viewerMax = ui.maximized == "Viewer" && !ui.cinema;  // (cinema: no timeline)
-            const float tlH = viewerMax ? std::min(timelineHeight() + ImGui::GetFrameHeight(), vp->WorkSize.y * 0.5f) : 0.0f;  // (+ its title bar)
+            // the area the maximized panel fills: the main window's, or (maximized out on another
+            // monitor) the window it was in when it was maximized
+            const ImVec2 areaPos = maxInMain ? vp->WorkPos : maxPos, areaSize = maxInMain ? vp->WorkSize : maxSize;
+            // a maximized viewer keeps the timeline under it (when the timeline was beside it)
+            const bool viewerMax = ui.maximized == "Viewer" && !ui.cinema && !elsewhere.count("Timeline");  // (cinema: no timeline)
+            const float tlH = viewerMax ? std::min(timelineHeight() + ImGui::GetFrameHeight(), areaSize.y * 0.5f) : 0.0f;  // (+ its title bar)
             for (auto& p : kPanels) {
                 const bool timelineUnder = viewerMax && std::string(p.name) == "Timeline";
-                if (!ui.maximized.empty() && ui.maximized != p.name && !timelineUnder) continue;
+                const bool keep = elsewhere.count(p.name) > 0;  // on another monitor: drawn as usual
+                if (!ui.maximized.empty() && ui.maximized != p.name && !timelineUnder && !keep) continue;
                 if (timelineUnder) {
-                    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x, vp->WorkPos.y + vp->WorkSize.y - tlH), ImGuiCond_Always);
-                    ImGui::SetNextWindowSize(ImVec2(vp->WorkSize.x, tlH), ImGuiCond_Always);
-                } else if (!ui.maximized.empty()) {
-                    ImGui::SetNextWindowPos(vp->WorkPos, ImGuiCond_Always);
-                    ImGui::SetNextWindowSize(ImVec2(vp->WorkSize.x, vp->WorkSize.y - tlH), ImGuiCond_Always);
+                    ImGui::SetNextWindowPos(ImVec2(areaPos.x, areaPos.y + areaSize.y - tlH), ImGuiCond_Always);
+                    ImGui::SetNextWindowSize(ImVec2(areaSize.x, tlH), ImGuiCond_Always);
+                } else if (!ui.maximized.empty() && ui.maximized == p.name) {
+                    ImGui::SetNextWindowPos(areaPos, ImGuiCond_Always);
+                    ImGui::SetNextWindowSize(ImVec2(areaSize.x, areaSize.y - tlH), ImGuiCond_Always);
                     if (justMaximized) ImGui::SetNextWindowFocus();
                 }
                 p.fn(app, ui);

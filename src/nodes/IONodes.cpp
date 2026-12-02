@@ -824,8 +824,16 @@ public:
             Image sel2 = base;
             WriteOptions o2 = o;
             o2.encode = nullptr;
+            // its own file options, as its section of the panel shows them (#166)
+            const std::string bd2 = params.str("also_bit_depth", "default");
+            o2.bitDepth = bd2 == "default" ? 0 : bd2 == "32 float" ? 32 : std::atoi(bd2.c_str());
+            o2.tiffCompression = params.str("also_tiff_compression", "zip");
+            o2.exrType = params.str("also_datatype", "half") == "float" ? ExrPixelType::Float : ExrPixelType::Half;
+            o2.compression = params.str("also_compression", "zip");
+            o2.dwaLevel = (float)params.num("also_dwa_level", frame, 45.0);
+            o2.exrBboxDataWindow = false;
             encodeFor(p2, sel2, o2, "also_colorspace");
-            if (movie::isMoviePath(p2)) writeMovie(p2, sel2, fmt, o2, frame, movie2_);
+            if (movie::isMoviePath(p2)) writeMovie(p2, sel2, fmt, o2, frame, movie2_, "also_");
             else writeImage(p2, sel2, fmt, o2);
         }
         if (!session_ && (movie_ || movie2_)) finishExecute(true);  // a lone frame: a one-frame movie
@@ -845,16 +853,18 @@ private:
     std::string lastType_, lastFile_;
 
     void writeMovie(const std::string& p, const Image& sel, const Format& fmt, const WriteOptions& o, double frame,
-                    std::unique_ptr<movie::Writer>& movie_) {
+                    std::unique_ptr<movie::Writer>& movie_, const std::string& pre = "") {
         bool alpha = sel.ch("A") >= 0;
         raster::Raster r = toRaster(sel, fmt, o, alpha, true);
         if (!movie_) {
             std::filesystem::path fp(p);
             if (fp.has_parent_path()) std::filesystem::create_directories(fp.parent_path());
             movie::WriterOptions mo;
-            mo.codec = params.str("codec", "prores 422 hq");
+            // pre "also_": the also-write movie's own codec and quality
+            auto key = [&](const char* k) { return pre + k; };
+            mo.codec = params.str(key("codec"), "prores 422 hq");
             mo.fps = comp->fps;
-            mo.quality = (int)params.num("quality", frame, 90);
+            mo.quality = (int)params.num(key("quality"), frame, 90);
             mo.encoder = params.str("encoder", "auto");
             mo.rate = params.str("rate_control", "quality");
             mo.bitrate = params.num("bitrate", frame, 20);

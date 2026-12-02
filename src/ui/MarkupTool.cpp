@@ -23,6 +23,7 @@
 #include "core/Engine.h"
 #include "io/ImageIO.h"
 #include "nodes/Markup.h"
+#include "nodes/NodeUtils.h"
 
 namespace strata::ui {
 
@@ -300,7 +301,9 @@ void setSaveSettings(App& app, Node* n, const json& s) {
     n->ui["markup_save"] = s;  // (shown at once; the queued edit keeps undo / save in step)
 }
 
-// The file a first save suggests: next to the comp, "<comp>_<node>_<frame>.<ext>".
+// The file a first save suggests: next to the comp, "<comp>_<node>.####.<ext>" - the comp's name
+// carries its version, and #### becomes the frame each save is made on, so stills from different
+// frames don't replace each other (#166).
 std::string defaultSavePath(App& app, Node* n, const std::string& type) {
     fs::path dir;
     std::string stem = "untitled";
@@ -316,9 +319,7 @@ std::string defaultSavePath(App& app, Node* n, const std::string& type) {
 #endif
                    ))
         dir = h;
-    char fr[32];
-    std::snprintf(fr, sizeof fr, "%04d", (int)std::floor(app.frame + 0.5));
-    return (dir / (stem + "_" + n->name + "_" + fr + extOf(type))).string();
+    return (dir / (stem + "_" + n->name + ".####" + extOf(type))).string();
 }
 
 std::string withExt(const std::string& path, const std::string& type) {
@@ -955,6 +956,7 @@ void drawMarkupPanel(App& app, UiState& ui, Node* n) {
             s["file"] = std::string(pbuf);
             setSaveSettings(app, n, s);
         }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("#### (or %%04d) in the name becomes the frame number when saving");
         ImGui::SameLine();
         if (ImGui::Button("Browse")) {
             App* ap = &app;
@@ -978,7 +980,7 @@ void drawMarkupPanel(App& app, UiState& ui, Node* n) {
     }
     {
         std::error_code ec;
-        if (fs::exists(fs::path(file), ec)) ImGui::TextDisabled("%*s(this file exists: saving replaces it)", 0, "");
+        if (fs::exists(fs::path(expandFramePattern(file, (int)std::floor(app.frame + 0.5))), ec)) ImGui::TextDisabled("%*s(this file exists: saving replaces it)", 0, "");
     }
     kit::skipLabel();
     ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(kit::accent()));
@@ -992,7 +994,8 @@ void drawMarkupPanel(App& app, UiState& ui, Node* n) {
             s["file"] = file;
             setSaveSettings(app, n, s);
         }
-        if (markupSaveImage(app, name, sc, file, &err)) app.message("saved " + file);
+        const std::string out = expandFramePattern(file, (int)std::floor(app.frame + 0.5));  // #### / %04d: this frame
+        if (markupSaveImage(app, name, sc, out, &err)) app.message("saved " + out);
         else app.message("Save image failed: " + err);
     }
 }
