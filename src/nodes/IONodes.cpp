@@ -400,13 +400,15 @@ public:
             inflight_.erase(k);
             files_.emplace_front(k, r);
             const size_t rb = r && r->image ? r->image->bytes() : 0;
-            // Decoded again soon after it was let go: the frames this render reads in turn don't fit
+            // Decoded again seconds after it was let go: the frames this render reads in turn don't fit
             // (a temporal node over big files), and every tile would decode them all again - a full-size
             // TemporalTracer frame decoded 1,000 files for its 25, for minutes. The budget grows to hold
             // them, while there's memory free.
             const auto now = std::chrono::steady_clock::now();
             if (auto ev = evicted_.find(k); ev != evicted_.end()) {
-                if (now - ev->second < std::chrono::seconds(120)) {
+                // (within seconds: a render thrashing. Playback looping a range comes back to a frame
+                // much later, and its own frame cache holds the results anyway.)
+                if (now - ev->second < std::chrono::seconds(10)) {
                     const double room = platform::availableRamGB() * (1u << 30) / 2;  // at most half what's free
                     if ((double)(extra_ + rb) < room) extra_ += rb;
                 }
