@@ -236,6 +236,25 @@ int main() {
         CHECK(threw);
     });
 
+    test("a big file is read in pieces, the same", [&] {  // over 16 MB: slurp() reads it in parallel
+        const int W = 2400, H = 1800;
+        Image im(Box(0, 0, W, H), {"R", "G", "B", "A"});
+        uint32_t r = 12345;
+        for (auto& v : im.data) v = (float)((r = r * 1664525u + 1013904223u) >> 8) / (1u << 24);  // noise: barely compresses
+        Format fm;
+        fm.width = W, fm.height = H;
+        ExrWriteOptions o;
+        o.type = ExrPixelType::Float;
+        o.compression = "none";
+        const std::string p = (tmp / "big_noise.exr").string();
+        writeExr(p, im, fm, o);
+        CHECK(std::filesystem::file_size(p) > (size_t(16) << 20));
+        ExrFile f = readExr(p);
+        CHECK(f.image && f.image->data.size() == im.data.size());
+        bool same = f.image && f.image->data == im.data;
+        CHECK(same);
+    });
+
     std::printf("\n%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

@@ -2,6 +2,8 @@
 #include "ExrIO.h"
 
 #include <fstream>
+#include <cstdlib>
+#include <atomic>
 #include <filesystem>
 #include <Iex.h>
 #include <ImfIO.h>
@@ -202,7 +204,27 @@ std::vector<char> slurp(const std::string& path) {
     if (n <= 0) throw RenderError("empty file: " + path);
     f.seekg(0);
     std::vector<char> d((size_t)n);
-    if (!f.read(d.data(), n)) throw RenderError("cannot read " + path);
+    // A big file in several pieces at once: one sequential read of a 50 MB plate from a network
+    // share ran far below the link's speed (36 MB/s), and held up every frame. Local disks gain too.
+    constexpr std::streamoff kPiece = std::streamoff(8) << 20;
+    const int pieces = (int)std::min<std::streamoff>(8, n / kPiece);
+    if (pieces < 2 || std::getenv("STRATA_SERIAL_READS")) {
+        if (!f.read(d.data(), n)) throw RenderError("cannot read " + path);
+        return d;
+    }
+    f.close();
+    std::atomic<bool> ok{true};
+    std::vector<std::thread> ts;
+    const std::streamoff step = (n + pieces - 1) / pieces;
+    for (int i = 0; i < pieces; ++i)
+        ts.emplace_back([&, i] {
+            const std::streamoff a = step * i, b = std::min(n, a + step);
+            if (a >= b) return;
+            std::ifstream g(p, std::ios::binary);
+            if (!g || !g.seekg(a) || !g.read(d.data() + a, b - a)) ok = false;
+        });
+    for (auto& t : ts) t.join();
+    if (!ok) throw RenderError("cannot read " + path);
     return d;
 }
 
