@@ -299,7 +299,7 @@ struct RotoState {
     bool cloneSourceSet = false, cloneOffsetSet = false;
     ImVec2 cloneSource, cloneOffset;    // image space; offset = destination - source
     // Mouse drags
-    enum class Drag { None, Points, TanL, TanR, Feather, PointFeather, Marquee, Box, NewTangent, Jack, JackRotate, Paint, BrushSize, FeatherPts, LineWidth, LineFeather,
+    enum class Drag { None, Points, TanL, TanR, Feather, FeatherTanL, FeatherTanR, PointFeather, Marquee, Box, NewTangent, Jack, JackRotate, Paint, BrushSize, FeatherPts, LineWidth, LineFeather,
                       Freehand, Reshape, ReshapeSize } drag = Drag::None;
     int lineShape = -1, linePoint = -1;  // an open spline's width / feather handle being dragged
     ImVec2 dragStartImg, dragStartScreen;
