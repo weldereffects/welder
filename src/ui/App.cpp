@@ -541,9 +541,18 @@ void App::setDiskCacheGB(double gb) {
     }
 }
 
+// The viewer's tile cache (MB). A fixed 3 GB filled up on a comp with a temporal node over big
+// frames (TemporalTracer reads 25 frames of a 4.6K plate) and evicted tiles it needed again, with
+// most of a 128 GB machine free. About a tenth of RAM, 3 to 16 GB (filled only as frames need);
+// STRATA_VIEWER_CACHE_MB sets it.
+long App::viewerCacheMB() {
+    if (const char* e = std::getenv("STRATA_VIEWER_CACHE_MB"); e && *e) return std::max(256L, std::atol(e));
+    return (long)std::clamp(platform::physicalRamGB() * 0.1 * 1024, 3072.0, 16384.0);
+}
+
 void App::resetEngine() {
     EngineOptions o;
-    o.cacheBytes = size_t(3) << 30;  // the viewer keeps up to 3 GiB of tiles
+    o.cacheBytes = size_t(viewerCacheMB()) << 20;
     engine_ = std::make_unique<Engine>(o);
     engine_->setProfile(profiling_);  // (a new engine keeps the Performance panel going)
 }

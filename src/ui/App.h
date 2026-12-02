@@ -459,6 +459,7 @@ private:
     void batchLoop(RenderRequest r);
     void frameServerLoop(const RenderRequest& r, const std::vector<Node*>& writes);
     void resetEngine();
+    static long viewerCacheMB();  // the viewer engine's tile cache size
     std::string snapshot() const;
     void restore(const std::string& snap);
 

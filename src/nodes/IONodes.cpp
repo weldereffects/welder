@@ -29,7 +29,10 @@ namespace {
 size_t fileCacheBytes() {
     static const size_t b = [] {
         if (const char* e = std::getenv("STRATA_READ_CACHE_MB")) return (size_t)std::max(64L, std::atol(e)) << 20;
-        return (size_t)std::min(3.0 * 1024, platform::physicalRamGB() * 1024 * 0.05) << 20;
+        // About a tenth of RAM, 512 MB to 16 GB. It was 5% up to 3 GB: a temporal node reading 25
+        // frames of a 4.6K plate at proxy scale needs ~7 GB here, and below that each frame was
+        // decoded again for every tile that asked for it.
+        return (size_t)std::clamp(platform::physicalRamGB() * 1024 * 0.1, 512.0, 16384.0) << 20;
     }();
     return b;
 }
@@ -323,6 +326,7 @@ public:
         });
         if (scale == 1.0 && !useProxy) return full;
         return once(key, [&]() -> std::shared_ptr<ExrFile> {
+            demote(key0);  // working at a proxy scale: the full file goes first when memory runs short
             if (useProxy) {
                 // the proxy stands in for the full image at this scale: fit it to the scaled format
                 Format fullFmt = comp ? comp->format : full->format;
@@ -352,6 +356,16 @@ public:
                 return files_.front().second;
             }
         return nullptr;
+    }
+
+    // Move a decoded file to the end of the cache, the first to go.
+    void demote(const std::string& k) {
+        std::lock_guard<std::mutex> l(m_);
+        for (auto it = files_.begin(); it != files_.end(); ++it)
+            if (it->first == k) {
+                files_.splice(files_.end(), files_, it);
+                return;
+            }
     }
 
     // `make` runs once per key at a time: others asking meanwhile wait for its result (or error).
@@ -388,7 +402,9 @@ public:
             size_t bytes = 0, n = 0;
             for (auto it = files_.begin(); it != files_.end();) {
                 bytes += it->second && it->second->image ? it->second->image->bytes() : 0;
-                if (++n > 2 && (bytes > fileCacheBytes() || n > 32)) it = files_.erase(it);
+                // (up to 128 entries: a 24-frame trail at proxy scale holds 50 - full and scaled - and
+                // the old limit of 32 decoded frames again mid-render however much memory was free)
+                if (++n > 2 && (bytes > fileCacheBytes() || n > 128)) it = files_.erase(it);
                 else ++it;
             }
         }

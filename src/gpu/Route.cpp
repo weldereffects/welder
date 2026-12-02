@@ -62,7 +62,13 @@ Routed::Routed(const char* name, uint64_t variant, size_t work) : name_(name), v
     else if (e.samples[0] < kProbes) gpu_ = false;
     else {
         const bool faster = e.rate[1] < e.rate[0];
-        gpu_ = (k % kRecheck == kRecheck - 1) ? !faster : faster;
+        // The further behind the slower side is, the less often it is tried again: GPU Merge at
+        // 0.1x the CPU still took 1 job in 32 (hundreds of 4 ms jobs a render that the CPU does
+        // in 0.3 ms). Within 2x: 1 in 32; 4x: 1 in 128; 8x: 1 in 512; 16x or more: 1 in 2048.
+        const double lo = std::min(e.rate[0], e.rate[1]), hi = std::max(e.rate[0], e.rate[1]);
+        const double gap = lo > 0 ? hi / lo : 64.0;
+        const uint64_t every = gap < 2 ? kRecheck : kRecheck * (uint64_t)std::clamp(gap * gap / 4, 1.0, 64.0);
+        gpu_ = (k % every == every - 1) ? !faster : faster;
     }
 }
 
