@@ -16,6 +16,7 @@
 #include "../core/Platform.h"
 
 #if STRATA_HAVE_NCNN
+#include <chrono>
 #include <gpu.h>
 #include <layer.h>
 #include <net.h>
@@ -421,6 +422,13 @@ static std::mutex g_runM;  // one inference at a time (each uses every core / th
 
 retime::Fields interpolate(const std::vector<float>& a, const std::vector<float>& b, int w, int h, double t,
                            const Options& o) {
+    static const bool timing = std::getenv("STRATA_OFLOW_TIMING") != nullptr;
+    auto tt = std::chrono::steady_clock::now();
+    auto stage = [&](const char* what) {
+        const auto now = std::chrono::steady_clock::now();
+        if (timing) std::fprintf(stderr, "    rife %-8s %7.1f ms\n", what, std::chrono::duration<double, std::milli>(now - tt).count());
+        tt = now;
+    };
     std::string name = o.model.empty() ? defaultModel() : o.model;
     if (name.empty()) throw RenderError("RIFE: no models found (looked in " + modelSearchPath() + ")");
     auto model = loadModel(name, o.gpu);
@@ -456,7 +464,9 @@ retime::Fields interpolate(const std::vector<float>& a, const std::vector<float>
         }
         return m;
     };
+    stage("resize");
     ncnn::Mat in0 = toMat(pa), in1 = toMat(pb);
+    stage("toMat");
     ncnn::Mat ts(pw, ph, 1);
     ts.fill((float)t);
     ncnn::Mat f0, f1, mk;
@@ -482,40 +492,51 @@ retime::Fields interpolate(const std::vector<float>& a, const std::vector<float>
         return true;
     };
     run(*model);
+    stage("network");
     if (!finite() && model->gpu) {  // fp16 overflow on this GPU: redo in fp32
         model = loadModel(name, true, true);
         run(*model);
     }
     if (!finite()) throw RenderError("RIFE: the network produced invalid values");
+    stage("check");
     // back to image resolution, rows bottom-up, flows in image pixels
     retime::Fields F;
     F.resizeTo(w, h);
     const float kx = (float)nw / w, ky = (float)nh / h;
-    auto bil = [&](const ncnn::Mat& m, int c, float x, float r) {
-        x = std::clamp(x, 0.0f, (float)(nw - 1));
-        r = std::clamp(r, 0.0f, (float)(nh - 1));
-        int x0 = (int)x, r0 = (int)r, x1 = std::min(x0 + 1, nw - 1), r1 = std::min(r0 + 1, nh - 1);
-        float fx = x - x0, fr = r - r0;
-        const ncnn::Mat ch = m.channel(c);
-        const float* a0 = ch.row(r0);
-        const float* a1 = ch.row(r1);
-        float u = a0[x0] + (a0[x1] - a0[x0]) * fx;
-        float v = a1[x0] + (a1[x1] - a1[x0]) * fx;
-        return u + (v - u) * fr;
-    };
+    // the five network planes, row pointers worked out once per row
+    const float* pl[5] = {f0.channel(0), f0.channel(1), f1.channel(0), f1.channel(1), mk.channel(0)};
+    const int ws[5] = {f0.w, f0.w, f1.w, f1.w, mk.w};
+    // each column's two samples and weight, worked out once (they're the same on every row)
+    std::vector<int> cx0(w), cx1(w);
+    std::vector<float> cfx(w);
+    for (int x = 0; x < w; ++x) {
+        const float xs = std::clamp((x + 0.5f) * kx - 0.5f, 0.0f, (float)(nw - 1));
+        cx0[x] = (int)xs, cx1[x] = std::min(cx0[x] + 1, nw - 1), cfx[x] = xs - cx0[x];
+    }
     retime::parallelFor(h, [&](int y0, int y1) {
-        for (int y = y0; y < y1; ++y)
+        for (int y = y0; y < y1; ++y) {
+            const float r = std::clamp((nh - 1) - ((y + 0.5f) * ky - 0.5f), 0.0f, (float)(nh - 1));
+            const int r0 = (int)r, r1 = std::min(r0 + 1, nh - 1);
+            const float fr = r - r0;
+            const float *a0[5], *a1[5];
+            for (int k = 0; k < 5; ++k) a0[k] = pl[k] + (size_t)r0 * ws[k], a1[k] = pl[k] + (size_t)r1 * ws[k];
+            auto bil = [&](int k, int x) {
+                const float u = a0[k][cx0[x]] + (a0[k][cx1[x]] - a0[k][cx0[x]]) * cfx[x];
+                const float v = a1[k][cx0[x]] + (a1[k][cx1[x]] - a1[k][cx0[x]]) * cfx[x];
+                return u + (v - u) * fr;
+            };
+            const size_t row = (size_t)y * w;
             for (int x = 0; x < w; ++x) {
-                float xs = (x + 0.5f) * kx - 0.5f, ys = (y + 0.5f) * ky - 0.5f;
-                float r = (nh - 1) - ys;
-                size_t i = (size_t)y * w + x;
-                F.fx0[i] = bil(f0, 0, xs, r) / kx;
-                F.fy0[i] = -bil(f0, 1, xs, r) / ky;
-                F.fx1[i] = bil(f1, 0, xs, r) / kx;
-                F.fy1[i] = -bil(f1, 1, xs, r) / ky;
-                F.m[i] = std::clamp(bil(mk, 0, xs, r), 0.0f, 1.0f);
+                const size_t i = row + x;
+                F.fx0[i] = bil(0, x) / kx;
+                F.fy0[i] = -bil(1, x) / ky;
+                F.fx1[i] = bil(2, x) / kx;
+                F.fy1[i] = -bil(3, x) / ky;
+                F.m[i] = std::clamp(bil(4, x), 0.0f, 1.0f);
             }
+        }
     });
+    stage("upscale");
     return F;
 }
 

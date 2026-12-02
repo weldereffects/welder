@@ -94,6 +94,14 @@ private:
         return r;
     }
 
+    // STRATA_OFLOW_TIMING: where a frame's time goes
+    static void stage(const char* what, std::chrono::steady_clock::time_point& t) {
+        static const bool on = std::getenv("STRATA_OFLOW_TIMING") != nullptr;
+        const auto now = std::chrono::steady_clock::now();
+        if (on) std::fprintf(stderr, "  %-10s %7.1f ms\n", what, std::chrono::duration<double, std::milli>(now - t).count());
+        t = now;
+    }
+
     std::shared_ptr<const Image> build(RenderArgs& a, const Box& D) {
         Engine& e = a.engine;
         const double f = a.frame;
@@ -142,13 +150,17 @@ private:
                 addAll(*fetch(A + 1), w, all);
                 continue;
             }
+            auto ts = std::chrono::steady_clock::now();
             auto ia = fetch(A), ib = fetch(A + 1);
+            stage("inputs", ts);
             Fields F;
             if (method == "blend") F = blendFields(D.width(), D.height(), t);
             else if (rife_) F = rifeFields(*ia, *ib, t);
             else F = flowFields(e, A, *ia, *ib, t, D);
+            stage("fields", ts);
             if (!retimed.empty()) warpBlend(*ia, *ib, F, retimed, cubic, *out, w, true);
             if (!held.empty()) addAll(t < 0.5 ? *ia : *ib, w, held);
+            stage("warp", ts);
         }
         return out;
     }
@@ -183,6 +195,27 @@ private:
         return fieldsAt(*motion, t);
     }
 
+    // display-encode (sRGB) for the network, which was trained on 8-bit video. From a table: a pow
+    // per channel per pixel was a tenth of a RIFE frame's CPU time.
+    static float srgbEncode(float l) {
+        constexpr int N = 16384;
+        static const std::vector<float> lut = [] {
+            std::vector<float> t(N + 2);
+            for (int i = 0; i <= N + 1; ++i) {
+                const double x = std::min(1.0, (double)i / N);
+                t[i] = (float)(x <= 0.0031308 ? 12.92 * x : 1.055 * std::pow(x, 1 / 2.4) - 0.055);
+            }
+            return t;
+        }();
+        if (!(l > 0)) return 0;  // (NaN too)
+        if (l >= 1) return 1;
+        if (l <= 0.0031308f) return 12.92f * l;
+        const float x = l * N;
+        const int i = (int)x;
+        const float f = x - (float)i;
+        return lut[i] + (lut[i + 1] - lut[i]) * f;
+    }
+
     Fields rifeFields(const Image& ia, const Image& ib, double t) {
         const int W = ia.bounds.width(), H = ia.bounds.height();
         auto rgb = [&](const Image& img) {
@@ -195,12 +228,7 @@ private:
                     for (int x = 0; x < W; ++x) {
                         size_t i = (size_t)y * W + x;
                         const float* s = img.data.data() + i * nc;
-                        for (int c = 0; c < 3; ++c) {
-                            float l = ch[c] >= 0 ? s[ch[c]] : 0.0f;
-                            // display-encode (sRGB) for the network, which was trained on 8-bit video
-                            float v = l <= 0 ? 0 : l <= 0.0031308f ? 12.92f * l : 1.055f * std::pow(std::min(l, 1.0f), 1 / 2.4f) - 0.055f;
-                            p[(size_t)c * W * H + i] = v;
-                        }
+                        for (int c = 0; c < 3; ++c) p[(size_t)c * W * H + i] = srgbEncode(ch[c] >= 0 ? s[ch[c]] : 0.0f);
                     }
             });
             return p;

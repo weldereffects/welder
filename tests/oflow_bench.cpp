@@ -63,7 +63,10 @@ int main(int argc, char** argv) {
     c->firstFrame = 1001;
     c->lastFrame = 1001 + frames - 1;
     Node* rd = c->addNode("Read", "Read1", json{{"file", (dir / "scan.####.exr").string()}, {"first", 1001}, {"last", 1001 + src - 1}});
-    Node* of = c->addNode("OFlow", "OFlow1", json{{"speed", speed}});
+    // OFLOW_BENCH_NODE=RIFE: the RIFE node instead; OFLOW_BENCH_SCALE=0.5: at a proxy scale (as the viewer)
+    const char* nodeType = std::getenv("OFLOW_BENCH_NODE");
+    Node* of = c->addNode(nodeType ? nodeType : "OFlow", "Retime1", json{{"speed", speed}});
+    const double sc = std::getenv("OFLOW_BENCH_SCALE") ? std::atof(std::getenv("OFLOW_BENCH_SCALE")) : 1.0;
     c->setInput(of, 0, rd);
     const int hw = (int)std::max(1u, std::thread::hardware_concurrency());
     std::vector<std::unique_ptr<Engine>> es;
@@ -72,6 +75,7 @@ int main(int argc, char** argv) {
         ao.cacheBytes = size_t(384) << 20;
         ao.threads = n == 1 ? 0 : std::max(2, (hw + n - 1) / n);  // as the editor's read-ahead
         es.push_back(std::make_unique<Engine>(ao));
+        es.back()->setScale(sc);
     }
     std::atomic<int> next{1001};
     auto t0 = std::chrono::steady_clock::now();
