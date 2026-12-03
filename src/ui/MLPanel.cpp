@@ -346,6 +346,14 @@ void drawMLPanel(App& app, UiState& ui, Node* n) {
         ImGui::TextDisabled("models");
         for (auto& id : models) modelRow(app, id);
     }
+    if (n->type == "LTXComposite") {
+        std::string est = mlnodes::ltxCompositeEstimate(n, e);
+        ImGui::PushTextWrapPos(0);
+        if (!est.empty()) ImGui::TextUnformatted(est.c_str());
+        ImGui::TextDisabled("Runs on LTX's servers: the clip is uploaded and billed to your LTX account. "
+                            "A finished run with the same inputs and settings is reused, not paid for again.");
+        ImGui::PopTextWrapPos();
+    }
     if (n->type == "LTX") {
         json lora = ml::icLora(n->params.str("preset", "Pixel Upscaler x2"));
         std::string note = lora.value("note", std::string());

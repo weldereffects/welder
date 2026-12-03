@@ -27,6 +27,7 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#include <wincrypt.h>
 #ifndef PROCESS_QUERY_LIMITED_INFORMATION
 #define PROCESS_QUERY_LIMITED_INFORMATION 0x1000
 #endif
@@ -360,6 +361,70 @@ void setOffline(bool on) {
         std::ofstream(f) << "Welder's ML worker doesn't use the network while this file is here (offline mode).\n";
     } else
         fs::remove(f, ec);
+}
+
+bool cloudNodes() { return exists(S(P(home()) / "cloud")); }
+
+void setCloudNodes(bool on) {
+    std::error_code ec;
+    const fs::path f = P(home()) / "cloud";
+    if (on) {
+        fs::create_directories(P(home()), ec);
+        std::ofstream(f) << "Cloud nodes are on (Preferences > Cloud): LTXComposite may upload clips to LTX's API.\n";
+    } else
+        fs::remove(f, ec);
+}
+
+namespace {
+fs::path ltxKeyFile() { return P(home()) / "ltx-api-key.dat"; }
+}  // namespace
+
+bool ltxKeyFromEnv() {
+    for (const char* v : {"LTXV_API_KEY", "WELDER_LTX_API_KEY"})
+        if (const char* e = std::getenv(v); e && *e) return true;
+    return false;
+}
+
+bool ltxKeySaved() {
+    std::error_code ec;
+    return ltxKeyFromEnv() || fs::file_size(ltxKeyFile(), ec) > 0;
+}
+
+bool saveLtxKey(const std::string& key, std::string* err) {
+    std::error_code ec;
+    std::string t = key;
+    while (!t.empty() && std::isspace((unsigned char)t.back())) t.pop_back();
+    while (!t.empty() && std::isspace((unsigned char)t.front())) t.erase(t.begin());
+    if (t.empty()) {
+        fs::remove(ltxKeyFile(), ec);
+        return true;
+    }
+    if (t.find_first_of(" \r\n\t\"") != std::string::npos) {
+        if (err) *err = "that doesn't look like an API key";
+        return false;
+    }
+    std::string data = t;
+#ifdef _WIN32
+    DATA_BLOB in{(DWORD)t.size(), (BYTE*)t.data()}, out{};
+    if (!CryptProtectData(&in, L"Welder LTX API key", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) {
+        if (err) *err = "Windows couldn't encrypt the key (error " + std::to_string(GetLastError()) + ")";
+        return false;
+    }
+    data.assign((const char*)out.pbData, out.cbData);
+    LocalFree(out.pbData);
+#endif
+    fs::create_directories(P(home()), ec);
+    {
+        std::ofstream f(ltxKeyFile(), std::ios::binary | std::ios::trunc);
+        if (!(f << data)) {
+            if (err) *err = "couldn't write " + S(ltxKeyFile());
+            return false;
+        }
+    }
+#ifndef _WIN32
+    fs::permissions(ltxKeyFile(), fs::perms::owner_read | fs::perms::owner_write, fs::perm_options::replace, ec);
+#endif
+    return true;
 }
 
 std::string pythonPath() {

@@ -3532,7 +3532,7 @@ void drawNodeGraph(App& app, UiState& ui) {
             if (cat == "OFX") continue;
             if (ImGui::BeginMenu(cat.c_str())) {
                 for (auto& d : nodeDefs())
-                    if (d.category == cat && ImGui::MenuItem(d.type.c_str())) createNode(app, ui, d.type);
+                    if (d.category == cat && nodeOffered(d.type) && ImGui::MenuItem(d.type.c_str())) createNode(app, ui, d.type);
                 ImGui::EndMenu();
             }
         }
@@ -3683,7 +3683,7 @@ void drawNodeGraph(App& app, UiState& ui) {
         struct Item { std::string label, type; json params; };
         std::vector<Item> items;
         for (auto& d : nodeDefs())
-            if (d.type != "OFX" && (q.empty() || lower(d.type).find(q) != std::string::npos))
+            if (d.type != "OFX" && nodeOffered(d.type) && (q.empty() || lower(d.type).find(q) != std::string::npos))
                 items.push_back({d.type, d.type, json::object()});
         // What other apps call the job: the nodes that do it here
         static const std::vector<std::pair<std::string, std::vector<std::string>>> kJobs = {

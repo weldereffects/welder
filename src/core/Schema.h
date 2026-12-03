@@ -73,6 +73,8 @@ struct NodeDef {
 
 const std::vector<NodeDef>& nodeDefs();
 const NodeDef* nodeDef(const std::string& type);
+// Whether the node menus list the type (cloud nodes only with Preferences > Cloud on).
+bool nodeOffered(const std::string& type);
 const std::vector<std::string>& categories();  // toolbar order
 unsigned int categoryColor(const std::string& category);  // ImU32 (ABGR)
 std::string categoryOf(const std::string& type);

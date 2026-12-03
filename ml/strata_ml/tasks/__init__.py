@@ -41,6 +41,7 @@ def registry():
         "delete_model": models.delete,
         "test": _lazy("test", "run"),
         "ltx": _lazy("ltx", "run"),
+        "ltx_composite": _lazy("ltx_cloud", "run"),
         "splat_train": _lazy("splat", "train"),
         "reconstruct": _lazy("reconstruct", "run"),
         "depth": _lazy("depth", "run"),
