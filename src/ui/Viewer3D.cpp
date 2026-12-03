@@ -22,6 +22,7 @@
 #include <set>
 
 #include "GL.h"
+#include "Keymap.h"
 #include "Panels.h"
 #include "nodes/CameraTrackerNode.h"
 #include "nodes/Geo.h"
@@ -2198,15 +2199,15 @@ bool viewer3DHotkeys(App& app, UiState& ui) {
     auto key = [&](ImGuiKey k, bool shift = false) {
         return !io.KeyCtrl && !io.KeyAlt && io.KeyShift == shift && ImGui::IsKeyPressed(k, false);
     };
-    if (key(ImGuiKey_Q)) { s.tool = View3DState::Tool::Select; return true; }
-    if (key(ImGuiKey_W)) { s.tool = View3DState::Tool::Move; return true; }
-    if (key(ImGuiKey_E)) { s.tool = View3DState::Tool::Rotate; return true; }
-    if (key(ImGuiKey_R)) { s.tool = View3DState::Tool::Scale; return true; }
-    if (key(ImGuiKey_L)) { s.localSpace = !s.localSpace; return true; }
-    if (key(ImGuiKey_V)) { s.quad = !s.quad; return true; }
+    if (keymap::act("v3d.select")) { s.tool = View3DState::Tool::Select; return true; }
+    if (keymap::act("v3d.move")) { s.tool = View3DState::Tool::Move; return true; }
+    if (keymap::act("v3d.rotate")) { s.tool = View3DState::Tool::Rotate; return true; }
+    if (keymap::act("v3d.scale")) { s.tool = View3DState::Tool::Scale; return true; }
+    if (keymap::act("v3d.local")) { s.localSpace = !s.localSpace; return true; }
+    if (keymap::act("v3d.quad")) { s.quad = !s.quad; return true; }
     if (Node* st = scene3dTarget(app)) {  // a Scene3D: P points, C card, Delete the edited card
-        if (key(ImGuiKey_P)) { s.tool = View3DState::Tool::Points; return true; }
-        if (key(ImGuiKey_C)) { s.tool = View3DState::Tool::Card; return true; }
+        if (keymap::act("v3d.points")) { s.tool = View3DState::Tool::Points; return true; }
+        if (keymap::act("v3d.card")) { s.tool = View3DState::Tool::Card; return true; }
         if (key(ImGuiKey_Escape) && !st->ui.value("pts", json::array()).empty()) { st->ui["pts"] = json::array(); return true; }
         if ((key(ImGuiKey_Delete) || key(ImGuiKey_Backspace)) && !editedCard(st).empty()) {
             const std::string nm = st->name, card = editedCard(st);
@@ -2228,14 +2229,14 @@ bool viewer3DHotkeys(App& app, UiState& ui) {
         if (key(ImGuiKey_3)) { runNodeButton(app, ui, et, "mesh_mode_face"); return true; }
         if (key(ImGuiKey_X) || key(ImGuiKey_Delete)) { runNodeButton(app, ui, et, "mesh_delete"); return true; }
     }
-    if (key(ImGuiKey_4)) { s.display = 4; return true; }
-    if (key(ImGuiKey_5)) { s.display = 5; return true; }
-    if (key(ImGuiKey_6)) { s.display = 6; return true; }
-    if (key(ImGuiKey_Equal) || key(ImGuiKey_KeypadAdd) || key(ImGuiKey_Equal, true)) {
+    if (keymap::act("v3d.wireframe")) { s.display = 4; return true; }
+    if (keymap::act("v3d.shaded")) { s.display = 5; return true; }
+    if (keymap::act("v3d.textured")) { s.display = 6; return true; }
+    if (keymap::act("v3d.manip_bigger")) {
         s.manipSize = std::min(5.0f, s.manipSize * 1.25f);
         return true;
     }
-    if (key(ImGuiKey_Minus) || key(ImGuiKey_KeypadSubtract)) {
+    if (keymap::act("v3d.manip_smaller")) {
         s.manipSize = std::max(0.2f, s.manipSize / 1.25f);
         return true;
     }
@@ -2266,13 +2267,14 @@ bool viewer3DHotkeys(App& app, UiState& ui) {
         });
         app.message("key set on frame " + std::to_string((int)std::lround(f)));
     };
-    if (key(ImGuiKey_S)) { setKeys({"translate", "rotate", "scaling"}); return true; }
-    if (key(ImGuiKey_W, true)) { setKeys({"translate"}); return true; }
-    if (key(ImGuiKey_E, true)) { setKeys({"rotate"}); return true; }
-    if (key(ImGuiKey_R, true)) { setKeys({"scaling"}); return true; }
+    if (keymap::act("v3d.key_all")) { setKeys({"translate", "rotate", "scaling"}); return true; }
+    if (keymap::act("v3d.key_translate")) { setKeys({"translate"}); return true; }
+    if (keymap::act("v3d.key_rotate")) { setKeys({"rotate"}); return true; }
+    if (keymap::act("v3d.key_scale")) { setKeys({"scaling"}); return true; }
     // framing
-    if (key(ImGuiKey_F) || key(ImGuiKey_A)) {
-        bool selOnly = key(ImGuiKey_F);
+    const bool frameSel = keymap::act("v3d.frame_selected");
+    if (frameSel || keymap::act("v3d.frame_all")) {
+        bool selOnly = frameSel;
         auto sd = geo::viewerScene(*app.comp, app.node(app.viewed), app.frame, &app.uiEngine());
         V3 lo(1e300, 1e300, 1e300), hi(-1e300, -1e300, -1e300);
         bool any = false;
