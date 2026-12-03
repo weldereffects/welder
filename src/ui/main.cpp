@@ -1692,6 +1692,7 @@ int main(int argc, char** argv) {
                         ui.prefsTab = std::atoi(arg.c_str());
                     } else if (what == "look") {  // a built-in theme's look ("linux"), as Preferences picks it
                         look() = builtinLook(arg);
+                        if (arg == "linux") app.newNodeOnA = true;
                         ui.pendingLook = true;
                     } else if (what == "lookjson") {  // look values over the current ones ({"shape":"pill",...})
                         json j = lookToJson(look());

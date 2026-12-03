@@ -856,58 +856,6 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     ImGui::PushStyleColor(ImGuiCol_FrameBg, ImGui::ColorConvertU32ToFloat4(theme().segment));
     ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(theme().segment));
 
-    segBegin();  // what's viewed
-    ImGui::AlignTextToFramePadding();
-    ImGui::PushFont(theme().medium, 0.0f);
-    if (active) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(themeAccent()), " %s", vname.empty() ? "Viewer" : vname.c_str());
-    else ImGui::TextDisabled(" %s", vname.empty() ? "Viewer" : vname.c_str());
-    ImGui::PopFont();
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip(active ? "The active viewer (number keys route here)" : "Click in this viewer to make it active");
-    ImGui::SameLine(0, 8);
-    pipeCombos(app, vn, aPipe, bPipe, v);
-    segEnd();
-
-    nextSeg(290);
-    segBegin();  // channels
-    ImGui::SetNextItemWidth(76);
-    if (ImGui::BeginCombo("##layer", v.layer.c_str())) {
-        for (auto& l : v.layers)
-            if (ImGui::Selectable(l.c_str(), l == v.layer)) {
-                v.layer = l;
-                v.dirtyTexture = true;
-            }
-        ImGui::EndCombo();
-    }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("layer");
-    {  // a segmented switch: RGB(A) R G B A Y
-        static const char* shortNames[] = {"RGB", "R", "G", "B", "A", "Y"};
-        static const ImU32 tints[] = {0, IM_COL32(255, 92, 92, 255), IM_COL32(110, 220, 110, 255), IM_COL32(100, 150, 255, 255),
-                                      IM_COL32(230, 230, 230, 255), IM_COL32(200, 200, 200, 255)};
-        ImGui::SameLine(0, 4);
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(1, 0));
-        for (int i = 0; i < 6; ++i) {
-            if (i) ImGui::SameLine();
-            const bool on = v.channel == i;
-            ImGui::PushID(i);
-            ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(on ? theme().segmentOn : theme().segment));
-            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(on ? (i ? tints[i] : theme().value) : theme().muted));
-            const float bw = ImGui::CalcTextSize(shortNames[i]).x + 12;
-            if (ImGui::Button(shortNames[i], ImVec2(std::max(bw, 22.0f), 0))) {
-                v.channel = on && i ? 0 : i;  // clicking the shown channel again goes back to colour
-                v.dirtyTexture = true;
-            }
-            if (on) {
-                const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
-                tdl->AddLine(ImVec2(mn.x + 4, mx.y - 1), ImVec2(mx.x - 4, mx.y - 1), i ? tints[i] : themeAccent(), 2);
-            }
-            ImGui::PopStyleColor(2);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", kChannelNames[i]);
-            ImGui::PopID();
-        }
-        ImGui::PopStyleVar();
-    }
-    segEnd();
-
     const bool rows = look().viewerRows;  // Preferences > Colours: the two-row toolbar
     // Double-click resets (#76). ImGui turns a double-click on a drag field into text entry, so
     // on that frame the field is drawn without it (Ctrl+click still types a value).
@@ -922,25 +870,92 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
             ImGui::ClearActiveID();
         }
     };
-    nextSeg(rows ? 200 : 340);
-    segBegin();  // display: exposure, gamma, the viewer transform (rows: the transform; the rest on row 2)
-    if (!rows) {
+    auto viewedSeg = [&] {
+        segBegin();  // what's viewed
         ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled(" f/stop");
-        ImGui::SameLine(0, 4);
-        ImGui::SetNextItemWidth(52);
-        resettingDrag("##fstop", &v.fstop, 0.05f, -10.0f, 10.0f, v.fstop == 0 ? "0" : "%+.1f", 0.0f);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Exposure in stops (double-click: 0, Ctrl+click: type a value)");
+        ImGui::PushFont(theme().medium, 0.0f);
+        if (active) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(themeAccent()), " %s", vname.empty() ? "Viewer" : vname.c_str());
+        else ImGui::TextDisabled(" %s", vname.empty() ? "Viewer" : vname.c_str());
+        ImGui::PopFont();
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip(active ? "The active viewer (number keys route here)" : "Click in this viewer to make it active");
         ImGui::SameLine(0, 8);
-        ImGui::TextDisabled("gamma");
-        ImGui::SameLine(0, 4);
-        ImGui::SetNextItemWidth(52);
-        resettingDrag("##gamma", &v.gamma, 0.01f, 0.2f, 4.0f, "%.2f", 1.0f);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Gamma (double-click: 1, Ctrl+click: type a value)");
-        ImGui::SameLine(0, 6);
+        pipeCombos(app, vn, aPipe, bPipe, v);
+        segEnd();
+    };
+    auto channelsSeg = [&] {
+        segBegin();  // channels
+        ImGui::SetNextItemWidth(76);
+        if (ImGui::BeginCombo("##layer", v.layer.c_str())) {
+            for (auto& l : v.layers)
+                if (ImGui::Selectable(l.c_str(), l == v.layer)) {
+                    v.layer = l;
+                    v.dirtyTexture = true;
+                }
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("layer");
+        {  // a segmented switch: RGB(A) R G B A Y
+            static const char* shortNames[] = {"RGB", "R", "G", "B", "A", "Y"};
+            static const ImU32 tints[] = {0, IM_COL32(255, 92, 92, 255), IM_COL32(110, 220, 110, 255), IM_COL32(100, 150, 255, 255),
+                                          IM_COL32(230, 230, 230, 255), IM_COL32(200, 200, 200, 255)};
+            ImGui::SameLine(0, 4);
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(1, 0));
+            for (int i = 0; i < 6; ++i) {
+                if (i) ImGui::SameLine();
+                const bool on = v.channel == i;
+                ImGui::PushID(i);
+                ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(on ? theme().segmentOn : theme().segment));
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(on ? (i ? tints[i] : theme().value) : theme().muted));
+                const float bw = ImGui::CalcTextSize(shortNames[i]).x + 12;
+                if (ImGui::Button(shortNames[i], ImVec2(std::max(bw, 22.0f), 0))) {
+                    v.channel = on && i ? 0 : i;  // clicking the shown channel again goes back to colour
+                    v.dirtyTexture = true;
+                }
+                if (on) {
+                    const ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
+                    tdl->AddLine(ImVec2(mn.x + 4, mx.y - 1), ImVec2(mx.x - 4, mx.y - 1), i ? tints[i] : themeAccent(), 2);
+                }
+                ImGui::PopStyleColor(2);
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", kChannelNames[i]);
+                ImGui::PopID();
+            }
+            ImGui::PopStyleVar();
+        }
+        segEnd();
+    };
+    auto displaySeg = [&] {
+        segBegin();  // display: exposure, gamma, the viewer transform (rows: the transform; the rest on row 2)
+        if (!rows) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled(" f/stop");
+            ImGui::SameLine(0, 4);
+            ImGui::SetNextItemWidth(52);
+            resettingDrag("##fstop", &v.fstop, 0.05f, -10.0f, 10.0f, v.fstop == 0 ? "0" : "%+.1f", 0.0f);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Exposure in stops (double-click: 0, Ctrl+click: type a value)");
+            ImGui::SameLine(0, 8);
+            ImGui::TextDisabled("gamma");
+            ImGui::SameLine(0, 4);
+            ImGui::SetNextItemWidth(52);
+            resettingDrag("##gamma", &v.gamma, 0.01f, 0.2f, 4.0f, "%.2f", 1.0f);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Gamma (double-click: 1, Ctrl+click: type a value)");
+            ImGui::SameLine(0, 6);
+        }
+        viewerProcessCombo(app);
+        segEnd();
+    };
+    if (!rows) {  // what's viewed | channels | display
+        viewedSeg();
+        nextSeg(290);
+        channelsSeg();
+        nextSeg(340);
+        displaySeg();
+    } else {  // channels and display first (#174), then what's viewed
+        channelsSeg();
+        nextSeg(200);
+        displaySeg();
+        nextSeg(290);
+        viewedSeg();
     }
-    viewerProcessCombo(app);
-    segEnd();
 
     // the view's buttons, as pieces: one segment (classic) or split over the two rows
     // a toggle button in the segment's style

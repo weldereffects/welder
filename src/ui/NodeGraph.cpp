@@ -704,7 +704,8 @@ void createNode(App& app, UiState& ui, const std::string& type, const json& para
     }
     app.checkpoint();
     std::string level = ui.graph.level;
-    app.edit([&app, type, params = params0, sel, at, base, branch, level, wireFrom, wireTo, wireToInput](Comp& c) {
+    const bool onA = app.newNodeOnA;
+    app.edit([&app, type, params = params0, sel, at, base, branch, level, wireFrom, wireTo, wireToInput, onA](Comp& c) {
         json uij = {{"x", std::round(at.x)}, {"y", std::round(at.y)}};
         if (type == "Backdrop") {
             uij["w"] = 320;
@@ -727,8 +728,8 @@ void createNode(App& app, UiState& ui, const std::string& type, const json& para
                 for (Node* o : c.outputsOf(s))
                     for (size_t k = 0; k < o->inputs.size(); ++k)
                         if (o->inputs[k] == s) c.setInput(o, (int)k, n);
-            int slot = 0;  // Preferences > Colours "new nodes feed A": a Merge's A, not B
-            if (look().feedA)
+            int slot = 0;  // B (the first input), or A when the setting says so (#174)
+            if (onA)
                 for (int k = 0; k < n->maxInputs(); ++k)
                     if (n->inputLabel(k) == "A") { slot = k; break; }
             c.setInput(n, slot, s);

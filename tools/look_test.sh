@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Looks (Preferences > Colours, ui/Look.h): the Linux theme's look, a new Merge taking the selected
 # node into A (feed A) or B, look values round-tripping through their JSON, and presets saved,
-# loaded and deleted. welder_ui driven with STRATA_TEST_KEYS (src/ui/main.cpp).
+# loaded and deleted. (Feed A is App::newNodeOnA, a setting of its own; picking Linux turns it on.) welder_ui driven with STRATA_TEST_KEYS (src/ui/main.cpp).
 #
 #   tools/look_test.sh [build dir]
 #
@@ -39,7 +39,7 @@ ok "default look: the selected node goes into B" 'echo "$out" | grep -q "inputs 
 ok "default look is Graphite's: rounded strip tiles, tinted pipes" \
    'echo "$out" | grep "look " | grep -q "\"base\":\"graphite\"" && echo "$out" | grep "look " | grep -q "\"tint_pipes\":true"'
 
-out=$(run "sel=G;add=Merge;inputs=Merge1;float=Merge1;lookprint" linux linux)
+out=$(run "look=linux;sel=G;add=Merge;inputs=Merge1;float=Merge1;lookprint" linux)
 ok "Linux: the selected node goes into A" 'echo "$out" | grep -q "inputs Merge1: B=- A=G"'
 ok "Linux look: solid square tiles, black pipes, compact, buttons right" \
    'l=$(echo "$out" | grep "look "); for k in "\"tiles\":\"solid\"" "\"shape\":\"square\"" "\"pipe\":0" "\"compact\":true" "\"buttons_right\":true" "\"Write\":\"#D9C24A\""; do echo "$l" | grep -q "$k" || exit 1; done'

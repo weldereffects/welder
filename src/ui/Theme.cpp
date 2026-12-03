@@ -148,7 +148,6 @@ Look builtinLook(const std::string& name) {
         l.tintPipes = false;
         l.pipe = 0x000000;
         l.maskPipe = 0x2A2A2A;
-        l.feedA = true;
         l.viewerRows = l.fitPanels = true;
         l.nodeColors = {{"Read", 0xA8A8A8}, {"Write", 0xD9C24A}, {"Image", 0xA8A8A8}, {"Merge", 0x4F7EC9}, {"Filter", 0xD9883A},
                         {"Draw", 0x5FAE5A},  {"Color", 0x9B82C9}, {"Transform", 0xB88AA6}, {"Keyer", 0x3FA39A},
@@ -162,7 +161,7 @@ json lookToJson(const Look& l) {
               {"text", l.text},       {"canvas", l.canvas},         {"viewer_bg", l.viewerBg},  {"compact", l.compact},
               {"square", l.square},   {"labels_right", l.labelsRight}, {"buttons_right", l.buttonsRight},
               {"grid_dots", l.gridDots}, {"tiles", l.tiles},        {"shape", l.shape},         {"node_text", l.nodeText},
-              {"tint_pipes", l.tintPipes}, {"pipe", l.pipe},        {"mask_pipe", l.maskPipe},  {"feed_a", l.feedA},
+              {"tint_pipes", l.tintPipes}, {"pipe", l.pipe},        {"mask_pipe", l.maskPipe},
               {"viewer_rows", l.viewerRows}, {"fit_panels", l.fitPanels}};
     json nc = json::object();
     for (auto& [k, v] : l.nodeColors) nc[k] = colorHex(v);
@@ -221,7 +220,6 @@ Look lookFromJson(const json& j) {
     flag("tint_pipes", l.tintPipes);
     hex("pipe", l.pipe);
     hex("mask_pipe", l.maskPipe);
-    flag("feed_a", l.feedA);
     flag("viewer_rows", l.viewerRows);
     flag("fit_panels", l.fitPanels);
     if (j.contains("node_colors") && j["node_colors"].is_object()) {

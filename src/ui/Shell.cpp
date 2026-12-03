@@ -1125,6 +1125,7 @@ static void drawLookPrefs(App& app, UiState& ui) {
             for (auto& t : themeNames())
                 if (ImGui::Selectable(themeLabel(t).c_str(), current.empty() && t == l.base && asBuilt)) {
                     l = builtinLook(t);
+                    if (t == "linux") app.newNodeOnA = true;  // (its feel: the selected node into A)
                     current.clear();
                     changed = true;
                 }
@@ -1255,7 +1256,7 @@ static void drawLookPrefs(App& app, UiState& ui) {
     check("OK / Cancel on the right", l.buttonsRight, "Dialog buttons in the bottom-right corner (node windows, Render, ...)");
     ImGui::SameLine(0, 16);
     check("Viewer toolbar in two rows", l.viewerRows,
-          "Row 1: what's viewed, channels and display on the left; resolution, proxy and pause on the right.\n"
+          "Row 1: channels, display and what's viewed on the left; resolution, proxy and pause on the right.\n"
           "Row 2: gain, gamma and saturation sliders, then the view buttons.");
     kit::skipLabel();
     check("Node windows fit their knobs", l.fitPanels,
@@ -1285,9 +1286,11 @@ static void drawLookPrefs(App& app, UiState& ui) {
         colorEdit("##maskpipe", l.maskPipe, IM_COL32(150, 150, 150, 255));
     }
     kit::rowLabel("new nodes");
-    check("Selected node goes into A", l.feedA,
-          "Making a Merge (or another node with an A input) while a node is selected: the selected node is piped\n"
-          "into A. Off: into B (input 1). Shift+X swaps A and B afterwards.");
+    if (kit::checkbox("Selected node goes into A", &app.newNodeOnA,
+                      "Making a Merge (or another node with an A input) while a node is selected: the selected node is piped\n"
+                      "into A. Off: into B (input 1). Shift+X swaps A and B afterwards. (The same setting as Node Graph's\n"
+                      "\"New Merge-type nodes join on A\"; picking the Linux theme turns it on.)"))
+        app.saveSettings();
 
     ImGui::SeparatorText("Node colours");
     ImGui::TextDisabled("By category, or for one node type (a type's colour wins over its category's).");
@@ -1432,6 +1435,7 @@ static void drawPreferences(App& app, UiState& ui) {
                 app.themeName = t;
                 app.themeChosen = true;
                 look() = builtinLook(t);  // the theme as it comes (Colours changes it from there)
+                if (t == "linux") app.newNodeOnA = true;  // (its feel: the selected node into A)
                 ui.pendingTheme = t;      // applied between frames
                 app.saveSettings();
             }

@@ -29,7 +29,6 @@ struct Look {
     std::string nodeText = "auto";  // auto (dark on light tiles), light, dark
     bool tintPipes = true;          // pipes take the colour of the node they come from
     int pipe = -1, maskPipe = -1;   // 0xRRGGBB when not tinted; -1: light grey
-    bool feedA = false;             // a new node with one selected: the selected node goes into A (Merge...), not B
     std::map<std::string, int> nodeColors;  // a category ("Merge") or a node type ("Read") -> 0xRRGGBB
     // Viewer and panels
     bool viewerRows = false;  // the viewer toolbar as two rows: channels / display left, proxy / res / pause right,
