@@ -5,6 +5,7 @@
 #include <map>
 
 #include "nodes/Rife.h"
+#include "ml/ML.h"
 
 namespace strata::ui {
 
@@ -2487,6 +2488,21 @@ std::vector<NodeDef> build() {
                                    I("seed", "seed", 1234, 0, 99999)})),
                  "LTX Alpha Gen: a matte for the clip without a green screen (white = foreground). Runs on the ML worker."});
     {
+        KnobDef prompt = Txt("prompt", "prompt",
+                             "optional: the finished shot, naming the element and how it should sit in the scene (helps "
+                             "when its mask is damaged, objects overlap, ...)");
+        KnobDef codec = C("codec", "send as", "H.264", {"H.264", "ProRes 4444"});
+        codec.tip = "H.264: small uploads, no alpha. ProRes 4444 keeps alpha but is big (LTX takes at most 100 MB: "
+                    "a few seconds of HD)";
+        d.push_back({"LTXComposite", "AI",
+                     frames({prompt, codec, I("max_size", "max size", 1920, 448, 3840),
+                             C("colorspace", "input is", "sRGB", {"sRGB", "linear"})}),
+                     "LTX Compositing (Lightricks' cloud API, paid per second): connect a rough composite - the plate "
+                     "with your CG element already placed and tracked - and LTX relights the element from the plate, "
+                     "adds contact shadows and reflections, and matches its focus and edges. The clip is uploaded to "
+                     "LTX. Up to 20 s at 20-60 fps. Turn on cloud nodes and save an API key in Preferences > Cloud."});
+    }
+    {
         // checkpoint, base and sampler list what's on this machine (ImageGenNode::knobChoices)
         auto Dyn = [](const char* n, const char* l, const char* def, const char* tip) {
             KnobDef k = C(n, l, def, {});
@@ -2760,6 +2776,8 @@ const std::vector<NodeDef>& nodeDefs() {
     static std::vector<NodeDef> d = build();
     return d;
 }
+
+bool nodeOffered(const std::string& type) { return type != "LTXComposite" || ml::cloudNodes(); }
 
 const NodeDef* nodeDef(const std::string& type) {
     for (auto& d : nodeDefs())

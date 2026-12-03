@@ -47,6 +47,15 @@ int repairEnvironments();
 // STRATA_ML_OFFLINE=1 (WELDER_ML_OFFLINE). The worker reads it when it starts.
 bool offline();
 void setOffline(bool on);
+// Cloud nodes (LTXComposite: LTX's paid API; the clip is uploaded to LTX): off unless turned on in
+// Preferences > Cloud (<ml home>/cloud, which the worker checks too). Offline mode still wins.
+bool cloudNodes();
+void setCloudNodes(bool on);
+// The LTX API key the worker sends (<ml home>/ltx-api-key.dat; Windows: encrypted for this user with DPAPI).
+// LTXV_API_KEY / WELDER_LTX_API_KEY in the environment take its place.
+bool ltxKeySaved();
+bool ltxKeyFromEnv();
+bool saveLtxKey(const std::string& key, std::string* err);  // "" removes it
 
 // ------------------------------------------------------------ registry and models
 const json& registry();                    // models.json (empty object if missing)

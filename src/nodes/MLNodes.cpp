@@ -122,6 +122,11 @@ bool MLNode::fillFromImage(RenderArgs& a, Image& out, const ml::NpyImage& frame,
 
 bool isML(const Node* n) { return dynamic_cast<const MLNode*>(n) != nullptr; }
 
+namespace {
+std::string ltxEstimateOf(Node* n, Engine& e);
+}  // namespace
+std::string ltxCompositeEstimate(Node* n, Engine& e) { return ltxEstimateOf(n, e); }
+
 // ================================================================= cameras
 json cameraJson(const cam3d::Camera& c, int frame, int W, int H) {
     // Welder camera axes (x right, y up, looking down -z) -> OpenCV (x right, y down, z forward)
@@ -407,6 +412,86 @@ public:
         return s;
     }
 };
+
+// ================================================================= LTXComposite
+// LTX Compositing on Lightricks' cloud API (ml/strata_ml/tasks/ltx_cloud.py): a rough composite in, the CG
+// element relit, shadowed and edge-matched to the plate out. Paid per second and the clip is uploaded, so it
+// only runs with cloud nodes on and an LTX API key saved (Preferences > Cloud), and never in offline mode.
+namespace {
+constexpr double kLtxMaxSeconds = 20, kLtxMinFps = 20, kLtxMaxFps = 60;
+
+// The size the worker sends the clip at (ltx_cloud.fit_size).
+std::pair<int, int> ltxSendSize(int w, int h, int maxSide) {
+    if (w <= 0 || h <= 0) return {0, 0};
+    double L = std::max(w, h), Sh = std::min(w, h);
+    double s = std::min({1.0, maxSide / L, 3840.0 / L, 2176.0 / Sh});
+    s = std::max({s, 448.0 / L, 256.0 / Sh});
+    auto even = [](double v) { return std::max(2, (int)std::lround(v / 2.0) * 2); };
+    return {even(w * s), even(h * s)};
+}
+
+double ltxPricePerSecond(int w, int h) {
+    int sh = std::min(w, h);
+    return sh <= 720 ? 0.20 : sh <= 1080 ? 0.40 : sh <= 1440 ? 0.80 : 1.60;
+}
+}  // namespace
+
+class LTXCompositeNode : public MLNode {
+public:
+    int maxInputs() const override { return 1; }
+    std::string inputLabel(int) const override { return "src"; }
+    bool timeDependent() const override { return true; }
+    std::string slotLabel(const std::string&) const override { return "Composite (paid)"; }
+    ChannelSet channels(Engine& e, double f) override { return inputChannels(e, input(0), f, {}); }
+    void render(RenderArgs& a, Image& out) override {
+        int r = out.ch("R"), g = out.ch("G"), b = out.ch("B"), al = out.ch("A");
+        std::fill(out.data.begin(), out.data.end(), 0.0f);
+        if (fillFromOutput(a, out, "main", "rgba", {{r, 0}, {g, 1}, {b, 2}, {al, 3}})) return;
+        copyInput(a, out, input(0));
+    }
+    JobSpec spec(const std::string&, Engine& e) override {
+        JobSpec s;
+        s.task = "ltx_composite";
+        s.inputs = {{"src", 0, true}};
+        auto [a, b] = range(e);
+        s.first = a;
+        s.last = b;
+        s.params = pick(params, {{"prompt", ""}, {"max_size", 1920}, {"codec", "H.264"}, {"colorspace", "sRGB"}});
+        double fps = comp ? comp->fps : 24.0;
+        s.params["fps"] = fps;
+        int n = b - a + 1;
+        if (!input(0)) s.error = "connect the rough composite to src";
+        else if (ml::offline()) s.error = "offline mode is on: LTX Compositing runs on LTX's servers";
+        else if (!ml::cloudNodes()) s.error = "cloud nodes are off: turn them on in Preferences > Cloud";
+        else if (!ml::ltxKeySaved()) s.error = "save your LTX API key in Preferences > Cloud (console.ltx.io)";
+        else if (fps < kLtxMinFps - 1e-6 || fps > kLtxMaxFps + 1e-6)
+            s.error = "LTX Compositing takes 20 to 60 fps; the comp is " + std::to_string((int)std::lround(fps)) + " fps";
+        else if (n / fps > kLtxMaxSeconds + 1e-6)
+            s.error = "LTX Compositing takes at most 20 seconds (" + std::to_string((int)std::floor(kLtxMaxSeconds * fps)) +
+                      " frames here): set a custom frame range";
+        return s;
+    }
+    // What a run would cost and send, for the panel ("" when there's no input).
+    std::string estimate(Engine& e) {
+        Node* in = input(0);
+        if (!in) return "";
+        auto [a, b] = range(e);
+        Format f = in->format(e, a);
+        auto [w, h] = ltxSendSize(f.width, f.height, (int)params.num("max_size", 0, 1920));
+        double fps = comp ? comp->fps : 24.0;
+        if (w <= 0 || fps <= 0) return "";
+        double secs = (b - a + 1) / fps;
+        char buf[200];
+        std::snprintf(buf, sizeof(buf), "%d frames (%.1f s) sent at %dx%d: about $%.2f ($%.2f/s)", b - a + 1, secs, w, h,
+                      secs * ltxPricePerSecond(w, h), ltxPricePerSecond(w, h));
+        return buf;
+    }
+};
+
+std::string ltxEstimateOf(Node* n, Engine& e) {
+    auto* c = dynamic_cast<LTXCompositeNode*>(n);
+    return c ? c->estimate(e) : "";
+}
 
 // ================================================================= GaussianSplat
 class GaussianSplatNode : public MLNode, public splat::SplatSource, public cam3d::CameraSource {
@@ -2070,6 +2155,7 @@ void registerMLNodes() {
     auto& r = NodeRegistry::instance();
     r.add("LTX", [] { return std::make_unique<mlnodes::LTXNode>(); });
     r.add("AlphaGen", [] { return std::make_unique<mlnodes::AlphaGenNode>(); });
+    r.add("LTXComposite", [] { return std::make_unique<mlnodes::LTXCompositeNode>(); });
     r.add("GaussianSplat", [] { return std::make_unique<mlnodes::GaussianSplatNode>(); });
     r.add("Reconstruct", [] { return std::make_unique<mlnodes::ReconstructNode>(); });
     r.add("Depth", [] { return std::make_unique<mlnodes::DepthNode>(); });

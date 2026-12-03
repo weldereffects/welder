@@ -776,7 +776,7 @@ void drawToolbar(App& app, UiState& ui) {
                     if (ImGui::MenuItem(label.c_str(), pid.c_str())) createNode(app, ui, "OFX", {{"plugin", pid}});
             } else {
                 for (auto& d : nodeDefs())
-                    if (d.category == cat && ImGui::MenuItem(d.type.c_str())) createNode(app, ui, d.type);
+                    if (d.category == cat && nodeOffered(d.type) && ImGui::MenuItem(d.type.c_str())) createNode(app, ui, d.type);
             }
             ImGui::EndPopup();
         }
@@ -1356,6 +1356,52 @@ static void drawPreferences(App& app, UiState& ui) {
             app.message("MCP server: a new token (HTTP clients set up with the old one must be given it)");
         }
         ImGui::EndDisabled();
+    }
+    ImGui::SeparatorText("Cloud");
+    {
+        // LTXComposite: LTX Compositing runs on Lightricks' servers (paid, the clip is uploaded). Off by default.
+        static char keyBuf[256] = {};
+        bool cloud = ml::cloudNodes();
+        ImGui::BeginDisabled(ml::offline());
+        if (kit::checkbox("Cloud nodes (LTX Compositing)", &cloud,
+                          "Offers the LTXComposite node: it uploads its src clip to LTX's API (api.ltx.io), which relights\n"
+                          "a CG element to match the plate. LTX bills your account per second of video. Nothing is sent\n"
+                          "until you press the node's Composite button. Offline mode (ML panel) turns it off.")) {
+            ml::setCloudNodes(cloud);
+            app.message(cloud ? "Cloud nodes on: LTXComposite is in the AI menu" : "Cloud nodes off");
+        }
+        ImGui::EndDisabled();
+        if (ml::offline()) ImGui::TextDisabled("offline mode is on (ML panel): cloud nodes don't run");
+        if (cloud) {
+            kit::rowLabel("LTX API key");
+            if (ml::ltxKeyFromEnv()) {
+                ImGui::TextDisabled("from LTXV_API_KEY");
+            } else if (ml::ltxKeySaved()) {
+                ImGui::TextUnformatted("saved");
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Remove##ltxkey")) {
+                    ml::saveLtxKey("", nullptr);
+                    app.message("LTX API key removed");
+                }
+            } else {
+                const float bw = ImGui::CalcTextSize("Get a key...").x + ImGui::GetStyle().FramePadding.x * 2;
+                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - bw * 2 - ImGui::GetStyle().ItemSpacing.x * 2);
+                const bool enter = ImGui::InputTextWithHint("##ltxkey", "LTX API key", keyBuf, sizeof keyBuf,
+                                                            ImGuiInputTextFlags_Password | ImGuiInputTextFlags_EnterReturnsTrue);
+                ImGui::SameLine();
+                if ((ImGui::Button("Save##ltxkey", ImVec2(bw, 0)) || enter) && keyBuf[0]) {
+                    std::string err;
+                    if (ml::saveLtxKey(keyBuf, &err)) app.message("LTX API key saved");
+                    else app.message("error: " + err);
+                    std::memset(keyBuf, 0, sizeof keyBuf);
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Get a key...", ImVec2(bw, 0))) ml::openFolder("https://console.ltx.io");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Make an API key in LTX's console and add credit there.\n"
+                                      "Welder keeps it in the ML folder, encrypted for your Windows account.");
+            }
+        }
     }
     ImGui::SeparatorText("Updates");
     ImGui::BeginDisabled(update::disabledByEnv());

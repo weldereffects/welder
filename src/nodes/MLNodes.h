@@ -4,6 +4,8 @@
 //                  day-to-night, union control, motion, inpaint, relight, ...)
 //                  inputs: src, mask
 //   AlphaGen       LTX Alpha Gen: a matte for the src clip, no green screen (src)
+//   LTXComposite   LTX Compositing on Lightricks' paid cloud API: a rough composite (src) comes back with
+//                  the CG element relit and matched to the plate; opt-in (Preferences > Cloud)
 //   CorridorKey    CorridorKey 2.0 (Corridor Digital): AI green / blue screen keying
 //                  (src, hint); downloaded from Corridor's repository, its own licence
 //   GaussianSplat  trains Gaussian splats from a plate and its camera, refining
@@ -95,6 +97,8 @@ protected:
 };
 
 bool isML(const Node* n);
+// LTXComposite: what a run would send and cost, for the panel ("" for other nodes or no input).
+std::string ltxCompositeEstimate(Node* n, Engine& e);
 
 // CorridorKey's key folder ("key folder" knob): the finished key's frames as half-float EXRs (key.#####.exr,
 // straight RGBA, linear Rec.709, as the worker wrote them) with a manifest naming the result they're from,
