@@ -91,7 +91,7 @@ void* keepParams(const DisplayParams& d) {
 struct Program {
     GLuint prog = 0;
     bool failed = false;
-    GLint uProj = -1, uTex = -1, uGain = -1, uGamma = -1, uChannel = -1, uMatte = -1, uRaw = -1;
+    GLint uProj = -1, uTex = -1, uGain = -1, uGamma = -1, uChannel = -1, uMatte = -1, uRaw = -1, uPaint = -1, uPaintRGB = -1;
     std::vector<std::pair<GLuint, GLenum>> luts;  // texture, target (units 1..n)
     std::vector<GLint> lutSamplers;
 };
@@ -125,6 +125,8 @@ uniform float Gamma;
 uniform int Channel;
 uniform int Matte;
 uniform int Raw;
+uniform int Paint;      // a paint stroke's preview: PaintRGB over the picture by Frag_A, in the working space
+uniform vec3 PaintRGB;  // (premultiplied by the brush colour's alpha)
 out vec4 Out_Color;
 )";
 const char* kSrgbDisplay = R"(
@@ -138,6 +140,10 @@ vec4 OCIODisplay(vec4 c) {
 const char* kFSMain = R"(
 void main() {
     vec4 c = texture(Texture, Frag_UV);
+    if (Paint != 0) {  // as the render will blend it: linear light, then the display transform (#166)
+        c.rgb = PaintRGB * Frag_A + c.rgb * (1.0 - Frag_A);
+        c.a = Frag_A + c.a * (1.0 - Frag_A);
+    }
     vec3 rgb = c.rgb;
     if (Channel == 1) rgb = vec3(c.r);
     else if (Channel == 2) rgb = vec3(c.g);
@@ -149,7 +155,7 @@ void main() {
     // a matte is data: 1 is white, not what the view transform makes of scene white (ACES: ~0.8 grey)
     vec3 outc = (Channel == 4 || Raw != 0) ? clamp(rgb, 0.0, 1.0) : clamp(OCIODisplay(vec4(rgb, 1.0)).rgb, 0.0, 1.0);
     if (Matte != 0) outc = mix(outc, vec3(1.0, 0.25, 0.25), clamp(c.a, 0.0, 1.0) * 0.5);  // M: alpha as a red overlay
-    Out_Color = vec4(outc, Frag_A);
+    Out_Color = vec4(outc, Paint != 0 ? 1.0 : Frag_A);
 }
 )";
 
@@ -234,6 +240,8 @@ Program* program(const std::shared_ptr<const color::GpuShader>& ocio) {
     P.uChannel = pGetUniformLocation(p, "Channel");
     P.uMatte = pGetUniformLocation(p, "Matte");
     P.uRaw = pGetUniformLocation(p, "Raw");
+    P.uPaint = pGetUniformLocation(p, "Paint");
+    P.uPaintRGB = pGetUniformLocation(p, "PaintRGB");
     if (ocio) {
         GLint prevTex = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
@@ -267,6 +275,8 @@ void bindDisplayProgram(const ImDrawList*, const ImDrawCmd* cmd) {
     pUniform1i(P->uChannel, g_params.channel);
     pUniform1i(P->uMatte, g_params.matte);
     pUniform1i(P->uRaw, g_params.raw);
+    if (P->uPaint >= 0) pUniform1i(P->uPaint, g_params.paint);
+    if (P->uPaintRGB >= 0) pUniform3f(P->uPaintRGB, g_params.paintRGB[0], g_params.paintRGB[1], g_params.paintRGB[2]);
     if (!P->luts.empty()) {
         for (size_t i = 0; i < P->luts.size(); ++i) {
             pActiveTexture(kTexture0 + 1 + (GLenum)i);

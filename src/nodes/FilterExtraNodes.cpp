@@ -445,6 +445,95 @@ void pushPull(std::vector<std::vector<float>>& planes, std::vector<float>& w, in
     w = L[0].a;
 }
 
+// The nearest of a set of seed pixels for every pixel of a W x H grid: its index (-1: no seed at all),
+// and the squared distance to it. Exact Euclidean (Felzenszwalb & Huttenlocher), columns then rows.
+void nearestSeed(const std::vector<uint8_t>& seed, int W, int H, std::vector<int>& idx, std::vector<float>* d2out = nullptr) {
+    const float INF = 1e20f;
+    std::vector<float> g((size_t)W * H, INF);  // squared distance down the column to its nearest seed
+    std::vector<int> gy((size_t)W * H, -1);    // that seed's row
+    parallelFor(W, 64, [&](long x0, long x1) {
+        for (int x = (int)x0; x < (int)x1; ++x) {
+            int last = -1;
+            for (int y = 0; y < H; ++y) {
+                if (seed[(size_t)y * W + x]) last = y;
+                if (last >= 0) g[(size_t)y * W + x] = (float)(y - last) * (y - last), gy[(size_t)y * W + x] = last;
+            }
+            last = -1;
+            for (int y = H - 1; y >= 0; --y) {
+                if (seed[(size_t)y * W + x]) last = y;
+                if (last >= 0 && (float)(last - y) * (last - y) < g[(size_t)y * W + x])
+                    g[(size_t)y * W + x] = (float)(last - y) * (last - y), gy[(size_t)y * W + x] = last;
+            }
+        }
+    });
+    idx.assign((size_t)W * H, -1);
+    if (d2out) d2out->assign((size_t)W * H, INF);
+    parallelFor(H, 16, [&](long y0, long y1) {
+        std::vector<int> v(W);
+        std::vector<float> z(W + 1);
+        for (int y = (int)y0; y < (int)y1; ++y) {
+            const float* f = &g[(size_t)y * W];
+            // the lower envelope of the parabolas (x - q)^2 + f(q), over the columns that reach a seed
+            int k = -1;
+            for (int q = 0; q < W; ++q) {
+                if (f[q] >= INF) continue;
+                while (k >= 0) {
+                    const int p = v[k];
+                    const float sx = ((f[q] + (float)q * q) - (f[p] + (float)p * p)) / (2.0f * (q - p));
+                    if (sx <= z[k]) --k;
+                    else {
+                        ++k;
+                        v[k] = q, z[k] = sx;
+                        break;
+                    }
+                }
+                if (k < 0) k = 0, v[0] = q, z[0] = -INF;
+                z[k + 1] = INF;
+            }
+            if (k < 0) continue;
+            int j = 0;
+            for (int x = 0; x < W; ++x) {
+                while (z[j + 1] < (float)x) ++j;
+                const int q = v[j];
+                idx[(size_t)y * W + x] = gy[(size_t)y * W + q] * W + q;
+                if (d2out) (*d2out)[(size_t)y * W + x] = (float)(x - q) * (x - q) + f[q];
+            }
+        }
+    });
+}
+
+// A box blur of a plane, twice (close to a Gaussian), radius r.
+void boxBlur2(std::vector<float>& p, int W, int H, int r) {
+    if (r <= 0) return;
+    std::vector<float> t(p.size());
+    for (int pass = 0; pass < 2; ++pass) {
+        parallelFor(H, 16, [&](long y0, long y1) {
+            for (int y = (int)y0; y < (int)y1; ++y) {
+                const float* a = &p[(size_t)y * W];
+                float* b = &t[(size_t)y * W];
+                double s = 0;
+                int n = 0;
+                for (int x = -r; x < W + r; ++x) {
+                    if (x + r < W && x + r >= 0) s += a[x + r], ++n;
+                    if (x - r - 1 >= 0 && x - r - 1 < W) s -= a[x - r - 1], --n;
+                    if (x >= 0 && x < W) b[x] = n ? (float)(s / n) : 0.0f;
+                }
+            }
+        });
+        parallelFor(W, 64, [&](long x0, long x1) {
+            for (int x = (int)x0; x < (int)x1; ++x) {
+                double s = 0;
+                int n = 0;
+                for (int y = -r; y < H + r; ++y) {
+                    if (y + r < H && y + r >= 0) s += t[(size_t)(y + r) * W + x], ++n;
+                    if (y - r - 1 >= 0 && y - r - 1 < H) s -= t[(size_t)(y - r - 1) * W + x], --n;
+                    if (y >= 0 && y < H) p[(size_t)y * W + x] = n ? (float)(s / n) : 0.0f;
+                }
+            }
+        });
+    }
+}
+
 // The fill of a push-pull depends on everything around a hole, so EdgeExtend and Inpaint fill
 // one whole area per frame and every tile cuts its pixels from that. Filling each tile on its own
 // (tile + padding) gave every tile a different average colour: big flat blocks where the holes
@@ -509,14 +598,12 @@ public:
             ImagePtr mat = input(1) ? a.fetch(input(1), B) : src;
             const int ac = mat->ch(resolveChannelName(params.str("matte_channel", "A")));
             const int sc[3] = {src->ch("R"), src->ch("G"), src->ch("B")};
-            std::vector<float> w((size_t)W * H, 0.0f);
             parallelFor(H, 16, [&](long y0, long y1) {
                 for (int y = (int)y0; y < (int)y1; ++y)
                 for (int x = 0; x < W; ++x) {
                     const size_t i = (size_t)y * W + x;
                     const float al = ac >= 0 ? mat->at(B.x1 + x, B.y1 + y, ac) : 1.0f;
                     // only the solid inside seeds the fill (the edge's own colour is mixed with what's behind)
-                    w[i] = al >= thresh ? 1.0f : 0.0f;
                     r.known[i] = al >= thresh;
                     for (int c = 0; c < 3; ++c) {
                         float v = sc[c] >= 0 ? src->at(B.x1 + x, B.y1 + y, sc[c]) : 0.0f;
@@ -525,7 +612,43 @@ public:
                     }
                 }
             });
-            pushPull(r.planes, w, W, H);
+            // erode: the seeds stay this far inside the solid area, so a bright or spilled edge is
+            // replaced by the colours further in (#164)
+            const double erode = std::max(0.0, params.num("erode", a.frame, 0.0)) * a.engine.scale();
+            if (erode > 0) {
+                std::vector<uint8_t> outside(r.known.size());
+                for (size_t i = 0; i < outside.size(); ++i) outside[i] = !r.known[i];
+                std::vector<int> ni;
+                std::vector<float> d2;
+                nearestSeed(outside, W, H, ni, &d2);
+                const float e2 = (float)(erode * erode);
+                for (size_t i = 0; i < r.known.size(); ++i)
+                    if (r.known[i] && ni[i] >= 0 && d2[i] <= e2) r.known[i] = 0;
+            }
+            if (params.str("mode", "smooth fill") == "edge colours") {
+                // every pixel outside takes the colour of the nearest solid pixel: the edge's own colours
+                // carried straight out, as the classic edge extend does; "smooth" softens them as they go
+                std::vector<int> ni;
+                nearestSeed(r.known, W, H, ni);
+                for (int c = 0; c < 3; ++c) {
+                    std::vector<float> o = r.planes[c];
+                    for (size_t i = 0; i < o.size(); ++i)
+                        if (!r.known[i]) o[i] = ni[i] >= 0 ? r.planes[c][(size_t)ni[i]] : 0.0f;
+                    r.planes[c] = std::move(o);
+                }
+                const int rad = (int)std::lround(std::max(0.0, params.num("smooth", a.frame, 0.0)) * a.engine.scale());
+                if (rad > 0)
+                    for (int c = 0; c < 3; ++c) {
+                        std::vector<float> b = r.planes[c];
+                        boxBlur2(b, W, H, rad);
+                        for (size_t i = 0; i < b.size(); ++i)
+                            if (!r.known[i]) r.planes[c][i] = b[i];
+                    }
+            } else {
+                std::vector<float> w(r.known.size());
+                for (size_t i = 0; i < w.size(); ++i) w[i] = r.known[i] ? 1.0f : 0.0f;
+                pushPull(r.planes, w, W, H);
+            }
             return r;
         });
         ImagePtr src = a.fetch(input(0), a.region);
@@ -547,8 +670,8 @@ public:
                     if (rgb[c] < 0) continue;
                     float orig = sc[c] >= 0 ? src->at(x, y, sc[c]) : 0.0f;
                     if (premult && al > 1e-6f) orig /= al;
-                    // inside: the original (unpremultiplied); outside: the extended colour
-                    float v = (al >= thresh || !inFill) ? orig : fill->planes[c][i];
+                    // the solid inside (less any erode): the original (unpremultiplied); elsewhere the extended colour
+                    float v = !inFill || fill->known[i] ? orig : fill->planes[c][i];
                     if (premultOut) v *= al;
                     o[rgb[c]] = v;
                 }

@@ -40,6 +40,7 @@ struct Brush {
     float color[4] = {1.0f, 0.15f, 0.1f, 1.0f};
     float strokeWidth = 6, shapeWidth = 4, textSize = 60;
     bool fill = false;
+    bool thisFrame = false;  // new items on the current frame only (#166)
 };
 
 struct MarkupState {
@@ -59,6 +60,7 @@ struct MarkupState {
     char textBuf[1024] = "";
     // edits are queued: until the comp's revision moves on, the node doesn't have the item just added
     uint64_t pendingRev = ~0ull;
+    double frame = 0;  // the frame shown (items on another frame only are left alone)
 };
 
 Brush gBrush;
@@ -125,7 +127,7 @@ bool rectOf(const json& it, double r[4]) {
 // Whether a click at `mouse` (screen) picks the item: on its line (a stroke, an outline), inside
 // it (a filled shape, a text) or, for the selected item, anywhere in its bounds.
 bool hitItem(const json& it, ImVec2 mouse, const ViewXf& xf, bool selected) {
-    if (!it.is_object() || !it.value("visible", true)) return false;
+    if (!it.is_object() || !it.value("visible", true) || !markup::onFrame(it, gM.frame)) return false;
     const std::string kind = it.value("kind", "");
     const double tol = std::max(7.0, it.value("width", 4.0) * xf.zoom / 2 + 4);
     auto b = markup::itemBounds(it);
@@ -200,6 +202,7 @@ json newItem(const std::string& kind, const json& items) {
         it["fill"] = gBrush.fill;
     }
     if (kind == "text") it["size"] = r2(gBrush.textSize);
+    if (gBrush.thisFrame) it["frame"] = std::llround(gM.frame);
     return it;
 }
 
@@ -446,6 +449,10 @@ void drawMarkupToolbar(App& app, UiState&) {
         ImGui::SameLine(0, 10);
         if (ImGui::Checkbox("fill", &gBrush.fill)) setSelected(app, n, "fill", gBrush.fill, true);
     }
+    ImGui::SameLine(0, 10);
+    ImGui::Checkbox("this frame only", &gBrush.thisFrame);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("New notes go on the current frame only, so each frame can have its own.\nOff: they show on every frame.");
     if (hasSel) {
         ImGui::SameLine(0, 14);
         ImGui::TextDisabled("%s", items[gM.sel].value("name", "").c_str());
@@ -465,6 +472,7 @@ void drawMarkupViewer(App& app, UiState&, ImDrawList* dl, ImVec2 p0, ImVec2 p1, 
     }
     syncNode(app, n);
     gLastXf = xf;
+    gM.frame = app.frame;
     ImGuiIO& io = ImGui::GetIO();
     const ImVec2 mouse = io.MousePos;
     const bool inside = mouse.x >= p0.x && mouse.y >= p0.y && mouse.x < p1.x && mouse.y < p1.y;
@@ -780,10 +788,15 @@ void drawMarkupPanel(App& app, UiState& ui, Node* n) {
             if (t.size() > 24) t = t.substr(0, 24) + "...";
             label += "  \"" + t + "\"";
         }
+        const bool elsewhere = !markup::onFrame(it, app.frame);
+        if (it.contains("frame") && it["frame"].is_number()) label += "  (frame " + std::to_string((long long)std::llround(it["frame"].get<double>())) + ")";
+        if (elsewhere) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
         if (ImGui::Selectable(label.c_str(), gM.sel == i)) {
+            if (elsewhere) app.frame = std::llround(it["frame"].get<double>());  // (go to its frame)
             gM.sel = i;
             brushFromItem(it);
         }
+        if (elsewhere) ImGui::PopStyleColor();
         ImGui::PopID();
     }
 

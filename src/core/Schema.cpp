@@ -929,8 +929,11 @@ std::vector<NodeDef> build() {
                  {C("screen_type", "screen type", "green", {"green", "blue"}),
                   F("red_weight", "red weight", 0.5, 0, 1), F("blue_green_weight", "blue/green weight", 0.5, 0, 1),
                   B("screen_subtraction", "screen subtraction", true), B("use_bkg_luminance", "use bkg luminance", false),
+                  [] { KnobDef k = B("hdr", "HDR", false); k.tip =
+                    "Measure pixels brighter than the screen relative to their brightness, so bright (over 1.0) highlights\n"
+                    "with a slight screen tint are not keyed out. Off: the classic difference"; return k; }(),
                   Pick("screen_color", "screen colour (no c input)", json::array({0, 1, 0, 1}), pickTip)},
-                 "Image-based keyer. Inputs: fg, c (clean plate, e.g. from IBKColour), bg (for bkg luminance)."});
+                 "Image-based keyer. Inputs: fg, c (clean plate, e.g. from IBKColour), bg (for bkg luminance), garbage and core mattes."});
     d.push_back({"ChromaKeyer", "Keyer",
                  {Pick("screen_color", "screen colour", json::array({0, 0, 0, 1}), pickTip),
                   F("tolerance", "tolerance", 0.15, 0, 1, "Colours this close to the screen are fully keyed"),
@@ -1783,7 +1786,14 @@ std::vector<NodeDef> build() {
                            B("normalize", "normalize", false)}),
                  "Convolves with a small typed kernel (3 x 3, 5 x 5 ...): sharpen, emboss, edge filters."});
     d.push_back({"EdgeExtend", "Filter",
-                 {S("matte_channel", "matte channel", "A"), B("premultiplied", "input is premultiplied", true), F("size", "size", 50, 1, 500),
+                 {S("matte_channel", "matte channel", "A"), B("premultiplied", "input is premultiplied", true),
+                  [] { KnobDef k = C("mode", "mode", "smooth fill", {"edge colours", "smooth fill"}); k.tip =
+                    "edge colours: each pixel outside takes the colour of the nearest pixel inside, the edge's own colours carried\n"
+                    "straight out; smooth fill: the colours around spread out and blend (softer, averaged further out)"; return k; }(),
+                  F("size", "size", 50, 1, 500),
+                  F("erode", "erode", 0, 0, 50, "Take the colours this far inside the matte (px): a bright or spilled edge is replaced\n"
+                    "by the clean colours further in"),
+                  When(F("smooth", "smooth", 0, 0, 50, "Soften the carried colours (px), keeping the inside as it is"), "mode=edge colours"),
                   B("premultiply_output", "premultiply the result", false)},
                  "Carries the colour at a matte's edge outwards into the transparent area (clean edges for defocus, blur, despill)."});
     d.push_back({"Inpaint", "Filter",

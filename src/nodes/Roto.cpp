@@ -1267,15 +1267,25 @@ public:
             }
             for (size_t i = 0; i < acc.size(); ++i) out.data[i] = (float)(acc[i] / times.size());
         }
-        if (surface) {  // the painted picture premultiplied by the strokes' (and shapes') alpha (#20)
+        if (surface) {
+            // The painted patch, premultiplied by the strokes' (and shapes') alpha (#20): what merged over
+            // the plate gives back the painted picture exactly. The painted picture already has the plate
+            // blended in at the soft edges (stroke over plate), so the patch is that picture less the plate
+            // under the uncovered part, painted - plate x (1 - alpha). (Multiplying the painted picture by
+            // the alpha counted the edges twice: merged back, they came out slightly off.)
             const int iA = out.ch("A"), nch = out.nch(), W = R.width();
-            std::vector<int> ks;
+            std::vector<std::pair<int, int>> ks;  // (out channel, plate channel)
             for (const auto& o : outChannels())
-                if (o != "A" && out.ch(o) >= 0) ks.push_back(out.ch(o));
+                if (o != "A" && out.ch(o) >= 0) ks.push_back({out.ch(o), bg ? bg->ch(o) : -1});
             for (int y = R.y1; y < R.y2; ++y) {
                 float* p = out.row(y);
-                for (int x = 0; x < W; ++x, p += nch)
-                    for (int k : ks) p[k] *= p[iA];
+                for (int x = 0; x < W; ++x, p += nch) {
+                    const float keep = 1.0f - p[iA];
+                    for (auto [k, bc] : ks) {
+                        const float plate = bc >= 0 && bg->bounds.contains(R.x1 + x, y) ? bg->at(R.x1 + x, y, bc) : 0.0f;
+                        p[k] -= plate * keep;
+                    }
+                }
             }
         }
         // clip to: outside it the output channels are what came in
@@ -1317,9 +1327,8 @@ private:
     bool paint_;
 
     // RotoPaint with "replace" and an alpha in its output: the strokes work on the painted picture
-    // (the input, with every stroke before them), and what comes out is that picture premultiplied
-    // by the strokes' alpha - a clone, blur or smear patch with its own alpha, ready to merge over
-    // the plate (#20). (Without an alpha, "replace" keeps its old meaning: only the strokes.)
+    // (the input, with every stroke before them), and what comes out is the painted patch with the
+    // strokes' alpha, premultiplied - a clone, blur or smear patch ready to merge over the plate (#20). (Without an alpha, "replace" keeps its old meaning: only the strokes.)
     bool surfaceReplace() const {
         if (!paint_ || !params.flag("replace", false)) return false;
         const auto outs = outChannels();
@@ -1385,7 +1394,8 @@ private:
 
     // Draw every item over `img` (which holds the background already).
     // Shapes are evaluated at `t` (a motion-blur sample); lifetimes and strokes use the frame.
-    void composite(RenderArgs& a, Image& img, const Image* bg, const Image* bg1, double t) const {
+    // upto: only the items before this one (a clone from the painted picture under a stroke).
+    void composite(RenderArgs& a, Image& img, const Image* bg, const Image* bg1, double t, size_t upto = (size_t)-1) const {
         const double sc = a.engine.scale();
         const Box& R = a.region;
         const int nch = img.nch(), W = R.width();
@@ -1398,7 +1408,7 @@ private:
         const int iA = img.ch("A"), iR = img.ch("R"), iG = img.ch("G"), iB = img.ch("B");
         std::vector<float> cov;
         const auto fl = frameList(a.engine, a.frame);
-        for (size_t idx = 0; idx < items().size(); ++idx) {
+        for (size_t idx = 0; idx < items().size() && idx < upto; ++idx) {
             if (idx >= fl->shown.size() || !fl->shown[idx]) continue;
             const json& s = items()[idx];
             if (fl->strokes[idx] && fl->strokes[idx]->box.intersect(R).empty()) continue;  // a stroke nowhere near this tile
@@ -1408,7 +1418,7 @@ private:
                 for (size_t k = 0; k < 4 && k < s["color"].size(); ++k)
                     col[k] = (float)params::evalScalar(s["color"][k], a.frame, 1.0);
             if (roto::isStroke(s)) {
-                if (fl->strokes[idx]) paintStroke(a, img, bg, bg1, s, *fl->strokes[idx], opacity, col, outIdx);
+                if (fl->strokes[idx]) paintStroke(a, img, bg, bg1, s, *fl->strokes[idx], opacity, col, outIdx, idx);
                 continue;
             }
             const bool open = !s.value("closed", true);
@@ -1470,15 +1480,19 @@ private:
     }
 
     // Where a clone / reveal stroke takes its pixels: which input, at which frame.
+    // "fg": the painted picture - the bg input with every stroke and shape under this one (#166), as
+    // the viewer shows it while painting.
     struct CloneSource {
         Node* in = nullptr;
         double time = 0;
+        bool fg = false;
     };
     CloneSource cloneSource(const json& s, double frame) const {
         const std::string tool = s.value("tool", std::string("paint"));
         const std::string src = s.value("source", std::string(tool == "reveal" ? "bg1" : "bg"));
         CloneSource c;
         c.in = input(src == "bg1" ? 1 : 0);
+        c.fg = src == "fg";
         const double off = s.value("time_offset", 0.0);
         c.time = s.value("time_mode", std::string("relative")) == "absolute" ? off : frame + off;
         return c;
@@ -1613,7 +1627,7 @@ private:
     }
 
     void paintStroke(RenderArgs& a, Image& img, const Image* bg, const Image* bg1, const json& s, const StrokeDraw& draw, double opacity,
-                     const float col[4], const std::vector<int>& outIdx) const {
+                     const float col[4], const std::vector<int>& outIdx, size_t idx) const {
         const double sc = a.engine.scale();
         const Box R = a.region.intersect(draw.box);  // only where the stroke can reach (the tile's part of it)
         if (R.empty()) return;
@@ -1700,7 +1714,17 @@ private:
                     bx1 = std::min(bx1, sx), by1 = std::min(by1, sy), bx2 = std::max(bx2, sx), by2 = std::max(by2, sy);
                 }
                 const Box need((int)std::floor(bx1) - 2, (int)std::floor(by1) - 2, (int)std::ceil(bx2) + 2, (int)std::ceil(by2) + 2);
-                if (s.value("align", std::string()) == "flow" && cs.time != a.frame) {
+                if (cs.fg) {  // the painted picture over the source region: the input, then the items under this one
+                    RenderArgs a2{a.engine, cs.time, need};
+                    ImagePtr b0 = a.fetch(cs.in, need, cs.time);
+                    ImagePtr b1 = paint_ && input(1) ? a.fetch(input(1), need, cs.time) : nullptr;
+                    auto under = std::make_shared<Image>(need, img.channels);
+                    std::vector<float> zero(img.channels.size(), 0.0f);
+                    under->fill(zero.data());
+                    if (b0) under->copyFrom(*b0);
+                    composite(a2, *under, b0.get(), b1.get(), cs.time, idx);
+                    srcImg = under;
+                } else if (s.value("align", std::string()) == "flow" && cs.time != a.frame) {
                     // the whole stroke's source region (so tiles share one flow), warped onto this frame
                     double wx1 = 1e30, wy1 = 1e30, wx2 = -1e30, wy2 = -1e30;
                     const Box& D = draw.box;

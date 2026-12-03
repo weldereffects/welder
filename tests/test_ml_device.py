@@ -164,6 +164,24 @@ class Failures(unittest.TestCase):
         from strata_ml.util import Cancelled
         self.assertFalse(device.is_backend_failure(Cancelled(), dml))
 
+    def test_directml_driver_failures(self):  # (#113, a Radeon 8060S)
+        dml = device.Device("directml", "privateuseone:0")
+        self.assertTrue(device.is_backend_failure(RuntimeError("Cannot set version_counter for inference tensor"), dml))
+        self.assertTrue(device.is_backend_failure(RuntimeError("Catastrophic failure"), dml))
+
+    def test_directml_turns_inference_mode_into_no_grad(self):
+        t = fake_torch()
+        t.no_grad = lambda: "no_grad"
+        t.enable_grad = lambda: "enable_grad"
+        t.inference_mode = lambda mode=True: "inference_mode"
+        with Env(STRATA_ML_DEVICE=None, WELDER_ML_DEVICE=None, STRATA_ML_DEVICE_INDEX=None, WELDER_ML_DEVICE_INDEX=None):
+            with Modules(torch=t, torch_directml=fake_directml(["AMD Radeon(TM) 8060S Graphics"])):
+                self.assertEqual(device.detect().kind, "directml")
+                self.assertEqual(t.inference_mode(), "no_grad")
+                self.assertEqual(t.inference_mode(False), "enable_grad")
+                device.no_inference_tensors()  # (twice: still the original underneath)
+                self.assertEqual(t._welder_inference_mode(), "inference_mode")
+
     def test_oom_messages(self):
         from strata_ml.util import is_oom
         self.assertTrue(is_oom(RuntimeError("CUDA out of memory. Tried to allocate 2 GiB")))

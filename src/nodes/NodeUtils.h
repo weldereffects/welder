@@ -1,6 +1,7 @@
 // Helpers shared by built-in nodes.
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <optional>
 #include <string>
@@ -134,6 +135,39 @@ std::optional<std::pair<double, double>> nodeFrameRange(Node* n);
 // AppendClip (named cutName when that's free) marked ui.edit_mode, placed from (x, y). Returns the AppendClip's name ("" when there is
 // nothing to cut to). removeEditCut takes them all out again. defaultHandles: used where the
 // project's editHandles is -1 (Preferences > edit mode handles).
+
+// A keyer's garbage and core (holdout) mattes (#164): each input's alpha (else its red) over a region.
+// apply(): the core forces the matte to 1, the garbage takes it to 0 (garbage wins).
+struct HoldMattes {
+    std::vector<float> g, c;
+    Box R;
+    static HoldMattes of(RenderArgs& a, Node* garbage, Node* core, const Box& R) {
+        HoldMattes h;
+        h.R = R;
+        auto load = [&](Node* in, std::vector<float>& m) {
+            if (!in) return;
+            ImagePtr img = a.fetch(in, R);
+            int ia = img->ch("A");
+            if (ia < 0) ia = img->ch("R");
+            m.assign((size_t)R.width() * R.height(), 0.0f);
+            if (ia < 0) return;
+            for (int y = R.y1; y < R.y2; ++y)
+                for (int x = R.x1; x < R.x2; ++x)
+                    if (img->bounds.contains(x, y)) m[(size_t)(y - R.y1) * R.width() + (x - R.x1)] = img->at(x, y, ia);
+        };
+        load(garbage, h.g);
+        load(core, h.c);
+        return h;
+    }
+    bool any() const { return !g.empty() || !c.empty(); }
+    float apply(float al, int x, int y) const {
+        const size_t i = (size_t)(y - R.y1) * R.width() + (x - R.x1);
+        if (!c.empty()) al = std::max(al, std::clamp(c[i], 0.0f, 1.0f));
+        if (!g.empty()) al *= 1.0f - std::clamp(g[i], 0.0f, 1.0f);
+        return al;
+    }
+};
+
 std::string buildEditCut(Comp& c, const std::string& shot, double first, double last, double x, double y,
                          const std::string& cutName = "", int defaultHandles = 8);
 void removeEditCut(Comp& c);

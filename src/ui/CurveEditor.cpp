@@ -576,8 +576,29 @@ void drawCurveEditor(App& app, UiState& ui) {
         const json& cv = *cvp;
         ImU32 col = colors.count(c) ? colors[c] : IM_COL32_WHITE;
         // the curve
-        std::vector<ImVec2> pts;
-        for (float x = p0.x; x <= p1.x; x += 2) pts.push_back(ImVec2(x, Y(params::evalCurve(cv, F(x)))));
+        // Sampled every 2 px, which is hundreds of evaluations a curve: kept while the curves and the
+        // view stay as they are, so playing with the editor open doesn't redo them every frame (#166).
+        // (A refresh twice a second catches a change made outside the edit queue, a script's.)
+        struct Poly {
+            uint64_t rev = 0;
+            const void* comp = nullptr;
+            double f0 = 0, f1 = 0, v0 = 0, v1 = 0, t = 0;
+            ImVec2 a, b;
+            std::vector<ImVec2> pts;
+        };
+        static std::map<CurveRef, Poly> polys;
+        if (polys.size() > 512) polys.clear();  // (curves long gone)
+        Poly& pc = polys[c];
+        const double now = ImGui::GetTime();
+        if (pc.rev != app.compRevision() || pc.comp != &comp || pc.f0 != st.f0 || pc.f1 != st.f1 || pc.v0 != st.v0 ||
+            pc.v1 != st.v1 || pc.a.x != p0.x || pc.a.y != p0.y || pc.b.x != p1.x || pc.b.y != p1.y || now - pc.t > 0.5 ||
+            pc.pts.empty()) {
+            pc.pts.clear();
+            for (float x = p0.x; x <= p1.x; x += 2) pc.pts.push_back(ImVec2(x, Y(params::evalCurve(cv, F(x)))));
+            pc.rev = app.compRevision(), pc.comp = &comp, pc.t = now;
+            pc.f0 = st.f0, pc.f1 = st.f1, pc.v0 = st.v0, pc.v1 = st.v1, pc.a = p0, pc.b = p1;
+        }
+        const std::vector<ImVec2>& pts = pc.pts;
         dl->AddPolyline(pts.data(), (int)pts.size(), (col & 0x00FFFFFF) | 0xC0000000, 0, 1.5f);
         const json& keys = cv["keys"];
         // repeats before the first key / after the last (loop, ping-pong, relative): a numbered tick where

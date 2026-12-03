@@ -287,7 +287,7 @@ struct RotoState {
     bool pressureSize = true, pressureOpacity = false, pressureHardness = false;
     int cloneTimeOffset = 0;
     bool cloneTimeAbsolute = false;
-    std::string cloneSourceInput = "bg";              // clone: bg or bg1 (reveal: bg1 or bg)
+    std::string cloneSourceInput = "fg";              // clone: fg (the painted picture, #166), bg or bg1 (reveal: bg1 or bg)
     std::string revealSourceInput = "bg1";
     float cloneRotate = 0, cloneScale = 1;
     bool cloneAlignFlow = false;
@@ -561,6 +561,7 @@ struct UiState {
     double measuredFps = 0, lastAdvance = 0;
     float audioLaneH = 34;   // the timeline's audio lanes (drag a lane's bottom edge)
     bool audioMute = false;  // Project > audio > mute all
+    bool audioFullSpeedOnly = true;  // Project > audio: quiet while playback runs slower than the fps (#166)
     // Edit mode (Viewer > Edit Mode): the viewed shot cut between its neighbours; what to go back to
     bool editMode = false;
     std::string editPrevViewed, editPrevRange;

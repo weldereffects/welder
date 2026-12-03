@@ -409,6 +409,7 @@ void App::loadSettings() {
             altDragCuts = j.value("graph_alt_drag_cuts", altDragCuts);
             sidePorts = j.value("graph_side_ports", sidePorts);
             graphSnapPx = std::clamp(j.value("graph_snap_px", graphSnapPx), 0.0f, 40.0f);
+            newNodeOnA = j.value("new_node_on_a", newNodeOnA);
             graphHorizontal = j.value("graph_horizontal", graphHorizontal);
             curvedPipes = j.value("graph_curved_pipes", curvedPipes);
             pipeChannels = j.value("graph_pipe_channels", pipeChannels);
@@ -483,6 +484,7 @@ void App::saveSettings() {
     j["graph_alt_drag_cuts"] = altDragCuts;
     j["graph_side_ports"] = sidePorts;
     j["graph_snap_px"] = graphSnapPx;
+    j["new_node_on_a"] = newNodeOnA;
     j["graph_horizontal"] = graphHorizontal;
     j["graph_curved_pipes"] = curvedPipes;
     j["graph_pipe_channels"] = pipeChannels;
