@@ -110,7 +110,7 @@ void workerSection(App& app, const std::string& needPkg) {
         if (backend == "cpu" && dml.is_object() && dml.contains("error") && ImGui::IsItemHovered())
             ImGui::SetTooltip("The DirectML environment doesn't load:\n%s", dml.value("error", std::string()).c_str());
         ImGui::SameLine();
-        if (ImGui::SmallButton("stop")) ml::stopWorker();
+        if (ImGui::SmallButton("stop")) ml::stopWorker(true);  // (its job too, so the GPU is free)
         if (!needPkg.empty() && needPkg != "gsplat" && w.packages.is_object() && !w.packages.value(needPkg, false)) {
             label("");
             const json ckt = w.packages.value("corridorkey_torch", json());

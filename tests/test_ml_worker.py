@@ -838,5 +838,49 @@ class SplatRenderCrossCheck(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+class SingleWorker(unittest.TestCase):
+    """#152: a second worker for the same ML home exits instead of fighting the first over the GPU."""
+
+    def test_second_worker_exits(self):
+        import subprocess
+        tmp = tempfile.mkdtemp()
+        try:
+            hold = ("import sys, time; sys.path.insert(0, sys.argv[1]); from strata_ml import worker; "
+                    "print(worker.single_instance(sys.argv[2]), flush=True); time.sleep(30)")
+            first = subprocess.Popen([sys.executable, "-c", hold, os.path.join(HERE, "..", "ml"), tmp],
+                                     stdout=subprocess.PIPE, text=True)
+            try:
+                self.assertEqual(first.stdout.readline().strip(), "True")
+                from strata_ml import worker
+                self.assertFalse(worker.single_instance(tmp))
+            finally:
+                first.kill()
+                first.wait()
+            self.assertTrue(worker.single_instance(tmp))  # free again once that worker has gone
+        finally:
+            if worker._instance_lock:
+                worker._instance_lock.close()
+                worker._instance_lock = None
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_two_workers_never_take_the_same_job(self):
+        from strata_ml import worker
+        tmp = tempfile.mkdtemp()
+        try:
+            for k in ("a", "b"):
+                os.makedirs(os.path.join(tmp, "jobs", k), exist_ok=True)
+                with open(os.path.join(tmp, "jobs", k, "job.json"), "w") as f:
+                    json.dump({"task": "none", "params": {}}, f)
+            os.makedirs(os.path.join(tmp, "queue"), exist_ok=True)
+            for k in ("a", "b"):
+                open(os.path.join(tmp, "queue", k), "w").close()
+            w1, w2 = worker.Worker(tmp), worker.Worker(tmp)
+            got = {w1.next_job(), w2.next_job()}
+            self.assertEqual(got, {"a", "b"})
+            self.assertIsNone(w1.next_job())
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()

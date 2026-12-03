@@ -2323,6 +2323,26 @@ int main(int argc, char** argv) {
         CHECK(e.dod(c->find("K"), 1) == Box(5, 4, 20, 15));
     });
 
+    test("render scale: ImageGen's size follows the proxy, Match Input stays full size (#152)", [] {
+        auto c = comp(json::array({
+            {{"name", "C"}, {"type", "Constant"}, {"params", {{"color", {1, 1, 1, 1}}}}},
+            {{"name", "Gen"}, {"type", "ImageGen"}, {"inputs", {"C"}}, {"params", {{"width", 2048}, {"height", 2048}}}},
+        }));
+        auto* g = dynamic_cast<imagegen::ImageGenNode*>(c->find("Gen"));
+        CHECK(g != nullptr);
+        if (!g) return;
+        Engine e;
+        CHECK(g->format(e, 1).width == 2048 && g->format(e, 1).height == 2048);
+        e.setScale(0.5);
+        CHECK(g->format(e, 1).width == 1024 && g->format(e, 1).height == 1024);
+        CHECK(e.dod(g, 1) == Box(0, 0, 1024, 1024));
+        c->format.width = 1280;  // a 1280x720 plate: 640x360 at half scale
+        c->format.height = 720;
+        CHECK(c->find("C")->format(e, 1).width == 640);
+        CHECK(g->matchInput(e));
+        CHECK(g->params.num("width", 0, 0) == 1280 && g->params.num("height", 0, 0) == 720);
+    });
+
     test("render scale: proxy renders match the full render downsampled", [] {
         auto c = comp(json::array({
             {{"name", "R"}, {"type", "Radial"}, {"params", {{"center", {30, 20}}, {"radius", 14}, {"softness", 0.8}}}},
