@@ -780,8 +780,18 @@ void drawSplineWarpSwitch(App& app, UiState& ui, Node* n);  // SplineWarp: edit 
 // Shuffle's channel-routing knobs (Properties).
 void drawShufflePanel(App& app, UiState& ui, Node* n);
 // Hotkeys
-struct Shortcut { const char* context; const char* keys; const char* action; bool available; };
+// A row of Help > Keyboard Shortcuts. With an id it's an action the user can rebind (Keymap.h) and
+// keys are its default keys; without one the row only describes a fixed key or mouse gesture.
+struct Shortcut {
+    const char* context;
+    const char* keys;
+    const char* action;
+    bool available;
+    const char* id = nullptr;
+};
 const std::vector<Shortcut>& shortcuts();
+// Help > Keyboard Shortcuts: every key, and changing them (Keymap.h).
+void drawShortcutsWindow(App& app, UiState& ui);
 void handleHotkeys(App& app, UiState& ui);
 void openFileDialog(UiState& ui, const std::string& title, bool saving, std::vector<std::string> exts,
                     std::function<void(const std::string&)> onOk, const std::string& startDir = "");

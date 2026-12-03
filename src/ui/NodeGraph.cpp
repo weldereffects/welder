@@ -17,6 +17,7 @@
 #include "App.h"
 #include "core/Audio.h"
 #include "GL.h"
+#include "Keymap.h"
 #include "Panels.h"
 #include "core/NetPath.h"
 #include "nodes/NodeUtils.h"
@@ -3560,30 +3561,30 @@ void drawNodeGraph(App& app, UiState& ui) {
             g.layerPick = *app.selection.begin();
             g.openLayerPick = true;  // (opened next frame, outside this menu)
         }
-        if (ImGui::MenuItem("Properties", "Enter", false, !app.selection.empty()))
+        if (ImGui::MenuItem("Properties", keymap::label("graph.properties"), false, !app.selection.empty()))
             for (auto& s : app.selection) app.openPanel(s);
         if (ImGui::MenuItem("Properties in a floating window", nullptr, false, !app.selection.empty()))
             for (auto& s : app.selection) openFloatPanel(app, ui, s);
         // the clipboard from the mouse too (#166); paste lands where the menu was opened
-        if (ImGui::MenuItem("Cut", "Ctrl+X", false, !app.selection.empty())) graphCopy(app, true);
-        if (ImGui::MenuItem("Copy", "Ctrl+C", false, !app.selection.empty())) graphCopy(app, false);
-        if (ImGui::MenuItem("Paste", "Ctrl+V")) {
+        if (ImGui::MenuItem("Cut", keymap::label("graph.cut"), false, !app.selection.empty())) graphCopy(app, true);
+        if (ImGui::MenuItem("Copy", keymap::label("graph.copy"), false, !app.selection.empty())) graphCopy(app, false);
+        if (ImGui::MenuItem("Paste", keymap::label("graph.paste"))) {
             g.mouseGraph = g.createAt;
             graphPaste(app, ui);
         }
-        if (ImGui::MenuItem("Duplicate", "Alt+C", false, !app.selection.empty())) graphDuplicate(app, false);
-        if (ImGui::MenuItem("Delete", "Del", false, !app.selection.empty())) graphDelete(app);
+        if (ImGui::MenuItem("Duplicate", keymap::label("graph.duplicate"), false, !app.selection.empty())) graphDuplicate(app, false);
+        if (ImGui::MenuItem("Delete", keymap::label("graph.delete"), false, !app.selection.empty())) graphDelete(app);
         ImGui::Separator();
         Node* one = app.selection.size() == 1 ? app.node(*app.selection.begin()) : nullptr;
-        if (ImGui::MenuItem("Group selected", "Ctrl+G", false, !app.selection.empty())) graphGroup(app, ui);
-        if (ImGui::MenuItem("Open group", "Ctrl+Enter", false, one && one->type == "Group")) graphEnter(app, ui);
-        if (ImGui::MenuItem("Expand group", "Ctrl+Alt+G", false, one && one->type == "Group")) graphUngroup(app, ui);
+        if (ImGui::MenuItem("Group selected", keymap::label("graph.group"), false, !app.selection.empty())) graphGroup(app, ui);
+        if (ImGui::MenuItem("Open group", keymap::label("graph.enter_group"), false, one && one->type == "Group")) graphEnter(app, ui);
+        if (ImGui::MenuItem("Expand group", keymap::label("graph.ungroup"), false, one && one->type == "Group")) graphUngroup(app, ui);
         if (ImGui::MenuItem("Save group as gizmo", nullptr, false, one && one->type == "Group")) {
             std::string err;
             if (!saveGizmo(app, one->name, &err)) app.message(err);
             g.gizmosListedAt = -1e9;
         }
-        if (!g.level.empty() && ImGui::MenuItem("Up one level", "Ctrl+Enter")) {
+        if (!g.level.empty() && ImGui::MenuItem("Up one level", keymap::label("graph.enter_group"))) {
             app.selection.clear();
             graphEnter(app, ui);
         }
@@ -3591,10 +3592,10 @@ void drawNodeGraph(App& app, UiState& ui) {
         if (ImGui::MenuItem("Precomp around selection", nullptr, false, !app.selection.empty())) graphPrecomp(app, ui);
         if (one && one->type == "Backdrop" && ImGui::MenuItem("Convert backdrop to Precomp")) graphConvertBox(app, one);
         if (one && isPrecomp(one) && ImGui::MenuItem("Convert Precomp to backdrop")) graphConvertBox(app, one);
-        if (ImGui::MenuItem("Find node...", "Ctrl+F")) g.openFind = true;
-        if (ImGui::MenuItem("Auto-align", "Alt+Shift+A")) graphAutoAlign(app, ui);
+        if (ImGui::MenuItem("Find node...", keymap::label("graph.find"))) g.openFind = true;
+        if (ImGui::MenuItem("Auto-align", keymap::label("graph.tidy"))) graphAutoAlign(app, ui);
         if (ImGui::MenuItem("Sticky note")) createNode(app, ui, "StickyNote", {{"label", "note"}});
-        if (ImGui::MenuItem("Frame all", "F")) {
+        if (ImGui::MenuItem("Frame all", keymap::label("graph.fit"))) {
             app.selection.clear();
             frameNodes(app, ui, sz);
         }

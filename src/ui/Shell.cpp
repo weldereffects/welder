@@ -11,6 +11,7 @@
 #include <set>
 #include <sstream>
 
+#include "Keymap.h"
 #include "Panels.h"
 #include "McpService.h"
 #include "ScriptRunner.h"
@@ -373,8 +374,8 @@ void drawMenuBar(App& app, UiState& ui) {
     }
     if (!ImGui::BeginMainMenuBar()) return;
     if (ImGui::BeginMenu("File")) {
-        if (ImGui::MenuItem("New", "Ctrl+N")) ui.dropOpenComp = kNewComp;  // (asks about unsaved changes)
-        if (ImGui::MenuItem("Open...", "Ctrl+O")) doOpen(app, ui);
+        if (ImGui::MenuItem("New", keymap::label("global.new"))) ui.dropOpenComp = kNewComp;  // (asks about unsaved changes)
+        if (ImGui::MenuItem("Open...", keymap::label("global.open"))) doOpen(app, ui);
         if (ImGui::BeginMenu("Open Recent", !app.recentFiles.empty())) {
             const std::vector<std::string> recent = app.recentFiles;  // a pick changes the list
             for (size_t i = 0; i < recent.size(); ++i) {
@@ -410,39 +411,40 @@ void drawMenuBar(App& app, UiState& ui) {
         }
         if (ImGui::MenuItem("Export .nk Script...")) doExportNk(app, ui);
         ImGui::Separator();
-        if (ImGui::MenuItem("Save", "Ctrl+S")) doSave(app, ui);
-        if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S")) doSaveAs(app, ui);
-        if (ImGui::MenuItem("Save Incremental", "Alt+Shift+S")) doSaveIncremental(app, ui);
+        if (ImGui::MenuItem("Save", keymap::label("global.save"))) doSave(app, ui);
+        if (ImGui::MenuItem("Save As...", keymap::label("global.save_as"))) doSaveAs(app, ui);
+        if (ImGui::MenuItem("Save Incremental", keymap::label("global.save_incremental"))) doSaveIncremental(app, ui);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Save as the next version: _v001 -> _v002 (asks if that one exists)");
         ImGui::Separator();
-        if (ImGui::MenuItem("Close Comp", "Ctrl+W")) ui.dropOpenComp = kNewComp;
-        if (ImGui::MenuItem("Quit", "Ctrl+Q")) ui.requestQuit = true;
+        if (ImGui::MenuItem("Close Comp", keymap::label("global.close"))) ui.dropOpenComp = kNewComp;
+        if (ImGui::MenuItem("Quit", keymap::label("global.quit"))) ui.requestQuit = true;
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Edit")) {
-        if (ImGui::MenuItem("Undo", "Ctrl+Z", false, app.canUndo())) app.undo();
-        if (ImGui::MenuItem("Redo", "Ctrl+Y", false, app.canRedo())) app.redo();
+        if (ImGui::MenuItem("Undo", keymap::label("global.undo"), false, app.canUndo())) app.undo();
+        if (ImGui::MenuItem("Redo", keymap::label("global.redo"), false, app.canRedo())) app.redo();
         ImGui::Separator();
-        if (ImGui::MenuItem("Cut", "Ctrl+X", false, !app.selection.empty())) graphCopy(app, true);
-        if (ImGui::MenuItem("Copy", "Ctrl+C", false, !app.selection.empty())) graphCopy(app, false);
-        if (ImGui::MenuItem("Paste", "Ctrl+V")) graphPaste(app, ui);
-        if (ImGui::MenuItem("Duplicate", "Alt+C", false, !app.selection.empty())) graphDuplicate(app, false);
-        if (ImGui::MenuItem("Delete", "Delete", false, !app.selection.empty())) graphDelete(app);
+        if (ImGui::MenuItem("Cut", keymap::label("graph.cut"), false, !app.selection.empty())) graphCopy(app, true);
+        if (ImGui::MenuItem("Copy", keymap::label("graph.copy"), false, !app.selection.empty())) graphCopy(app, false);
+        if (ImGui::MenuItem("Paste", keymap::label("graph.paste"))) graphPaste(app, ui);
+        if (ImGui::MenuItem("Duplicate", keymap::label("graph.duplicate"), false, !app.selection.empty())) graphDuplicate(app, false);
+        if (ImGui::MenuItem("Delete", keymap::label("graph.delete"), false, !app.selection.empty())) graphDelete(app);
         ImGui::Separator();
-        if (ImGui::MenuItem("Select All", "Ctrl+A"))
+        if (ImGui::MenuItem("Select All", keymap::label("graph.select_all")))
             for (auto& n : app.comp->nodes) app.selection.insert(n->name);
         ImGui::Separator();
-        if (ImGui::MenuItem("Project Settings...", "S")) app.openPanel(App::kProjectPanel);
-        if (ImGui::MenuItem("Preferences...", "Shift+S")) ui.showPrefs = true;
+        if (ImGui::MenuItem("Project Settings...", keymap::label("graph.project_settings"))) app.openPanel(App::kProjectPanel);
+        if (ImGui::MenuItem("Preferences...", keymap::label("global.preferences"))) ui.showPrefs = true;
+        if (ImGui::MenuItem("Keyboard Shortcuts...")) ui.showShortcuts = true;
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Render")) {
-        if (ImGui::MenuItem("Render All...", "F5")) openRenderDialog(app, ui, false);
-        if (ImGui::MenuItem("Render Selected...", "F7")) openRenderDialog(app, ui, true);
+        if (ImGui::MenuItem("Render All...", keymap::label("global.render_all"))) openRenderDialog(app, ui, false);
+        if (ImGui::MenuItem("Render Selected...", keymap::label("global.render_selected"))) openRenderDialog(app, ui, true);
         ImGui::Separator();
         bool pm = app.comp->project.proxyMode;
-        if (ImGui::MenuItem("Proxy Mode", "Ctrl+P", pm)) app.edit([pm](Comp& c) { c.project.proxyMode = !pm; });
-        if (ImGui::MenuItem("Clear Buffers", "F12")) app.clearCaches();
+        if (ImGui::MenuItem("Proxy Mode", keymap::label("global.proxy"), pm)) app.edit([pm](Comp& c) { c.project.proxyMode = !pm; });
+        if (ImGui::MenuItem("Clear Buffers", keymap::label("global.clear_caches"))) app.clearCaches();
         if (ImGui::BeginMenu("Disk Cache")) {
             DiskCache* dc = app.diskCache();
             if (dc) {
@@ -476,13 +478,13 @@ void drawMenuBar(App& app, UiState& ui) {
         const char* keys[] = {"", "R", "G", "B", "A", "Y"};
         for (int i = 0; i < 6; ++i)
             if (ImGui::MenuItem(ch[i], keys[i], ui.viewer.channel == i)) ui.viewer.channel = i;
-        ImGui::MenuItem("Matte Overlay", "M", &ui.viewer.matte);
+        ImGui::MenuItem("Matte Overlay", keymap::label("viewer.matte"), &ui.viewer.matte);
         ImGui::Separator();
-        if (ImGui::MenuItem("Fit", "F")) ui.viewer.fitPending = true;
-        if (ImGui::MenuItem("Cinema Mode", "`")) ui.toggleCinema = true;  // (#145)
-        ImGui::MenuItem("Overlays", "Q", &ui.viewer.overlays);
+        if (ImGui::MenuItem("Fit", keymap::label("viewer.fit"))) ui.viewer.fitPending = true;
+        if (ImGui::MenuItem("Cinema Mode", keymap::label("global.cinema"))) ui.toggleCinema = true;  // (#145)
+        ImGui::MenuItem("Overlays", keymap::label("viewer.overlays"), &ui.viewer.overlays);
         bool paused = app.viewPaused;
-        if (ImGui::MenuItem("Pause", "P", paused)) app.viewPaused = !paused;
+        if (ImGui::MenuItem("Pause", keymap::label("viewer.pause"), paused)) app.viewPaused = !paused;
         if (ImGui::MenuItem("Edit Mode", nullptr, ui.editMode)) toggleEditMode(app, ui);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Play the viewed shot with the shots before and after it (Project > edit mode)");
         ImGui::Separator();
@@ -504,7 +506,7 @@ void drawMenuBar(App& app, UiState& ui) {
             ImGui::EndMenu();
         }
         ImGui::Separator();
-        if (ImGui::MenuItem("New Viewer", "Ctrl+I")) ui.newViewer = app.newViewer();
+        if (ImGui::MenuItem("New Viewer", keymap::label("global.new_viewer"))) ui.newViewer = app.newViewer();
         auto viewers = app.viewerNodes();
         if (ImGui::MenuItem("Split Viewers Side by Side", nullptr, false, viewers.size() > 1)) ui.splitViewers = 1;
         if (ImGui::MenuItem("Split Viewers Stacked", nullptr, false, viewers.size() > 1)) ui.splitViewers = 2;
@@ -514,7 +516,7 @@ void drawMenuBar(App& app, UiState& ui) {
                 if (ImGui::MenuItem(v->name.c_str(), nullptr, v->name == app.activeViewer)) ui.activateNext = v->name;
         }
         ImGui::Separator();
-        if (ImGui::MenuItem("Go to Frame...", "Alt+G")) ui.openGotoFrame = true;
+        if (ImGui::MenuItem("Go to Frame...", keymap::label("global.goto_frame"))) ui.openGotoFrame = true;
         if (ImGui::MenuItem("Metadata", nullptr, ui.showMetadata)) ui.showMetadata = !ui.showMetadata;
         if (ImGui::MenuItem("Performance", nullptr, ui.showPerf)) {
             ui.showPerf = !ui.showPerf;
@@ -540,7 +542,7 @@ void drawMenuBar(App& app, UiState& ui) {
                 }
             ImGui::EndMenu();
         }
-        if (ImGui::MenuItem("Reset Workspace", "Shift+F12")) ui.resetWorkspace = true;
+        if (ImGui::MenuItem("Reset Workspace", keymap::label("global.reset_workspace"))) ui.resetWorkspace = true;
         ImGui::Separator();
         // bring a panel to the front (a tab hidden behind others, or a floating one)
         if (ImGui::MenuItem("Script Editor")) {
@@ -571,7 +573,7 @@ void drawMenuBar(App& app, UiState& ui) {
             if (found.empty()) app.message("Welder-Manual.html isn't next to Welder (build it with tools/build_manual.py)");
             else ml::openFolder(found);
         }
-        if (ImGui::MenuItem("Keyboard Shortcuts")) ui.showShortcuts = true;
+        if (ImGui::MenuItem("Keyboard Shortcuts...")) ui.showShortcuts = true;
         ImGui::Separator();
         if (ImGui::MenuItem("Report a Bug...")) ml::openFolder("https://github.com/weldereffects/welder/issues/new/choose");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Opens Welder's issue page on GitHub (Welder %s)", STRATA_VERSION);
@@ -1126,6 +1128,26 @@ static void drawPreferences(App& app, UiState& ui) {
             ImGui::EndCombo();
         }
     }
+    ImGui::SeparatorText("Keyboard and mouse");
+    {
+        kit::rowLabel("keys", "Every key can be changed in Help > Keyboard Shortcuts, which also has presets\n"
+                              "(Welder, Blender style, Maya style, your own) and imports / exports them as .json");
+        ImGui::SetNextItemWidth(260);
+        if (ImGui::BeginCombo("##keypreset", (keymap::presetName() + (keymap::presetModified() ? " (changed)" : "")).c_str())) {
+            for (auto& p : keymap::presets())
+                if (ImGui::Selectable(p.name.c_str(), p.name == keymap::presetName())) {
+                    std::string err;
+                    if (keymap::applyPreset(app, p.name, &err)) app.message("keys: " + p.name);
+                    else app.message("error: " + err);
+                }
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Keyboard Shortcuts...")) {
+            ImGui::CloseCurrentPopup();
+            ui.showShortcuts = true;
+        }
+    }
     ImGui::SeparatorText("Roto");
     {
         bool always = app.rotoShowPoints == 1;
@@ -1356,6 +1378,39 @@ static void drawPreferences(App& app, UiState& ui) {
             app.message("MCP server: a new token (HTTP clients set up with the old one must be given it)");
         }
         ImGui::EndDisabled();
+    }
+    ImGui::SeparatorText("Your setup");
+    {
+        ImGui::TextWrapped("All of these preferences, your keys and their presets, and your saved workspaces in one .json file: "
+                           "a backup, or the same setup on another machine. This machine's own things (recent files, "
+                           "the cache folder and cache sizes, the Python path, the MCP server) aren't included.");
+        UiState* u = &ui;
+        if (ImGui::Button("Export settings...")) {
+            ImGui::CloseCurrentPopup();
+            openFileDialog(ui, "Export settings", true, {".json"}, [&app, u](std::string p) {
+                if (fs::path(p).extension() != ".json") p += ".json";
+                std::string err;
+                if (keymap::exportSettings(app, p, &err)) app.message("settings exported to " + p);
+                else app.message("error: can't write " + p + ": " + err);
+                u->showPrefs = true;
+            });
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Import settings...")) {
+            ImGui::CloseCurrentPopup();
+            openFileDialog(ui, "Import settings", false, {".json"}, [&app, u](const std::string& p) {
+                std::string err;
+                if (keymap::importSettings(app, p, &err)) {
+                    u->pendingTheme = app.themeName;
+                    app.message("settings imported from " + p + " (UI scale applies when Welder restarts)");
+                } else {
+                    app.message("error: " + err);
+                }
+                u->showPrefs = true;
+            });
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("A file from Export settings (or a keys file from Help > Keyboard Shortcuts > Export)");
     }
     ImGui::SeparatorText("Updates");
     ImGui::BeginDisabled(update::disabledByEnv());
@@ -2248,37 +2303,7 @@ void drawDialogs(App& app, UiState& ui) {
 
     drawRenderDialog(app, ui);
 
-    if (ui.showShortcuts) {
-        ImGui::OpenPopup("Keyboard shortcuts");
-        ui.showShortcuts = false;
-    }
-    ImGui::SetNextWindowSize(ImVec2(760, 600), ImGuiCond_Appearing);
-    if (ImGui::BeginPopupModal("Keyboard shortcuts", nullptr)) {
-        ImGui::TextDisabled("The standard compositing hotkeys. The panel under the mouse decides what a key does. Greyed rows are keys for features Welder doesn't have yet.");
-        ImGui::BeginChild("##keys", ImVec2(0, -ImGui::GetFrameHeightWithSpacing()));
-        std::string ctx;
-        for (auto& sc : shortcuts()) {
-            if (ctx != sc.context) {
-                if (!ctx.empty()) ImGui::EndTable();
-                ctx = sc.context;
-                ImGui::SeparatorText(sc.context);
-                ImGui::BeginTable(sc.context, 2, ImGuiTableFlags_RowBg);
-                ImGui::TableSetupColumn("k", ImGuiTableColumnFlags_WidthFixed, 230);
-                ImGui::TableSetupColumn("a", ImGuiTableColumnFlags_WidthStretch);
-            }
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            if (sc.available) ImGui::TextUnformatted(sc.keys);
-            else ImGui::TextDisabled("%s", sc.keys);
-            ImGui::TableNextColumn();
-            if (sc.available) ImGui::TextUnformatted(sc.action);
-            else ImGui::TextDisabled("%s  (not yet)", sc.action);
-        }
-        if (!ctx.empty()) ImGui::EndTable();
-        ImGui::EndChild();
-        if (ImGui::Button("Close") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
-    }
+    drawShortcutsWindow(app, ui);
 
     // ---- Alt+G: go to frame
     if (ui.openGotoFrame) {

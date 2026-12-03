@@ -478,6 +478,7 @@ if(STRATA_BUILD_UI)
     src/ui/FileBrowser.cpp
     src/ui/ProjectPanel.cpp
     src/ui/Hotkeys.cpp
+    src/ui/Keymap.cpp
     src/ui/ShufflePanel.cpp
     src/ui/RotoTool.cpp
     src/ui/TrackerTool.cpp

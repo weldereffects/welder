@@ -36,6 +36,7 @@
 #include <map>
 #include <set>
 
+#include "Keymap.h"
 #include "Panels.h"
 #include "Tablet.h"
 #include "PanelKit.h"
@@ -2492,7 +2493,7 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
             ImGui::Separator();
             const std::string kind = s.value("kind", std::string());
             if (kind != "bspline") {
-                if (ImGui::MenuItem("Smooth points", "Z"))
+                if (ImGui::MenuItem("Smooth points", keymap::label("roto.smooth")))
                     editSelectedPoints(app, ui, n, [](Pts& pts, const json& sh, const std::vector<int>& idx) {
                         for (int i : idx)
                             if (i < (int)pts.size()) {
@@ -2500,7 +2501,7 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
                                 else roto::smoothPoint(pts, sh.value("closed", true), i);
                             }
                     });
-                if (ImGui::MenuItem("Cusp points", "Shift+Z"))
+                if (ImGui::MenuItem("Cusp points", keymap::label("roto.cusp")))
                     editSelectedPoints(app, ui, n, [](Pts& pts, const json& sh, const std::vector<int>& idx) {
                         for (int i : idx)
                             if (i < (int)pts.size()) {
@@ -2600,20 +2601,20 @@ bool rotoHotkeys(App& app, UiState& ui) {
             if (tl[i] == r.tool) return setTool(app, ui, n, tl[(i + 1) % tl.size()]);
         setTool(app, ui, n, tl[0]);
     };
-    if (pressed(ImGuiKey_V)) {
+    if (keymap::act("roto.draw_tools")) {
         cycle(2);
         return true;
     }
     // (Q isn't a roto key: in the 2D viewer it always turns the overlays on and off)
     if (paintNode(n)) {
-        if (pressed(ImGuiKey_X, false, true)) {  // Shift+X: swap the brush's two colours
+        if (keymap::act("roto.swap_colours")) {  // Shift+X: swap the brush's two colours
             std::swap(r.brushColor, r.brushBgColor);
             return true;
         }
-        if (pressed(ImGuiKey_N)) { setTool(app, ui, n, r.tool == Tool::Brush ? Tool::Eraser : Tool::Brush); return true; }
-        if (pressed(ImGuiKey_C)) { cycle(4); return true; }
-        if (pressed(ImGuiKey_X)) { cycle(5); return true; }
-        if (pressed(ImGuiKey_D)) { cycle(6); return true; }
+        if (keymap::act("roto.brush")) { setTool(app, ui, n, r.tool == Tool::Brush ? Tool::Eraser : Tool::Brush); return true; }
+        if (keymap::act("roto.clone")) { cycle(4); return true; }
+        if (keymap::act("roto.blur")) { cycle(5); return true; }
+        if (keymap::act("roto.dodge")) { cycle(6); return true; }
     }
     if (r.drawing) {
         if (pressed(ImGuiKey_Enter) || pressed(ImGuiKey_KeypadEnter)) { closeDrawing(app, ui, n); return true; }
@@ -2624,7 +2625,7 @@ bool rotoHotkeys(App& app, UiState& ui) {
             return true;
         }
     }
-    if (pressed(ImGuiKey_A, true)) {
+    if (keymap::act("roto.select_all")) {
         r.sel.clear();
         const json& sh = itemsOf(n);
         for (int si = 0; si < (int)sh.size(); ++si) {
@@ -2635,17 +2636,17 @@ bool rotoHotkeys(App& app, UiState& ui) {
     }
     // Ctrl+C / Ctrl+V: the current shape's points (the selected ones) copied, and pasted onto the
     // current shape at the current frame (a key at another time, or another shape with as many points)
-    if (pressed(ImGuiKey_C, true) && copyPoints(app, ui, n)) return true;
-    if (pressed(ImGuiKey_V, true) && pastePoints(app, ui, n)) return true;
+    if (keymap::act("roto.copy_points") && copyPoints(app, ui, n)) return true;
+    if (keymap::act("roto.paste_points") && pastePoints(app, ui, n)) return true;
     if (r.sel.empty()) return false;
     if (pressed(ImGuiKey_Escape)) { r.sel.clear(); return true; }
     if (powerNode(n)) {
         // Alt+S: the selected points onto the nearest edges in the picture
-        if (!io.KeyCtrl && !io.KeyShift && io.KeyAlt && ImGui::IsKeyPressed(ImGuiKey_S, false)) {
+        if (keymap::act("roto.snap_edges")) {
             snapSelectedToEdges(app, ui, n);
             return true;
         }
-        if (pressed(ImGuiKey_B, false, true)) {  // Shift+B: selected X-spline points become B-spline points
+        if (keymap::act("roto.bspline_points")) {  // Shift+B: selected X-spline points become B-spline points
             editSelectedPoints(app, ui, n, [](Pts& pts, const json& s, const std::vector<int>& idx) {
                 if (s.value("kind", std::string()) != "xspline") return;
                 for (int i : idx)
@@ -2655,8 +2656,8 @@ bool rotoHotkeys(App& app, UiState& ui) {
         }
     }
     if (pressed(ImGuiKey_Delete) || pressed(ImGuiKey_Backspace)) { deleteSelected(app, ui, n); return true; }
-    if (pressed(ImGuiKey_Z) || pressed(ImGuiKey_Z, false, true)) {
-        bool cusp = io.KeyShift;
+    const bool smooth = keymap::act("roto.smooth"), cusp = !smooth && keymap::act("roto.cusp");
+    if (smooth || cusp) {
         editSelectedPoints(app, ui, n, [cusp](Pts& pts, const json& s, const std::vector<int>& idx) {
             if (s.value("kind", std::string()) == "bspline") return;
             if (s.value("kind", std::string()) == "xspline") {  // an X-spline point's type: a corner / smooth
@@ -2671,9 +2672,10 @@ bool rotoHotkeys(App& app, UiState& ui) {
         });
         return true;
     }
-    if (pressed(ImGuiKey_E) || pressed(ImGuiKey_E, false, true)) {
+    const bool fout = keymap::act("roto.feather_out"), fin = !fout && keymap::act("roto.feather_in");
+    if (fout || fin) {
         // Push the feather of the selected points out (E) or in (Shift+E) along the curve's normal.
-        double step = (io.KeyShift ? -6.0 : 6.0) / std::max(0.05f, ui.viewer.zoom);
+        double step = (fin ? -6.0 : 6.0) / std::max(0.05f, ui.viewer.zoom);
         editSelectedPoints(app, ui, n, [step](Pts& pts, const json& s, const std::vector<int>& idx) {
             Pts bez = roto::toBezier(s, pts);
             for (int i : idx) {

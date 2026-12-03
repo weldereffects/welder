@@ -21,6 +21,7 @@
 #include <cstring>
 
 #include "GL.h"
+#include "Keymap.h"
 #include "Panels.h"
 #include "imgui_internal.h"
 #include "PanelKit.h"
@@ -1131,13 +1132,13 @@ bool trackerHotkeys(App& app, UiState& ui) {
         }
         return false;
     }
-    if (pressed(ImGuiKey_Z)) { trackDir(app, ui, n, -1, true); return true; }
-    if (pressed(ImGuiKey_X)) { trackDir(app, ui, n, -1, false); return true; }
-    if (pressed(ImGuiKey_C)) { trackDir(app, ui, n, 1, false); return true; }
-    if (pressed(ImGuiKey_V)) { trackDir(app, ui, n, 1, true); return true; }
-    if (pressed(ImGuiKey_C, true)) { keyTrack(app, ui, n, false); return true; }
-    if (pressed(ImGuiKey_V, true)) { keyTrack(app, ui, n, true); return true; }
-    if (pressed(ImGuiKey_A, false, true)) {
+    if (keymap::act("tracker.back_all")) { trackDir(app, ui, n, -1, true); return true; }
+    if (keymap::act("tracker.back_one")) { trackDir(app, ui, n, -1, false); return true; }
+    if (keymap::act("tracker.forward_one")) { trackDir(app, ui, n, 1, false); return true; }
+    if (keymap::act("tracker.forward_all")) { trackDir(app, ui, n, 1, true); return true; }
+    if (keymap::act("tracker.key_between")) { keyTrack(app, ui, n, false); return true; }
+    if (keymap::act("tracker.key_all")) { keyTrack(app, ui, n, true); return true; }
+    if (keymap::act("tracker.select_all")) {
         ui.tracker.sel.clear();
         for (int i = 0; i < (int)tracksOf(n).size(); ++i) ui.tracker.sel.insert(i);
         return true;

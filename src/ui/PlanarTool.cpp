@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "Keymap.h"
 #include "Panels.h"
 #include "imgui_internal.h"
 #include "PanelKit.h"
@@ -245,10 +246,10 @@ bool planarHotkeys(App& app, UiState& ui) {
             return true;
         }
     }
-    if (pressed(ImGuiKey_Z)) { track(app, n, -1, true); return true; }
-    if (pressed(ImGuiKey_X)) { track(app, n, -1, false); return true; }
-    if (pressed(ImGuiKey_C)) { track(app, n, 1, false); return true; }
-    if (pressed(ImGuiKey_V)) { track(app, n, 1, true); return true; }
+    if (keymap::act("tracker.back_all")) { track(app, n, -1, true); return true; }
+    if (keymap::act("tracker.back_one")) { track(app, n, -1, false); return true; }
+    if (keymap::act("tracker.forward_one")) { track(app, n, 1, false); return true; }
+    if (keymap::act("tracker.forward_all")) { track(app, n, 1, true); return true; }
     return false;
 }
 

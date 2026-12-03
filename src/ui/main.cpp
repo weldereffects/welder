@@ -27,6 +27,7 @@
 
 #include "core/Process.h"
 #include "GL.h"
+#include "Keymap.h"
 #include "Panels.h"
 #include "McpService.h"
 #include "ScriptRunner.h"
@@ -554,6 +555,8 @@ int main(int argc, char** argv) {
     // settings (the disk cache size); screenshots run without a disk cache
     app.settingsPath = (fs::path(configDir()) / "settings.json").string();
     if (opt.screenshot.empty()) app.loadSettings();
+    // the user's keyboard shortcuts (Help > Keyboard Shortcuts; tests: STRATA_TEST_KEYMAP=1 reads them too)
+    if (opt.screenshot.empty() || std::getenv("STRATA_TEST_KEYMAP")) keymap::load();
     if (const char* u = std::getenv("STRATA_TEST_UP3D"); u && *u) app.up3d = u;  // screenshots: the 3D viewer's up axis
     if (const char* dc = std::getenv("STRATA_TEST_DISKCACHE"); dc && *dc && !opt.screenshot.empty()) {  // tests: a disk cache there
         app.setCacheDir(dc);
@@ -1492,7 +1495,7 @@ int main(int argc, char** argv) {
                 for (auto& m : app.log) std::printf("ACTION log: %s\n", m.c_str());
         }
         // STRATA_TEST_KEYS=tok;tok;...: one step every 12 frames from frame 15, then the viewers' routing is
-        // printed. Tokens: "at=x,y" (move the mouse), "sel=Node" (select it), "key=[ctrl+][shift+]K"
+        // printed. Tokens: "at=x,y" (move the mouse), "sel=Node" (select it), "key=[ctrl+][alt+][shift+]K"
         // (K: a digit, a letter, "grave", f1-f12), "click=x,y", "dclick=x,y" (double), "ctrlclick=x,y", "shiftclick=x,y",
         // "rclick=x,y" (right), "drag=x0,y0,x1,y1", "circle=cx,cy,r" (a drag round a circle).
         bool keysTest = false;
@@ -1507,7 +1510,7 @@ int main(int argc, char** argv) {
             keysTest = frameCount < end + 30;
             ImGuiIO& tio = ImGui::GetIO();
             static ImGuiKey held = ImGuiKey_None;
-            static bool heldShift = false, heldCtrl = false;
+            static bool heldShift = false, heldCtrl = false, heldAlt = false;
             static float drag[4] = {0, 0, 0, 0};
             static std::vector<float> gstroke;  // gdrag / gstroke: the path (screen)
             static bool dragging = false;
@@ -1544,6 +1547,8 @@ int main(int argc, char** argv) {
                         std::string kk = arg;
                         heldCtrl = kk.rfind("ctrl+", 0) == 0;
                         if (heldCtrl) kk = kk.substr(5);
+                        heldAlt = kk.rfind("alt+", 0) == 0;  // (ctrl+ alt+ shift+, in that order)
+                        if (heldAlt) kk = kk.substr(4);
                         heldShift = kk.rfind("shift+", 0) == 0;
                         if (heldShift) kk = kk.substr(6);
                         held = ImGuiKey_None;
@@ -1554,10 +1559,35 @@ int main(int argc, char** argv) {
                         else if (kk == "end") held = ImGuiKey_End;
                         else if (kk == "enter") held = ImGuiKey_Enter;
                         else if (kk == "delete") held = ImGuiKey_Delete;
+                        else if (kk == "space") held = ImGuiKey_Space;
+                        else if (kk == "left") held = ImGuiKey_LeftArrow;
+                        else if (kk == "right") held = ImGuiKey_RightArrow;
+                        else if (kk == "home") held = ImGuiKey_Home;
+                        else if (kk == "esc") held = ImGuiKey_Escape;
                         else if (kk.size() >= 2 && kk[0] == 'f' && std::atoi(kk.c_str() + 1) >= 1 && std::atoi(kk.c_str() + 1) <= 12)
                             held = (ImGuiKey)(ImGuiKey_F1 + std::atoi(kk.c_str() + 1) - 1);
                         if (heldCtrl) { tio.AddKeyEvent(ImGuiMod_Ctrl, true); tio.AddKeyEvent(ImGuiKey_LeftCtrl, true); }
                         if (heldShift) { tio.AddKeyEvent(ImGuiMod_Shift, true); tio.AddKeyEvent(ImGuiKey_LeftShift, true); }
+                        if (heldAlt) { tio.AddKeyEvent(ImGuiMod_Alt, true); tio.AddKeyEvent(ImGuiKey_LeftAlt, true); }
+                    } else if (what == "keymap") {  // keymap=action.id: its keys now, and the preset
+                        std::printf("KEYS keymap %s: '%s' preset '%s'\n", arg.c_str(), keymap::label(arg.c_str()), keymap::presetName().c_str());
+                    } else if (what == "keypreset") {  // keypreset=Blender style
+                        std::string err;
+                        if (!keymap::applyPreset(app, arg, &err)) std::printf("KEYS keypreset failed: %s\n", err.c_str());
+                        std::printf("KEYS keypreset %s: nav %s up %s\n", arg.c_str(), app.nav3d.c_str(), app.up3d.c_str());
+                    } else if (what == "keyset") {  // keyset=action.id:Keys (as the editor sets them)
+                        const size_t c = arg.find(':');
+                        keymap::set(arg.substr(0, c), keymap::parseKeys(c == std::string::npos ? "" : arg.substr(c + 1)));
+                    } else if (what == "keyconflicts") {  // keyconflicts=action.id
+                        std::string cs;
+                        for (auto& x : keymap::conflicts(arg)) cs += x + "; ";
+                        std::printf("KEYS conflicts %s: %s\n", arg.c_str(), cs.c_str());
+                    } else if (what == "showkeys") {  // Help > Keyboard Shortcuts
+                        ui.showShortcuts = true;
+                    } else if (what == "exportsettings" || what == "importsettings") {  // =path
+                        std::string err;
+                        const bool ok = what == "exportsettings" ? keymap::exportSettings(app, arg, &err) : keymap::importSettings(app, arg, &err);
+                        std::printf("KEYS %s %d %s\n", what.c_str(), (int)ok, err.c_str());
                     } else if (what == "click" || what == "dclick" || what == "rclick" || what == "ctrlclick" || what == "shiftclick") {
                         float x = 0, y = 0;
                         std::sscanf(arg.c_str(), "%f,%f", &x, &y);
@@ -1715,6 +1745,7 @@ int main(int argc, char** argv) {
                     if (held != ImGuiKey_None) tio.AddKeyEvent(held, false);
                     if (heldCtrl) { tio.AddKeyEvent(ImGuiMod_Ctrl, false); tio.AddKeyEvent(ImGuiKey_LeftCtrl, false); }
                     if (heldShift) { tio.AddKeyEvent(ImGuiMod_Shift, false); tio.AddKeyEvent(ImGuiKey_LeftShift, false); }
+                    if (heldAlt) { tio.AddKeyEvent(ImGuiMod_Alt, false); tio.AddKeyEvent(ImGuiKey_LeftAlt, false); }
                     held = ImGuiKey_None;
                 } else if ((what == "click" || what == "ctrlclick" || what == "shiftclick") && k == 2) {
                     tio.AddMouseButtonEvent(0, true);

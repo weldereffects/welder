@@ -118,12 +118,15 @@ def schema_nodes():
 
 def shortcuts():
     s = open(os.path.join(ROOT, "src", "ui", "Hotkeys.cpp"), encoding="utf-8").read()
-    rows = re.findall(r'\{"([^"]+)", "((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)", (true|false)\}', s)
+    # {"context", "keys", "what", true} or, a key the user can change, {..., true, "action.id"}
+    rows = re.findall(r'\{"([^"]+)", "((?:[^"\\]|\\.)*)", "((?:[^"\\]|\\.)*)", (true|false)(?:, "[a-z0-9_.]+")?\}', s)
     keys = []
     for g, k, d, ok in rows:
         if ok != "true":
             continue
         k = k.replace("\\\\", "\\")
+        if not k:
+            continue
         if g in ("PlanarTracker", "CameraTracker"):
             g = "Planar & Camera"
         keys.append({"g": g, "k": k, "d": d[:1].upper() + d[1:]})
