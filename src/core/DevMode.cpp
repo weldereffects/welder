@@ -314,6 +314,15 @@ std::string redirectLocation(const std::string& headers) {
     return code >= 300 && code < 400 ? loc : "";
 }
 
+std::string downloadRefusal(const std::string& msg, bool authProblem) {
+    const std::string l = lower(msg);
+    if (l.find("scope") != std::string::npos || l.find("permission") != std::string::npos || l.find("not accessible") != std::string::npos)
+        return "GitHub refused the download because the token can't read Actions builds. Remove it and save " +
+               std::string(kTokenNeeds) + " (Get a token... opens the fine-grained form). GitHub said: " + msg;
+    return "GitHub didn't hand out the download" + (msg.empty() ? std::string() : ": " + msg) +
+           (authProblem ? ". Dev mode needs " + std::string(kTokenNeeds) + ": remove the token and save one of those" : "");
+}
+
 // ------------------------------------------------------------ comparing
 std::vector<Change> diffTrees(const std::string& newRoot, const std::string& root, std::string* err) {
     std::vector<Change> out;
@@ -687,7 +696,7 @@ void Fetcher::run(Source src, std::string root, std::string version) {
         if (rc == 0 && code == 200 && !out.is_discarded()) return true;
         if (why.empty()) {
             const std::string msg = str(out, "message");
-            if (code == 401) why = "GitHub didn't accept the token (it may have expired): save a new one";
+            if (code == 401) why = "GitHub didn't accept the token (it may have expired): remove it and save " + std::string(kTokenNeeds);
             else if (code == 404) why = "GitHub found nothing at " + path;
             else if (code != 0) why = "GitHub answered " + std::to_string(code) + (msg.empty() ? "" : ": " + msg);
             else why = trim(logText.substr(0, at == std::string::npos ? logText.size() : at));
@@ -750,10 +759,8 @@ void Fetcher::run(Source src, std::string root, std::string version) {
         if (loc.empty()) {
             const json e = json::parse(slurp(body), nullptr, false);
             const std::string msg = str(e, "message");
-            return fail("GitHub didn't hand out the download" + (msg.empty() ? std::string() : ": " + msg) +
-                        (headers.find(" 401") != std::string::npos || headers.find(" 403") != std::string::npos
-                             ? " (check the token)"
-                             : ""));
+            return fail(downloadRefusal(msg, headers.find(" 401") != std::string::npos ||
+                                                 headers.find(" 403") != std::string::npos));
         }
         if (loc.rfind("https://", 0) != 0) return fail("GitHub's download link isn't https");
         const fs::path dlog = work / "download.log";

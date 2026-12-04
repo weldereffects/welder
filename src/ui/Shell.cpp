@@ -980,8 +980,10 @@ static void drawDevMode(App& app, UiState& ui) {
         ImGui::SameLine();
         if (ImGui::Button("Get a token...", ImVec2(bw, 0))) ml::openFolder(devmode::kNewTokenPage);
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("GitHub asks for a sign-in to download builds, even from a public repository.\n"
-                              "A classic token with no boxes ticked is enough: it can only read public things.\n"
+            ImGui::SetTooltip("GitHub asks for a token with Actions access to download builds, even from a public repository.\n"
+                              "Opens GitHub's form for a fine-grained token: under Repository access pick Only select\n"
+                              "repositories > weldereffects/welder, check Permissions > Actions is Read-only, then Generate.\n"
+                              "(A classic token with the repo scope works too; one with no scopes is refused.)\n"
                               "Welder keeps it in its settings folder, encrypted for your Windows account.");
     }
 

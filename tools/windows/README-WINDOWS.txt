@@ -21,9 +21,11 @@ UPDATES
 DEV MODE (a fix before it's released)
   GitHub builds every pull request and every change to main. Edit >
   Preferences > Dev mode installs one of those builds into this Welder folder:
-  save a GitHub token once (GitHub asks for a sign-in to download builds; a
-  classic token with no boxes ticked is enough), type a PR number, "main" or a
-  commit, and Find build. Welder checks the download against GitHub's SHA-256
+  save a GitHub token once, type a PR number, "main" or a commit, and Find
+  build. GitHub only hands out builds to a token with Actions access: a
+  fine-grained token with Actions: Read-only on weldereffects/welder (Get a
+  token... opens that form), or a classic token with the repo scope. A classic
+  token with no scopes is refused. Welder checks the download against GitHub's SHA-256
   and swaps in only the files that differ; the originals are kept in .dev\backup.
   Only builds whose Windows job passed are offered. The title bar shows
   [dev: PR #157 @ abc1234] while one is installed. Revert to <version> puts the

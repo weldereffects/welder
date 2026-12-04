@@ -23,6 +23,9 @@
 // The 11th value, s, is per point: on an X-spline its type, from -1 (smooth: the curve passes through
 // the point with a rounded tangent) through 0 (a corner through the point) to 1 (B-spline: the curve
 // is pulled towards the point); on a B-spline, extra weight (0-1: pulls the curve towards the point).
+// Values 12-15, flx, fly, frx, fry, are the feather point's own tangents, as offsets on top of the
+// point's tangents (the feather's incoming tangent is l + fl, its outgoing one r + fr): all 0, the
+// feather edge follows the point's tangents (as before); bent, it has its own shape (#147). Beziers only.
 // opacity, feather and the transform values may be animated like any param.
 //
 // A paint stroke (RotoPaint):
@@ -50,6 +53,10 @@ struct Pt {
     double fx = 0, fy = 0;  // feather point (relative)
     double dw = 0, df = 0;  // an open spline's extra width and feather at this point (pixels, on top of the shape's)
     double s = 0;           // X-spline point type (-1 smooth, 0 corner, 1 B-spline) / B-spline weight
+    double flx = 0, fly = 0;  // the feather point's incoming tangent, on top of lx, ly
+    double frx = 0, fry = 0;  // ... and its outgoing one, on top of rx, ry
+    bool featherTangents() const { return flx != 0 || fly != 0 || frx != 0 || fry != 0; }
+    bool feathered() const { return fx != 0 || fy != 0 || featherTangents(); }  // its feather curve leaves the curve here
 };
 using Pts = std::vector<Pt>;
 
@@ -75,6 +82,12 @@ struct Xf {
 };
 
 Pts parsePts(const json& j);
+// The feather curve: every point moved by its feather offset, with its feather tangents
+// (the point's tangents plus their feather offsets).
+Pts featherCurve(const Pts& curve);
+// A point with every handle (tangents, feather point, feather tangents) carried through `f` as
+// positions, so a projective map bends them right. Offsets that were 0 stay 0.
+Pt mapPt(const Pt& p, const std::function<V2(double, double)>& f);
 json ptsJson(const Pts& pts);
 
 bool isStroke(const json& item);

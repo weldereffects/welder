@@ -58,7 +58,8 @@ check off in **Edit › Preferences › Updates**, or with `WELDER_NO_UPDATE_CHE
 
 **Dev mode:** to try a fix before it's released, **Edit › Preferences › Dev mode** installs the CI build
 of a pull request, of `main` or of a commit (Windows and Linux) into your Welder folder. It needs a
-GitHub token (a classic one with no scopes is enough), checks the download against GitHub's SHA-256,
+GitHub token that can read Actions builds (a fine-grained token with **Actions: Read-only** on
+`weldereffects/welder`, or a classic token with the `repo` scope; one with no scopes is refused), checks the download against GitHub's SHA-256,
 swaps in only the files that differ and keeps the originals; **Revert** puts them back.
 
 It's a beta: save often (it autosaves every 30 seconds and offers to recover after a crash) and
