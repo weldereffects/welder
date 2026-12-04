@@ -148,7 +148,7 @@ Look builtinLook(const std::string& name) {
         l.tintPipes = false;
         l.pipe = 0x000000;
         l.maskPipe = 0x2A2A2A;
-        l.viewerRows = l.fitPanels = true;
+        l.fitPanels = true;
         l.nodeColors = {{"Read", 0xA8A8A8}, {"Write", 0xD9C24A}, {"Image", 0xA8A8A8}, {"Merge", 0x4F7EC9}, {"Filter", 0xD9883A},
                         {"Draw", 0x5FAE5A},  {"Color", 0x9B82C9}, {"Transform", 0xB88AA6}, {"Keyer", 0x3FA39A},
                         {"Channel", 0xA67F5C}, {"Time", 0x8FB8A0}, {"Viewer", 0x6D6D6D}};
@@ -214,7 +214,7 @@ Look lookFromJson(const json& j) {
     flag("labels_right", l.labelsRight);
     flag("buttons_right", l.buttonsRight);
     flag("grid_dots", l.gridDots);
-    str("tiles", l.tiles, {"strip", "solid"});
+    str("tiles", l.tiles, {"strip", "underline", "solid", "outline"});
     str("shape", l.shape, {"rounded", "square", "pill", "bevel"});
     str("node_text", l.nodeText, {"auto", "light", "dark"});
     flag("tint_pipes", l.tintPipes);

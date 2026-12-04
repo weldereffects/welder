@@ -531,7 +531,7 @@ struct UiState {
     int splitViewers = 0;
     std::string pendingTheme;     // Preferences > Theme: applied before the next frame
     bool pendingLook = false;
-    int prefsTab = -1;            // Preferences opens on this tab (0 General, 1 Colours); -1: where it was     // Preferences > Colours changed look(): applied before the next frame         // Viewer menu: 1 lay the viewer panels side by side, 2 stacked
+    int prefsTab = -1;            // Preferences opens on this page (kPrefsPages: 0 Appearance, 1 Colours ...); -1: where it was     // Preferences > Colours changed look(): applied before the next frame         // Viewer menu: 1 lay the viewer panels side by side, 2 stacked
     std::string maximized;        // currently maximized panel
     bool showShortcuts = false;
     bool showAbout = false;
