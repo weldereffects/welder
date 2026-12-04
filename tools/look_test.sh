@@ -82,4 +82,15 @@ PY
 out="$dups"
 ok "no duplicate widget labels on a Preferences page" '[ -z "$dups" ]'
 
+# every built-in theme: picked, its look is its own (the extra themes are looks over a palette)
+themes_ok=1
+for t in linux-dark studio-light slate mono outline harbor pewter retro-desktop soft-glass hacker workstation; do
+  o=$(run "look=$t;lookprint" "theme-$t" "$t")
+  echo "$o" | grep "look " | grep -q "\"base\":\"$t\"" || { themes_ok=0; echo "     $t: $o"; }
+done
+out=$(run "look=hacker;lookprint;look=retro-desktop;lookprint;look=pewter;lookprint" extras hacker)
+ok "every built-in theme loads as itself" '[ $themes_ok = 1 ]'
+ok "Hacker: the pixel font; Retro Desktop: raised frames; Pewter: curved pipes" \
+   'echo "$out" | grep "look " | sed -n 1p | grep -q "\"font\":\"pixel\"" && echo "$out" | grep "look " | sed -n 2p | grep -q "\"raised\":true" && echo "$out" | grep "look " | sed -n 3p | grep -q "\"curved_pipes\":true"'
+
 exit $fail

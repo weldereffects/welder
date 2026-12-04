@@ -35,10 +35,15 @@ struct Look {
     bool viewerRows = true;   // the viewer toolbar as two rows (every theme's default): channels / display left, proxy / res / pause right,
                               // then gain / gamma / saturation sliders
     bool fitPanels = false;   // floating property windows open wide and tall enough for all their knobs
+    bool raised = false;       // fields and buttons drawn raised (a light edge, a dark shadow): old-desktop 3D frames
+    std::string font = "default";  // "pixel": the blocky bitmap font everywhere
+    bool curvedPipes = false;  // picking the theme turns on Node Graph > Curved pipes (App::curvedPipes)
 
     bool operator==(const Look& o) const;
 };
 
+// What picking a built-in theme also sets outside the look (Linux: new nodes join on A; a theme with
+// curved pipes: Node Graph > Curved pipes). Defined in Shell.cpp, where the App is.
 // The look in use (applyTheme / applyLook set the ImGui style and theme() from it).
 Look& look();
 // A built-in theme's look ("graphite" when unknown).
