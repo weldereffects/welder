@@ -724,6 +724,11 @@ int main(int argc, char** argv) {
         if (!ui.pendingTheme.empty()) {  // Preferences > Theme
             applyTheme(ui.pendingTheme);
             ui.pendingTheme.clear();
+            ui.pendingLook = false;
+        }
+        if (ui.pendingLook) {  // Preferences > Colours
+            applyLook();
+            ui.pendingLook = false;
         }
         if (ui.loadWorkspace) {  // Workspace > a saved workspace (Shift+F1-F6): its layout, between frames (#103)
             const int slot = ui.loadWorkspace;
@@ -1497,7 +1502,9 @@ int main(int argc, char** argv) {
         // STRATA_TEST_KEYS=tok;tok;...: one step every 12 frames from frame 15, then the viewers' routing is
         // printed. Tokens: "at=x,y" (move the mouse), "sel=Node" (select it), "key=[ctrl+][alt+][shift+]K"
         // (K: a digit, a letter, "grave", f1-f12), "click=x,y", "dclick=x,y" (double), "ctrlclick=x,y", "shiftclick=x,y",
-        // "rclick=x,y" (right), "drag=x0,y0,x1,y1", "circle=cx,cy,r" (a drag round a circle).
+        // "rclick=x,y" (right), "drag=x0,y0,x1,y1", "circle=cx,cy,r" (a drag round a circle), "float=Node" (its floating
+        // window), "prefs=N" (Preferences on tab N), "look=name" (a theme's look), "lookjson={...}" (look values),
+        // "viewer=fstop,gamma,saturation", "lookprint", "lookpreset=save|load|delete:name".
         bool keysTest = false;
         if (const char* tk = std::getenv("STRATA_TEST_KEYS"); tk && *tk && !opt.screenshot.empty()) {
             std::vector<std::string> toks;
@@ -1678,6 +1685,33 @@ int main(int argc, char** argv) {
                                     ui.versionFree.c_str());
                     } else if (what == "open") {  // a node's panel opened (as a double-click does)
                         app.openPanel(arg);
+                    } else if (what == "float") {  // a node's floating property window
+                        openFloatPanel(app, ui, arg);
+                    } else if (what == "prefs") {  // Preferences, on a tab (0 General, 1 Colours)
+                        ui.showPrefs = true;
+                        ui.prefsTab = std::atoi(arg.c_str());
+                    } else if (what == "look") {  // a built-in theme's look ("linux"), as Preferences picks it
+                        look() = builtinLook(arg);
+                        if (arg == "linux") app.newNodeOnA = true;
+                        ui.pendingLook = true;
+                    } else if (what == "lookjson") {  // look values over the current ones ({"shape":"pill",...})
+                        json j = lookToJson(look());
+                        try {
+                            j.update(json::parse(arg));
+                        } catch (...) {
+                        }
+                        look() = lookFromJson(j);
+                        ui.pendingLook = true;
+                    } else if (what == "lookprint") {  // the look in use, as saved
+                        std::printf("KEYS look %s\n", lookToJson(look()).dump().c_str());
+                    } else if (what == "lookpreset") {  // save:name / load:name / delete:name (Preferences > Colours)
+                        const std::string op = arg.substr(0, arg.find(':')), nm = arg.substr(arg.find(':') + 1);
+                        std::string e;
+                        const bool ok = op == "save" ? saveLookPreset(nm, &e) : op == "load" ? loadLookPreset(nm, &e) : deleteLookPreset(nm);
+                        if (op == "load") ui.pendingLook = true;
+                        std::printf("KEYS lookpreset %s %s %d %s\n", op.c_str(), nm.c_str(), (int)ok, e.c_str());
+                    } else if (what == "viewer") {  // the viewer's gain / gamma / saturation: f,g,s
+                        std::sscanf(arg.c_str(), "%f,%f,%f", &ui.viewer.fstop, &ui.viewer.gamma, &ui.viewer.saturation);
                     } else if (what == "frame") {  // go to a frame
                         app.frame = std::atof(arg.c_str());
                         app.requestView();

@@ -3,6 +3,7 @@
 
 #include <cstring>
 #include "core/Brand.h"
+#include "Look.h"
 #include "core/CacheDir.h"
 #include "io/MovieIO.h"
 #include "core/FrameList.h"
@@ -428,6 +429,12 @@ void App::loadSettings() {
                 themeName = j["ui_theme"].get<std::string>();
                 themeChosen = true;
             }
+            // Preferences > Colours: the user's look over the theme (applied with the theme at start)
+            if (j.contains("ui_look") && j["ui_look"].is_object()) {
+                look() = lookFromJson(j["ui_look"]);
+                themeName = look().base;
+                themeChosen = true;
+            }
             recentFiles.clear();
             if (j.contains("recent_files") && j["recent_files"].is_array())
                 for (auto& r : j["recent_files"])
@@ -501,6 +508,8 @@ void App::saveSettings() {
     if (uiScaleSetting > 0) j["ui_scale"] = uiScaleSetting;
     else j.erase("ui_scale");
     if (themeChosen) j["ui_theme"] = themeName;
+    if (look() == builtinLook(look().base)) j.erase("ui_look");  // only changes from the theme are kept
+    else j["ui_look"] = lookToJson(look());
     j["recent_files"] = recentFiles;
     if (gpu::built()) j["use_gpu"] = gpu::enabled();  // a build without the GPU code keeps the saved choice
     j.erase("gpu");

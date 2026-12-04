@@ -16,6 +16,7 @@ namespace strata::ui {
 struct DisplayParams {
     float gain = 1.0f;   // 2^fstop
     float gamma = 1.0f;
+    float saturation = 1.0f;  // 0 grey, 1 as it is (colour view only)
     int channel = 0;     // 0 RGBA, 1 R, 2 G, 3 B, 4 A, 5 luminance
     int matte = 0;       // 1: alpha drawn as a red overlay (M)
     int raw = 0;         // 1: the RGB is data (a matte): no display transform, like the alpha channel always
