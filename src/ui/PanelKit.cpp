@@ -53,7 +53,10 @@ void rowLabel(const char* text, const char* tip) {
     const float room = labelWidth() - ImGui::GetCursorPosX() - 6;
     const ImVec2 ts = ImGui::CalcTextSize(text);
     ImGui::PushStyleColor(ImGuiCol_Text, theme().muted);
-    if (ts.x <= room) ImGui::TextUnformatted(text);
+    if (ts.x <= room && look().labelsRight) {  // against the field (Preferences > Colours)
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + room - ts.x);
+        ImGui::TextUnformatted(text);
+    } else if (ts.x <= room) ImGui::TextUnformatted(text);
     else {  // too long for the column: cut with "...", the whole name on hover
         ImVec2 p = ImGui::GetCursorScreenPos();
         p.y += ImGui::GetCurrentWindow()->DC.CurrLineTextBaseOffset;
@@ -169,16 +172,23 @@ bool tickSlider(const char* id, double* v, double lo, double hi, float width, bo
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float ty = std::round(p.y + h * 0.5f);  // track centre
     const float th = std::max(2.0f, std::round(h * 0.09f));  // half the track's thickness
-    dl->AddRectFilled(ImVec2(x0 - 2, ty - th), ImVec2(x1 + 2, ty + th), kTrack, th);
+    dl->AddRectFilled(ImVec2(x0 - 2, ty - th), ImVec2(x1 + 2, ty + th), kTrack, th * theme().rounding);
     const double t = toT(*v, lo, hi, log);
     const float hx = x0 + (float)t * (x1 - x0);
     // the fill: from the low end, or from zero when the range spans it
     const float zx = lo < 0 && hi > 0 ? x0 + (float)toT(0, lo, hi, log) * (x1 - x0) : x0 - 2;
     if (std::fabs(hx - zx) > 0.5f)
-        dl->AddRectFilled(ImVec2(std::min(zx, hx), ty - th), ImVec2(std::max(zx, hx), ty + th), active || hot ? kAccent : themeAccent(200), th);
+        dl->AddRectFilled(ImVec2(std::min(zx, hx), ty - th), ImVec2(std::max(zx, hx), ty + th), active || hot ? kAccent : themeAccent(200),
+                          th * theme().rounding);
     const float r = std::round(h * 0.27f);
-    dl->AddCircleFilled(ImVec2(hx, ty), r + 1, IM_COL32(0, 0, 0, 90), 20);  // a soft edge
-    dl->AddCircleFilled(ImVec2(hx, ty), r, active ? kAccent : hot ? kHandleHot : kHandle, 20);
+    if (theme().rounding <= 0) {  // square corners: a small upright block
+        const float hw2 = std::max(2.0f, std::round(r * 0.55f));
+        dl->AddRectFilled(ImVec2(hx - hw2 - 1, ty - r - 1), ImVec2(hx + hw2 + 1, ty + r + 1), IM_COL32(0, 0, 0, 160));
+        dl->AddRectFilled(ImVec2(hx - hw2, ty - r), ImVec2(hx + hw2, ty + r), active ? kAccent : hot ? kHandleHot : kHandle);
+    } else {
+        dl->AddCircleFilled(ImVec2(hx, ty), r + 1, IM_COL32(0, 0, 0, 90), 20);  // a soft edge
+        dl->AddCircleFilled(ImVec2(hx, ty), r, active ? kAccent : hot ? kHandleHot : kHandle, 20);
+    }
     if (active) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
     return changed;
 }
@@ -194,7 +204,8 @@ bool checkbox(const char* label, bool* v, const char* tip) {
     const bool hot = ImGui::IsItemHovered();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImVec2 a(p.x, p.y + (h - box) * 0.5f), b(a.x + box, a.y + box);
-    dl->AddRectFilled(a, b, hot ? ImGui::GetColorU32(ImGuiCol_FrameBgHovered) : ImGui::GetColorU32(ImGuiCol_FrameBg), 4);
+    dl->AddRectFilled(a, b, hot ? ImGui::GetColorU32(ImGuiCol_FrameBgHovered) : ImGui::GetColorU32(ImGuiCol_FrameBg), 4 * theme().rounding);
+    if (theme().rounding <= 0) dl->AddRect(a, b, ImGui::GetColorU32(ImGuiCol_Border));
     if (*v) {  // the accent tick
         const float s = box;
         ImVec2 q[3] = {ImVec2(a.x + s * 0.22f, a.y + s * 0.52f), ImVec2(a.x + s * 0.42f, a.y + s * 0.72f),
@@ -319,14 +330,30 @@ void endCard() {
     const float y1 = ImGui::GetCursorScreenPos().y - ImGui::GetStyle().ItemSpacing.y + 4;
     if (cd.split) {
         w->DrawList->ChannelsSetCurrent(0);
-        w->DrawList->AddRectFilled(cd.start, ImVec2(cd.x1, y1), kCard, 8);
+        w->DrawList->AddRectFilled(cd.start, ImVec2(cd.x1, y1), kCard, 8 * theme().rounding);
+        if (theme().rounding <= 0) w->DrawList->AddRect(cd.start, ImVec2(cd.x1, y1), kLine);  // flat: a 1 px box
         w->DrawList->ChannelsMerge();
     } else  // the draw list is already split (a table): an outline instead of a fill behind
-        w->DrawList->AddRect(cd.start, ImVec2(cd.x1, y1), kLine, 8);
+        w->DrawList->AddRect(cd.start, ImVec2(cd.x1, y1), kLine, 8 * theme().rounding);
     ImGui::Dummy(ImVec2(0, 4));
 }
 
 bool inCard() { return !gCards.empty(); }
+
+void dialogButtons(std::initializer_list<const char*> labels, float minWidth) {
+    if (!look().buttonsRight) return;
+    const ImGuiStyle& st = ImGui::GetStyle();
+    float w = 0;
+    int n = 0;
+    for (const char* l : labels) {
+        const char* end = ImGui::FindRenderedTextEnd(l);
+        w += std::max(minWidth, ImGui::CalcTextSize(l, end).x + st.FramePadding.x * 2);
+        ++n;
+    }
+    w += st.ItemSpacing.x * std::max(0, n - 1);
+    const float right = ImGui::GetWindowContentRegionMax().x;
+    ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), right - w));
+}
 
 void separator() {
     ImGui::Dummy(ImVec2(0, 2));

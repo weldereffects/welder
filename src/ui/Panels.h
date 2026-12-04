@@ -10,6 +10,7 @@
 
 #include "core/Deep.h"
 #include "core/Schema.h"
+#include "Look.h"
 #include "App.h"
 #include "nodes/Roto.h"
 #include "ViewerGL.h"
@@ -40,6 +41,7 @@ struct ThemeColors {
     unsigned int icon = 0xFFC0C0C0;     // toolbar line icons
     unsigned int segment = 0xFF242424, segmentOn = 0xFF484848;
     unsigned int bg = 0xFF282828;
+    float rounding = 1.0f;      // corner radius factor: 0 = square (Look::square)
     ImFont* regular = nullptr;  // labels, menus (the default font)
     ImFont* medium = nullptr;   // values, names, headers
     ImFont* small = nullptr;    // uppercase section headers, captions
@@ -51,6 +53,7 @@ const std::vector<std::string>& themeNames();
 std::string themeLabel(const std::string& name);
 // A node category's line icon, centred on c, about 2s across.
 void categoryIcon(ImDrawList* dl, const std::string& cat, ImVec2 c, float s, unsigned int col);
+// Switches to a built-in theme's look (the same theme again keeps the user's changes) and applies it.
 void applyTheme(const std::string& name);  // also re-reads STRATA_PREVIEW_THEME (screenshots)
 
 struct ViewerState {
@@ -77,6 +80,8 @@ struct ViewerState {
     int channel = 0;      // 0 RGBA, 1 R, 2 G, 3 B, 4 A, 5 luminance
     float fstop = 0.0f;
     float gamma = 1.0f;
+    float saturation = 1.0f;  // the view's saturation (shader)
+    float rowRightW[2] = {0, 0};  // Look::viewerRows: the right-aligned groups' widths last frame
     bool hovered = false;
     bool matte = false;      // M
     bool overlays = true;    // Q: shapes, handles, trackers, format / bbox lines
@@ -464,6 +469,10 @@ struct FloatPanel {
     json params;     // the knobs when it opened (what Cancel restores)
     bool focus = true;
     ImVec2 at{-1, -1};  // where the mouse was when it opened: the window appears there (#150); <0: ImGui's place
+    // Look::fitPanels: sized to its knobs for its first few frames (their height is known once drawn)
+    float knobsH = 0;
+    int fitFrames = 0;
+    ImVec2 workLo{0, 0}, workHi{0, 0};  // the monitor's work area it opened on
 };
 
 struct UiState {
@@ -520,7 +529,9 @@ struct UiState {
     std::string hoverViewer;      // the Viewer node of the viewer panel under the mouse
     std::string activateNext;     // a click in this viewer's panel: make it active next frame
     int splitViewers = 0;
-    std::string pendingTheme;     // Preferences > Theme: applied before the next frame         // Viewer menu: 1 lay the viewer panels side by side, 2 stacked
+    std::string pendingTheme;     // Preferences > Theme: applied before the next frame
+    bool pendingLook = false;
+    int prefsTab = -1;            // Preferences opens on this tab (0 General, 1 Colours); -1: where it was     // Preferences > Colours changed look(): applied before the next frame         // Viewer menu: 1 lay the viewer panels side by side, 2 stacked
     std::string maximized;        // currently maximized panel
     bool showShortcuts = false;
     bool showAbout = false;

@@ -329,6 +329,7 @@ void drawExprEditor(App& app) {
     }
     if (!gExpr.error.empty()) ImGui::TextColored(ImVec4(1, 0.45f, 0.35f, 1), "%s", gExpr.error.c_str());
     ImGui::Separator();
+    kit::dialogButtons({"OK", "Cancel"});
     if (ImGui::Button("OK") || enter) {
         gExpr.error.clear();
         for (auto& t : gExpr.text)
@@ -4308,8 +4309,9 @@ void drawFloatPanels(App& app, UiState& ui) {
     for (auto& f : ui.floatPanels) {
         Node* n = app.node(f.node);
         if (!n) { done.push_back(f.node); continue; }
-        const ImVec2 size(ImGui::GetFontSize() * 30, ImGui::GetFontSize() * 26);
-        ImGui::SetNextWindowSize(size, ImGuiCond_FirstUseEver);
+        const bool fit = look().fitPanels;  // Preferences > Colours: wide, and tall enough for every knob
+        const ImVec2 size(ImGui::GetFontSize() * (fit ? 40 : 30), ImGui::GetFontSize() * 26);
+        ImGui::SetNextWindowSize(size, fit ? ImGuiCond_Appearing : ImGuiCond_FirstUseEver);
         if (f.at.x >= 0) {  // just above the mouse, on the monitor it is on (not where it was last time)
             ImVec2 lo(0, 0), hi = ImGui::GetIO().DisplaySize;
             if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) {
@@ -4324,11 +4326,26 @@ void drawFloatPanels(App& app, UiState& ui) {
                 lo = ImGui::GetMainViewport()->WorkPos;
                 hi = ImVec2(lo.x + ImGui::GetMainViewport()->WorkSize.x, lo.y + ImGui::GetMainViewport()->WorkSize.y);
             }
+            f.workLo = lo, f.workHi = hi;
             ImVec2 p(f.at.x - size.x * 0.5f, f.at.y - size.y - ImGui::GetFontSize());
             p.x = std::clamp(p.x, lo.x, std::max(lo.x, hi.x - size.x));
             p.y = std::clamp(p.y, lo.y, std::max(lo.y, hi.y - size.y));
             ImGui::SetNextWindowPos(p, ImGuiCond_Always);
             f.at = ImVec2(-1, -1);
+        } else if (fit && f.knobsH > 0 && f.fitFrames < 3 && f.workHi.y > f.workLo.y) {
+            // the knobs' height is known: the window grows to show them all (up to the monitor), and
+            // moves up when it would run off the bottom
+            ++f.fitFrames;
+            if (ImGuiWindow* w = ImGui::FindWindowByName((f.node + " (" + n->type + ")###float_" + f.node).c_str())) {
+                const ImGuiStyle& st = ImGui::GetStyle();
+                const float chrome = w->TitleBarHeight + st.WindowPadding.y * 2 + ImGui::GetFrameHeightWithSpacing() +
+                                     st.ItemSpacing.y * 2 + 4;
+                const float h = std::min(f.knobsH + chrome, f.workHi.y - f.workLo.y);
+                ImVec2 pos = w->Pos;
+                if (pos.y + h > f.workHi.y) pos.y = std::max(f.workLo.y, f.workHi.y - h);
+                ImGui::SetNextWindowSize(ImVec2(w->Size.x, h), ImGuiCond_Always);
+                ImGui::SetNextWindowPos(pos, ImGuiCond_Always);
+            }
         }
         if (f.focus) { ImGui::SetNextWindowFocus(); f.focus = false; }
         bool open = true;
@@ -4337,13 +4354,21 @@ void drawFloatPanels(App& app, UiState& ui) {
             const float bar = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
             ImGui::BeginChild("knobs", ImVec2(0, -bar));
             nodePanel(app, ui, n, nullptr);
+            f.knobsH = ImGui::GetCursorPosY();  // (scrolled or not: the whole column's height)
             ImGui::EndChild();
             ImGui::Separator();
             const bool changed = n->params.data != f.params;
-            if (ImGui::Button("OK")) done.push_back(f.node);
+            if (look().buttonsRight) {  // "changed" on the left, the buttons in the right corner
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextDisabled(changed ? "changed" : " ");
+                ImGui::SameLine();
+                kit::dialogButtons({"OK", "Cancel"}, ImGui::GetFontSize() * 5);
+            }
+            const float bw = look().buttonsRight ? ImGui::GetFontSize() * 5 : 0;
+            if (ImGui::Button("OK", ImVec2(bw, 0))) done.push_back(f.node);
             ImGui::SameLine();
             ImGui::BeginDisabled(!changed);
-            if (ImGui::Button("Cancel")) {
+            if (ImGui::Button("Cancel", ImVec2(bw, 0))) {
                 const std::string name = f.node;
                 const json before = f.params;
                 app.checkpoint();
@@ -4358,8 +4383,10 @@ void drawFloatPanels(App& app, UiState& ui) {
             ImGui::EndDisabled();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 ImGui::SetTooltip(changed ? "Put the knobs back as they were when this window opened" : "Nothing changed yet");
-            ImGui::SameLine();
-            ImGui::TextDisabled(changed ? "changed" : "");
+            if (!look().buttonsRight) {
+                ImGui::SameLine();
+                ImGui::TextDisabled(changed ? "changed" : "");
+            }
         }
         ImGui::End();
         if (!open) done.push_back(f.node);  // closing it keeps the changes (like OK)

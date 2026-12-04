@@ -330,7 +330,7 @@ ImU32 nodeColor(const Node* n) {
         auto c = n->params.vec<4>("tile_color", 0, {0.5, 0.5, 0.5, 1});
         return ImGui::ColorConvertFloat4ToU32(ImVec4((float)c[0], (float)c[1], (float)c[2], 1));
     }
-    return categoryColor(categoryOf(n->type));
+    return lookNodeColor(n->type, categoryOf(n->type));  // Preferences > Colours, else the category's
 }
 
 // A Precomp's tabs (graph space): its title on top (input 1 enters its top; its bottom feeds the
@@ -2047,10 +2047,10 @@ void drawNodeGraph(App& app, UiState& ui) {
         float sx = std::fmod(-g.pan.x * g.zoom, step), sy = std::fmod(-g.pan.y * g.zoom, step);
         if (sx < 0) sx += step;
         if (sy < 0) sy += step;
-        const ImU32 dot = theme().grid;
+        const ImU32 dot = look().gridDots ? theme().grid : 0;
         const float r = std::max(0.8f, std::min(1.4f, 1.1f * g.zoom));
         for (float y = sy; y < sz.y; y += step)
-            for (float x = sx; x < sz.x; x += step) dl->AddRectFilled(ImVec2(o.x + x - r * 0.5f, o.y + y - r * 0.5f), ImVec2(o.x + x + r * 0.5f, o.y + y + r * 0.5f), dot);
+            for (float x = sx; x < sz.x && dot; x += step) dl->AddRectFilled(ImVec2(o.x + x - r * 0.5f, o.y + y - r * 0.5f), ImVec2(o.x + x + r * 0.5f, o.y + y + r * 0.5f), dot);
     }
 
     ImFont* font = theme().medium ? theme().medium : ImGui::GetFont();  // names in the medium weight
@@ -2342,7 +2342,10 @@ void drawNodeGraph(App& app, UiState& ui) {
             std::string label = n->inputName(i);
             bool isMask = label == "mask";
             ImU32 col = isMask ? IM_COL32(150, 150, 150, 200) : IM_COL32(210, 210, 210, 230);
-            if (src && src->type != "Dot") {  // tinted by the node it comes from, as is standard
+            if (!look().tintPipes) {  // Preferences > Colours: one colour for every pipe
+                const int pc = isMask ? look().maskPipe : look().pipe;
+                if (pc >= 0) col = IM_COL32((pc >> 16) & 255, (pc >> 8) & 255, pc & 255, isMask ? 220 : 255);
+            } else if (src && src->type != "Dot") {  // tinted by the node it comes from, as is standard
                 ImVec4 c = ImGui::ColorConvertU32ToFloat4(nodeColor(src));
                 const float mx = std::max({c.x, c.y, c.z, 0.01f}), k = 0.85f / mx;  // full brightness, same hue
                 c = ImVec4(std::min(1.f, c.x * k * 0.85f + 0.12f), std::min(1.f, c.y * k * 0.85f + 0.12f), std::min(1.f, c.z * k * 0.85f + 0.12f),
@@ -2653,7 +2656,8 @@ void drawNodeGraph(App& app, UiState& ui) {
         }
         // Header tiles: a quiet body in the theme's tile colour, the category colour as a strip
         // along the top (and the edge, faintly), a soft accent glow when selected; time nodes
-        // keep their hexagon.
+        // keep their hexagon. Preferences > Colours: solid tiles (the whole tile in the colour,
+        // a dark 1 px edge) and the shape (rounded, square, pill, bevelled corners).
         ImVec4 bc = ImGui::ColorConvertU32ToFloat4(base);
         const bool disabled = n->params.flag("disable", false);
         if (disabled) bc = ImVec4(0.45f, 0.45f, 0.45f, 1);
@@ -2661,14 +2665,43 @@ void drawNodeGraph(App& app, UiState& ui) {
         auto mixc = [&](float k, float a) {  // the tile tinted k toward the category colour
             return ImGui::ColorConvertFloat4ToU32(ImVec4(tv.x + (bc.x - tv.x) * k, tv.y + (bc.y - tv.y) * k, tv.z + (bc.z - tv.z) * k, a));
         };
-        const ImU32 fill = mixc(0.12f, 1);
-        const ImU32 edge = mixc(0.55f, 1);  // also the output port
+        const bool solid = look().tiles == "solid";
+        const std::string& shape = look().shape;
         const ImU32 strip = ImGui::ColorConvertFloat4ToU32(bc);
-        const float rad = std::max(1.5f, 5.0f * g.zoom);
+        const ImU32 fill = solid ? strip : mixc(0.12f, 1);
+        const ImU32 dark = ImGui::ColorConvertFloat4ToU32(ImVec4(bc.x * 0.45f, bc.y * 0.45f, bc.z * 0.45f, 1));
+        const ImU32 edge = solid ? dark : mixc(0.55f, 1);  // also the output port
+        const float rad = shape == "square" ? 0.0f : shape == "pill" ? (p1.y - p0.y) * 0.5f : std::max(1.5f, 5.0f * g.zoom);
+        const bool bevel = shape == "bevel";
+        // the tile's outline as a path (bevel: corners cut at 45 degrees), grown by e
+        auto tilePath = [&](float e, ImVec2 off = ImVec2(0, 0)) {
+            const ImVec2 a(p0.x - e + off.x, p0.y - e + off.y), b(p1.x + e + off.x, p1.y + e + off.y);
+            if (bevel) {
+                const float c = std::min(std::max(2.0f, 6.0f * g.zoom), (b.y - a.y) * 0.3f) + e * 0.4f;
+                dl->PathLineTo(ImVec2(a.x + c, a.y));
+                dl->PathLineTo(ImVec2(b.x - c, a.y));
+                dl->PathLineTo(ImVec2(b.x, a.y + c));
+                dl->PathLineTo(ImVec2(b.x, b.y - c));
+                dl->PathLineTo(ImVec2(b.x - c, b.y));
+                dl->PathLineTo(ImVec2(a.x + c, b.y));
+                dl->PathLineTo(ImVec2(a.x, b.y - c));
+                dl->PathLineTo(ImVec2(a.x, a.y + c));
+            } else
+                dl->PathRect(a, b, rad > 0 ? rad + e : 0);
+        };
+        auto tileFill = [&](float e, ImU32 col, ImVec2 off = ImVec2(0, 0)) {
+            tilePath(e, off);
+            dl->PathFillConvex(col);
+        };
+        auto tileLine = [&](float e, ImU32 col, float th) {
+            tilePath(e);
+            dl->PathStroke(col, ImDrawFlags_Closed, th);
+        };
         if (sel) {  // the glow
             for (int k = 6; k >= 1; --k) {
                 const float e = k * 1.2f * std::max(0.7f, g.zoom);
-                dl->AddRect(ImVec2(p0.x - e, p0.y - e), ImVec2(p1.x + e, p1.y + e), themeAccent(14 + (6 - k) * 13), rad + e, 0, 1.6f);
+                if (bevel) tileLine(e, themeAccent(14 + (6 - k) * 13), 1.6f);
+                else dl->AddRect(ImVec2(p0.x - e, p0.y - e), ImVec2(p1.x + e, p1.y + e), themeAccent(14 + (6 - k) * 13), rad + e, 0, 1.6f);
             }
         }
         if (hexagonal(n)) {
@@ -2676,7 +2709,14 @@ void drawNodeGraph(App& app, UiState& ui) {
             ImVec2 pts[6] = {ImVec2(p0.x, (p0.y + p1.y) * 0.5f), ImVec2(p0.x + in, p0.y), ImVec2(p1.x - in, p0.y),
                              ImVec2(p1.x, (p0.y + p1.y) * 0.5f), ImVec2(p1.x - in, p1.y), ImVec2(p0.x + in, p1.y)};
             dl->AddConvexPolyFilled(pts, 6, fill);
-            dl->AddPolyline(pts, 6, sel ? theme().accent : strip, ImDrawFlags_Closed, sel ? 2.0f : 1.5f);
+            dl->AddPolyline(pts, 6, sel ? theme().accent : solid ? dark : strip, ImDrawFlags_Closed, sel ? 2.0f : 1.5f);
+        } else if (solid) {
+            if (rad > 0 || bevel) tileFill(0, IM_COL32(0, 0, 0, 70), ImVec2(1, 2));  // a little shadow
+            tileFill(0, fill);
+            tileLine(0, sel ? theme().accent : IM_COL32(12, 12, 12, 255), sel ? 2.0f : 1.0f);
+        } else if (bevel || shape == "pill") {  // no room for a strip: the colour as a thicker edge
+            tileFill(0, mixc(0.2f, 1));
+            tileLine(0, sel ? theme().accent : strip, sel ? 2.0f : std::max(1.5f, 2.0f * g.zoom));
         } else {
             dl->AddRectFilled(ImVec2(p0.x + 1, p0.y + 2), ImVec2(p1.x + 1, p1.y + 2), IM_COL32(0, 0, 0, 70), rad);  // a little shadow
             dl->AddRectFilled(p0, p1, fill, rad);
@@ -2685,12 +2725,14 @@ void drawNodeGraph(App& app, UiState& ui) {
             dl->AddRectFilled(ImVec2(p0.x, p0.y + sh), ImVec2(p1.x, p0.y + sh + rad * 0.5f + 1), fill);
             dl->AddRect(p0, p1, sel ? theme().accent : mixc(0.3f, 1), rad, 0, sel ? 1.5f : 1.0f);
         }
+        const ImU32 nameTextCol = solid ? tileTextFor(fill) : theme().tileText;
         // the category's line icon on the left, when the name leaves room for it
         if (drawText && g.zoom > 0.55f && !hexagonal(n) && stampHeight(n) <= 0 && n->type != "Viewer") {
             const float ih = 7.0f * g.zoom, nameW = font->CalcTextSizeA(fs, FLT_MAX, 0, n->name.c_str()).x;
             if ((p1.x - p0.x) - nameW >= 4 * ih + 16 * g.zoom) {
                 const float cy = subtitle(n).empty() ? (p0.y + p1.y) * 0.5f + 1 * g.zoom : p0.y + 3 * g.zoom + fs * 0.5f;
-                categoryIcon(dl, categoryOf(n->type), ImVec2(p0.x + 6 * g.zoom + ih, cy), ih * 0.85f, mixc(0.7f, 0.9f));
+                categoryIcon(dl, categoryOf(n->type), ImVec2(p0.x + 6 * g.zoom + ih, cy), ih * 0.85f,
+                             solid ? (nameTextCol & 0x00FFFFFFu) | 0x99000000u : mixc(0.7f, 0.9f));
             }
         }
         if (n->type == "Group")  // a container: a second frame inside
@@ -2762,7 +2804,7 @@ void drawNodeGraph(App& app, UiState& ui) {
             ImVec2 ts = font->CalcTextSizeA(fs, FLT_MAX, 0, n->name.c_str());
             const float ty0 = p0.y + stampH;  // the text area: under the stamp
             float cy = subtitle(n).empty() ? (ty0 + p1.y - ts.y) / 2 : ty0 + 3 * g.zoom;
-            const ImU32 nameCol = disabled ? theme().muted : theme().tileText;
+            const ImU32 nameCol = disabled && !solid ? theme().muted : nameTextCol;
             dl->AddText(font, fs, ImVec2((p0.x + p1.x - ts.x) / 2, cy), nameCol, n->name.c_str());
             std::string subAll = subtitle(n);
             float ly = cy + fs + 1;
@@ -2779,7 +2821,8 @@ void drawNodeGraph(App& app, UiState& ui) {
                     sub += "...";
                     ss = font->CalcTextSizeA(sfs, FLT_MAX, 0, sub.c_str());
                 }
-                dl->AddText(font, sfs, ImVec2((p0.x + p1.x - ss.x) / 2, ly), theme().muted, sub.c_str());
+                dl->AddText(font, sfs, ImVec2((p0.x + p1.x - ss.x) / 2, ly), solid ? (nameTextCol & 0x00FFFFFFu) | 0xB0000000u : theme().muted,
+                            sub.c_str());
                 ly += sfs + 1 * g.zoom;
             }
         }
