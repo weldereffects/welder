@@ -1,5 +1,6 @@
 // Read, Write, Constant, CheckerBoard.
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <list>
@@ -29,7 +30,10 @@ namespace {
 size_t fileCacheBytes() {
     static const size_t b = [] {
         if (const char* e = std::getenv("STRATA_READ_CACHE_MB")) return (size_t)std::max(64L, std::atol(e)) << 20;
-        return (size_t)std::min(3.0 * 1024, platform::physicalRamGB() * 1024 * 0.05) << 20;
+        // About a tenth of RAM, 512 MB to 16 GB. It was 5% up to 3 GB: a temporal node reading 25
+        // frames of a 4.6K plate at proxy scale needs ~7 GB here, and below that each frame was
+        // decoded again for every tile that asked for it.
+        return (size_t)std::clamp(platform::physicalRamGB() * 1024 * 0.1, 512.0, 16384.0) << 20;
     }();
     return b;
 }
@@ -323,6 +327,7 @@ public:
         });
         if (scale == 1.0 && !useProxy) return full;
         return once(key, [&]() -> std::shared_ptr<ExrFile> {
+            demote(key0);  // working at a proxy scale: the full file goes first when memory runs short
             if (useProxy) {
                 // the proxy stands in for the full image at this scale: fit it to the scaled format
                 Format fullFmt = comp ? comp->format : full->format;
@@ -352,6 +357,16 @@ public:
                 return files_.front().second;
             }
         return nullptr;
+    }
+
+    // Move a decoded file to the end of the cache, the first to go.
+    void demote(const std::string& k) {
+        std::lock_guard<std::mutex> l(m_);
+        for (auto it = files_.begin(); it != files_.end(); ++it)
+            if (it->first == k) {
+                files_.splice(files_.end(), files_, it);
+                return;
+            }
     }
 
     // `make` runs once per key at a time: others asking meanwhile wait for its result (or error).
@@ -384,12 +399,34 @@ public:
             std::lock_guard<std::mutex> l(m_);
             inflight_.erase(k);
             files_.emplace_front(k, r);
+            const size_t rb = r && r->image ? r->image->bytes() : 0;
+            // Decoded again seconds after it was let go: the frames this render reads in turn don't fit
+            // (a temporal node over big files), and every tile would decode them all again - a full-size
+            // TemporalTracer frame decoded 1,000 files for its 25, for minutes. The budget grows to hold
+            // them, while there's memory free.
+            const auto now = std::chrono::steady_clock::now();
+            if (auto ev = evicted_.find(k); ev != evicted_.end()) {
+                // (within seconds: a render thrashing. Playback looping a range comes back to a frame
+                // much later, and its own frame cache holds the results anyway.)
+                if (now - ev->second < std::chrono::seconds(10)) {
+                    const double room = platform::availableRamGB() * (1u << 30) / 2;  // at most half what's free
+                    if ((double)(extra_ + rb) < room) extra_ += rb;
+                }
+                evicted_.erase(ev);
+            }
             // keep recent files within a memory budget (several frames ahead during playback)
             size_t bytes = 0, n = 0;
+            const size_t budget = fileCacheBytes() + extra_;
             for (auto it = files_.begin(); it != files_.end();) {
                 bytes += it->second && it->second->image ? it->second->image->bytes() : 0;
-                if (++n > 2 && (bytes > fileCacheBytes() || n > 32)) it = files_.erase(it);
-                else ++it;
+                // (up to 128 entries: a 24-frame trail at proxy scale holds 50 - full and scaled - and
+                // the old limit of 32 decoded frames again mid-render however much memory was free)
+                if (++n > 2 && (bytes > budget || n > 128)) {
+                    if (evicted_.size() > 4096) evicted_.clear();
+                    evicted_[it->first] = now;
+                    it = files_.erase(it);
+                } else
+                    ++it;
             }
         }
         mine.set_value(r);
@@ -528,6 +565,8 @@ private:
     std::mutex m_;
     std::list<std::pair<std::string, std::shared_ptr<ExrFile>>> files_;
     std::map<std::string, std::shared_future<std::shared_ptr<ExrFile>>> inflight_;
+    std::map<std::string, std::chrono::steady_clock::time_point> evicted_;  // recently let go (for extra_)
+    size_t extra_ = 0;  // budget added because files were decoded again soon after going
     std::map<std::string, ExrHeader> headers_;  // path@mtime -> what its headers say (peek)
 };
 

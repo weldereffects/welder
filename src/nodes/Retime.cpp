@@ -206,6 +206,29 @@ float Plane::sample(float x, float y) const {
 // Separable area-weighted resample (box filter when shrinking, linear when growing).
 Plane resize(const Plane& p, int w, int h) {
     if (w == p.w && h == p.h) return p;
+    // shrinking by a whole factor (RIFE at half or quarter size): the same box filter, in one pass
+    if (w > 0 && h > 0 && w < p.w && p.w % w == 0 && p.h % h == 0 && p.w / w == p.h / h) {
+        const int k = p.w / w;
+        const float inv = 1.0f / (float)(k * k);
+        Plane out(w, h);
+        parallelFor(h, [&](int b, int e) {
+            std::vector<float> acc(w);
+            for (int y = b; y < e; ++y) {
+                std::fill(acc.begin(), acc.end(), 0.0f);
+                for (int j = 0; j < k; ++j) {
+                    const float* src = &p.v[(size_t)(y * k + j) * p.w];
+                    for (int x = 0; x < w; ++x) {
+                        float s = 0;
+                        for (int i = 0; i < k; ++i) s += src[x * k + i];
+                        acc[x] += s;
+                    }
+                }
+                float* d = &out.v[(size_t)y * w];
+                for (int x = 0; x < w; ++x) d[x] = acc[x] * inv;
+            }
+        });
+        return out;
+    }
     auto weights = [](int n, int m) {
         // contributions of source samples (n) to each destination sample (m)
         std::vector<std::vector<std::pair<int, float>>> W(m);
