@@ -51,4 +51,46 @@ ok "switching theme resets the look" 'echo "$out" | grep "look " | sed -n 2p | g
 ok "the preset loads back exactly" '[ "$(echo "$out" | grep "look " | sed -n 1p)" = "$(echo "$out" | grep "look " | sed -n 3p)" ]'
 ok "deleted, it's gone" 'echo "$out" | grep -q "lookpreset load Mine test 0"'
 
+# the new tile styles round-trip, and every Preferences page draws (the left-hand list, 0-11)
+out=$(run 'lookjson={"tiles":"outline"};lookprint;lookjson={"tiles":"underline"};lookprint' tiles)
+ok "outline and underline tiles stick" \
+   'echo "$out" | grep "look " | sed -n 1p | grep -q "\"tiles\":\"outline\"" && echo "$out" | grep "look " | sed -n 2p | grep -q "\"tiles\":\"underline\""'
+ok "the two-row viewer toolbar is every theme's default" 'echo "$out" | grep "look " | sed -n 1p | grep -q "\"viewer_rows\":true"'
+pages_ok=1
+for pg in 0 1 2 3 4 5 6 7 8 9 10 11; do
+  run "prefs=$pg" "prefs$pg" >/dev/null
+  [ -s "$WORK/shot.png" ] || pages_ok=0
+  rm -f "$WORK/shot.png"
+done
+ok "every Preferences page draws" '[ $pages_ok = 1 ]'
+
+# no two widgets on a Preferences page share a label (ImGui: "conflicting ID")
+dups=$(python3 - "$ROOT/src/ui/Shell.cpp" <<'PY'
+import re, sys, collections
+s = open(sys.argv[1]).read()
+a, b = s.index("static void drawLookPrefs("), s.index("static void drawPreferences(")
+c = s.index("render dialog", b)
+pat = r'(?:RadioButton|radioB|radioS|Button|SmallButton|checkbox|Checkbox|InputText\w*|SliderFloat|BeginCombo|beginCombo\w*|colorEdit|InvisibleButton|ArrowButton|InputInt)\(\s*"([^"]*)"'
+pages = collections.defaultdict(str, {"colours": s[a:b]})
+parts = re.split(r"    if \(page == (\d+)\) \{", s[b:c])
+for i in range(1, len(parts), 2): pages[parts[i]] += parts[i + 1]
+for k, v in pages.items():
+    for lab, n in collections.Counter(re.findall(pat, v)).items():
+        if n > 1: print(k, lab)
+PY
+)
+out="$dups"
+ok "no duplicate widget labels on a Preferences page" '[ -z "$dups" ]'
+
+# every built-in theme: picked, its look is its own (the extra themes are looks over a palette)
+themes_ok=1
+for t in linux-dark studio-light slate mono outline harbor pewter retro-desktop soft-glass hacker workstation; do
+  o=$(run "look=$t;lookprint" "theme-$t" "$t")
+  echo "$o" | grep "look " | grep -q "\"base\":\"$t\"" || { themes_ok=0; echo "     $t: $o"; }
+done
+out=$(run "look=hacker;lookprint;look=retro-desktop;lookprint;look=pewter;lookprint" extras hacker)
+ok "every built-in theme loads as itself" '[ $themes_ok = 1 ]'
+ok "Hacker: the pixel font; Retro Desktop: raised frames; Pewter: curved pipes" \
+   'echo "$out" | grep "look " | sed -n 1p | grep -q "\"font\":\"pixel\"" && echo "$out" | grep "look " | sed -n 2p | grep -q "\"raised\":true" && echo "$out" | grep "look " | sed -n 3p | grep -q "\"curved_pipes\":true"'
+
 exit $fail

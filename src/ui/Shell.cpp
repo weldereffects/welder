@@ -1067,7 +1067,142 @@ static void drawDevMode(App& app, UiState& ui) {
     }
 }
 
+// Preferences' pages, in the list down its left side, with the number UiState::prefsTab picks them by
+// (1, the Colours page before it joined Appearance, opens Appearance).
+static const struct {
+    const char* name;
+    int id;
+} kPrefsPages[] = {{"Appearance", 0}, {"Keyboard and mouse", 2}, {"Roto", 3},       {"Edit mode", 4}, {"Node Graph", 5}, {"OFX", 6},
+                   {"Autosave", 7},   {"Python", 8},             {"MCP server", 9}, {"Updates", 10},  {"Caches", 11}};
+
+// A box with a title bar around a group of settings (Preferences). Boxes don't nest.
+static ImDrawListSplitter gPrefsSplit;
+static ImVec2 gPrefsBoxStart;
+static float gPrefsBoxW = 0;
+void prefsBox(const char* title) {
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    gPrefsBoxStart = ImGui::GetCursorScreenPos();
+    gPrefsBoxW = ImGui::GetContentRegionAvail().x - 1;
+    gPrefsSplit.Split(dl, 2);
+    gPrefsSplit.SetCurrentChannel(dl, 1);
+    const float h = ImGui::GetFrameHeight() + 2;
+    ImFont* f = theme().medium ? theme().medium : ImGui::GetFont();
+    dl->AddText(f, ImGui::GetFontSize(), ImVec2(gPrefsBoxStart.x + 8, gPrefsBoxStart.y + (h - ImGui::GetFontSize()) * 0.5f),
+                theme().value, title);
+    ImGui::Dummy(ImVec2(gPrefsBoxW, h + 2));
+    ImGui::Indent(8);
+    ImGui::PushItemWidth(-8);
+}
+void prefsBoxEnd() {
+    ImGui::PopItemWidth();
+    ImGui::Unindent(8);
+    ImGui::Dummy(ImVec2(0, 2));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 a = gPrefsBoxStart, b(a.x + gPrefsBoxW, ImGui::GetCursorScreenPos().y - ImGui::GetStyle().ItemSpacing.y + 4);
+    const float h = ImGui::GetFrameHeight() + 2, r = 4 * theme().rounding;
+    gPrefsSplit.SetCurrentChannel(dl, 0);
+    dl->AddRectFilled(a, b, theme().card, r);
+    ImVec4 cv = ImGui::ColorConvertU32ToFloat4(theme().card), fv = ImGui::ColorConvertU32ToFloat4(theme().frame);
+    const ImU32 bar = ImGui::ColorConvertFloat4ToU32(ImVec4((cv.x + fv.x) * 0.5f, (cv.y + fv.y) * 0.5f, (cv.z + fv.z) * 0.5f, 1));
+    dl->AddRectFilled(a, ImVec2(b.x, a.y + h), bar, r, ImDrawFlags_RoundCornersTop);
+    dl->AddRect(a, b, theme().cardBorder, r);
+    gPrefsSplit.Merge(dl);
+    ImGui::Dummy(ImVec2(0, 6));
+}
+
 // Preferences > Colours: the look (Look.h). Any change applies before the next frame and is saved.
+static ImU32 rgbU32(int v) { return IM_COL32((v >> 16) & 255, (v >> 8) & 255, v & 255, 255); }
+static ImU32 greyU32(float v) {
+    const int g = std::clamp((int)std::lround(v * 255), 0, 255);
+    return IM_COL32(g, g, g, 255);
+}
+
+// Colours' preview: a small comp drawn the way the node graph will draw it with this look (canvas,
+// grid, tile style and shape, node colours, names, pipes), Merge1 selected.
+static void drawLookPreview(float w, float h) {
+    const Look& l = look();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 o = ImGui::GetCursorScreenPos();
+    ImGui::Dummy(ImVec2(w, h));
+    dl->PushClipRect(o, ImVec2(o.x + w, o.y + h), true);
+    dl->AddRectFilled(o, ImVec2(o.x + w, o.y + h), theme().canvas);
+    if (l.gridDots)
+        for (float y = o.y + 8; y < o.y + h; y += 16)
+            for (float x = o.x + 8; x < o.x + w; x += 16) dl->AddRectFilled(ImVec2(x, y), ImVec2(x + 1.5f, y + 1.5f), theme().grid);
+    const float fs = ImGui::GetFontSize();
+    const float tw = std::min(fs * 5.6f, w * 0.3f), th = fs * 1.55f;
+    struct N {
+        const char *name, *type;
+        float x, y;
+    };
+    const N ns[] = {{"Read1", "Read", 0.3f, 0.09f},       {"Roto1", "Roto", 0.3f, 0.27f},   {"Blur1", "Blur", 0.3f, 0.45f},
+                    {"Grade1", "Grade", 0.3f, 0.63f},     {"Read2", "Read", 0.76f, 0.09f},  {"Transform1", "Transform", 0.76f, 0.27f},
+                    {"Merge1", "Merge", 0.53f, 0.79f},    {"Write1", "Write", 0.53f, 0.94f}};
+    auto centre = [&](int i) { return ImVec2(std::round(o.x + ns[i].x * w), std::round(o.y + ns[i].y * h)); };
+    auto fillOf = [&](int i) { return (ImU32)lookNodeColor(ns[i].type, categoryOf(ns[i].type)); };
+    // pipes first: down from the source, across, down into the input (a: its x offset on the tile)
+    struct P {
+        int from, to;
+        float a;
+        const char* label;
+    };
+    const P ps[] = {{0, 1, 0, nullptr}, {1, 2, 0, nullptr}, {2, 3, 0, nullptr}, {4, 5, 0, nullptr},
+                    {3, 6, -0.25f, "A"}, {5, 6, 0.25f, "B"}, {6, 7, 0, nullptr}};
+    for (auto& p : ps) {
+        const ImVec2 s = centre(p.from), d = centre(p.to);
+        const ImVec2 a(s.x, s.y + th * 0.5f), b(d.x + p.a * tw, d.y - th * 0.5f);
+        const ImU32 col = l.tintPipes ? fillOf(p.from) : l.pipe >= 0 ? rgbU32(l.pipe) : IM_COL32(210, 210, 210, 255);
+        const float my = std::round((a.y + b.y) * 0.5f);
+        if (std::fabs(a.x - b.x) < 1) dl->AddLine(a, ImVec2(b.x, b.y - 5), col, 1.5f);
+        else {
+            dl->PathLineTo(a);
+            dl->PathLineTo(ImVec2(a.x, my));
+            dl->PathLineTo(ImVec2(b.x, my));
+            dl->PathLineTo(ImVec2(b.x, b.y - 5));
+            dl->PathStroke(col, 0, 1.5f);
+        }
+        dl->AddTriangleFilled(ImVec2(b.x - 4, b.y - 6), ImVec2(b.x + 4, b.y - 6), b, col);
+        if (p.label) dl->AddText(ImVec2(b.x + 5, b.y - fs - 2), theme().muted, p.label);
+    }
+    const float rad = l.shape == "square" ? 0.0f : l.shape == "pill" ? th * 0.5f : 4.0f;
+    const bool bevel = l.shape == "bevel";
+    for (int i = 0; i < (int)(sizeof ns / sizeof ns[0]); ++i) {
+        const ImVec2 c = centre(i), p0(c.x - tw * 0.5f, c.y - th * 0.5f), p1(c.x + tw * 0.5f, c.y + th * 0.5f);
+        auto path = [&](float e) {
+            const ImVec2 a(p0.x - e, p0.y - e), b(p1.x + e, p1.y + e);
+            if (bevel) {
+                const float k = th * 0.3f + e * 0.4f;
+                const ImVec2 pts[8] = {{a.x + k, a.y}, {b.x - k, a.y}, {b.x, a.y + k}, {b.x, b.y - k},
+                                       {b.x - k, b.y}, {a.x + k, b.y}, {a.x, b.y - k}, {a.x, a.y + k}};
+                for (auto& q : pts) dl->PathLineTo(q);
+            } else
+                dl->PathRect(a, b, rad > 0 ? rad + e : 0);
+        };
+        const ImU32 col = fillOf(i);
+        const bool sel = std::string(ns[i].name) == "Merge1";
+        ImU32 text = theme().tileText;
+        if (l.tiles == "solid") {
+            path(0), dl->PathFillConvex(col);
+            path(0), dl->PathStroke(IM_COL32(12, 12, 12, 255), ImDrawFlags_Closed, 1.0f);
+            text = tileTextFor(col);
+        } else if (l.tiles == "outline") {
+            path(0), dl->PathFillConvex(theme().tile);
+            path(0), dl->PathStroke(col, ImDrawFlags_Closed, 2.0f);
+        } else {  // strip / underline: a quiet tile, the colour along its top or bottom
+            path(0), dl->PathFillConvex(theme().tile);
+            const bool under = l.tiles == "underline";
+            dl->PushClipRect(ImVec2(p0.x - 1, under ? p1.y - 3.5f : p0.y - 1), ImVec2(p1.x + 1, under ? p1.y + 1 : p0.y + 3.5f), true);
+            path(0), dl->PathFillConvex(col);
+            dl->PopClipRect();
+            path(0), dl->PathStroke(IM_COL32(12, 12, 12, 160), ImDrawFlags_Closed, 1.0f);
+        }
+        if (sel) path(2.5f), dl->PathStroke(theme().accent, ImDrawFlags_Closed, 2.0f);
+        const ImVec2 ts = ImGui::CalcTextSize(ns[i].name);
+        dl->AddText(ImVec2(std::round(c.x - ts.x * 0.5f), std::round(c.y - ts.y * 0.5f)), text, ns[i].name);
+    }
+    dl->PopClipRect();
+}
+
 static void drawLookPrefs(App& app, UiState& ui) {
     Look& l = look();
     static std::string current;  // the user preset it came from ("" = a built-in theme)
@@ -1076,13 +1211,16 @@ static void drawLookPrefs(App& app, UiState& ui) {
     bool changed = false;
     const float fs = ImGui::GetFontSize();
     auto rgbToVec = [](int v) { return ImVec4(((v >> 16) & 255) / 255.f, ((v >> 8) & 255) / 255.f, (v & 255) / 255.f, 1); };
+    auto vecToRgb = [](const ImVec4& c) {
+        return (std::clamp((int)std::lround(c.x * 255), 0, 255) << 16) | (std::clamp((int)std::lround(c.y * 255), 0, 255) << 8) |
+               std::clamp((int)std::lround(c.z * 255), 0, 255);
+    };
     // a colour swatch with a picker; v < 0 shows `shown` (the theme's own) until it's changed
     auto colorEdit = [&](const char* id, int& v, ImU32 shown) {
         const ImVec4 c = v >= 0 ? rgbToVec(v) : ImGui::ColorConvertU32ToFloat4(shown);
         float f[3] = {c.x, c.y, c.z};
         if (ImGui::ColorEdit3(id, f, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel | ImGuiColorEditFlags_DisplayHex)) {
-            v = (std::clamp((int)std::lround(f[0] * 255), 0, 255) << 16) | (std::clamp((int)std::lround(f[1] * 255), 0, 255) << 8) |
-                std::clamp((int)std::lround(f[2] * 255), 0, 255);
+            v = vecToRgb(ImVec4(f[0], f[1], f[2], 1));
             changed = true;
         }
     };
@@ -1095,39 +1233,38 @@ static void drawLookPrefs(App& app, UiState& ui) {
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Back to the theme's own");
     };
-    auto check = [&](const char* label, bool& v, const char* tip) {
-        if (kit::checkbox(label, &v, tip)) changed = true;
+    auto radioB = [&](const char* label, bool& v, bool val) {
+        if (ImGui::RadioButton(label, v == val)) v = val, changed = true;
     };
-    auto choice = [&](const char* label, const char* id, std::string& v, std::initializer_list<std::pair<const char*, const char*>> opts,
-                      const char* tip = nullptr) {
-        kit::rowLabel(label, tip);
-        std::string preview = v;
-        for (auto& o : opts)
-            if (v == o.first) preview = o.second;
-        if (kit::beginCombo(id, preview.c_str(), fs * 12)) {
-            for (auto& o : opts)
-                if (ImGui::Selectable(o.second, v == o.first)) {
-                    v = o.first;
-                    changed = true;
-                }
-            ImGui::EndCombo();
-        }
+    auto radioS = [&](const char* label, std::string& v, const char* val) {
+        if (ImGui::RadioButton(label, v == val)) v = val, changed = true;
     };
+    auto also = [&](const char* label) {  // a second setting on the row, with its own quiet label
+        ImGui::SameLine(0, fs * 1.2f);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%s", label);
+        ImGui::SameLine();
+    };
+    auto next = [] { ImGui::SameLine(0, 12); };
 
-    ImGui::TextWrapped("Change any part of the look: start from a theme, adjust it, and save it as a preset to use again "
-                       "or share (presets are small .json files).");
-    ImGui::SeparatorText("Preset");
-    kit::rowLabel("start from");
+    const float leftW = std::floor(ImGui::GetContentRegionAvail().x * 0.6f);
+    ImGui::BeginChild("##look_left", ImVec2(leftW, 0));
+
+    // ---- Preset
+    prefsBox("Preset");
+    kit::rowLabel("theme");
     {
         const bool asBuilt = l == builtinLook(l.base);
         std::string preview = current.empty() ? themeLabel(l.base) : current;
         if (!asBuilt && current.empty()) preview += "  (changed)";
-        if (kit::beginCombo("##lookpreset", preview.c_str(), fs * 18)) {
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::BeginCombo("##lookpreset", preview.c_str())) {
             ImGui::TextDisabled("Themes");
             for (auto& t : themeNames())
                 if (ImGui::Selectable(themeLabel(t).c_str(), current.empty() && t == l.base && asBuilt)) {
                     l = builtinLook(t);
                     if (t == "linux") app.newNodeOnA = true;  // (its feel: the selected node into A)
+                    if (l.curvedPipes) app.curvedPipes = true;  // (Pewter: curved pipes)
                     current.clear();
                     changed = true;
                 }
@@ -1144,9 +1281,15 @@ static void drawLookPrefs(App& app, UiState& ui) {
             ImGui::EndCombo();
         }
     }
-    ImGui::SameLine();
+    kit::skipLabel();
     if (ImGui::Button("Save as...")) ImGui::OpenPopup("save_look");
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Save this look as a preset of your own");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(current.empty());
+    if (ImGui::Button("Rename...")) ImGui::OpenPopup("rename_look");
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip(current.empty() ? "Pick one of your presets to rename it" : "Rename the preset \"%s\"", current.c_str());
     ImGui::SameLine();
     if (ImGui::Button("Import...")) {
         ImGui::CloseCurrentPopup();  // the browser takes over; Preferences comes back after
@@ -1182,12 +1325,11 @@ static void drawLookPrefs(App& app, UiState& ui) {
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Save this look to a .json file to share");
     ImGui::SameLine();
-    if (ImGui::Button("Reset")) {
-        l = builtinLook(l.base);
-        current.clear();
+    if (ImGui::Button("Revert")) {
+        if (current.empty() || !loadLookPreset(current, &err)) l = builtinLook(l.base), current.clear();
         changed = true;
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Back to the theme as it comes");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip(current.empty() ? "Back to the theme as it comes" : "Back to the preset as it was saved");
     if (!current.empty()) {
         ImGui::SameLine();
         if (ImGui::Button("Delete")) {
@@ -1197,110 +1339,214 @@ static void drawLookPrefs(App& app, UiState& ui) {
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Delete the preset \"%s\" (the look in use stays)", current.c_str());
     }
-    if (ImGui::BeginPopup("save_look")) {
+    {
+        std::string built = "Built in: ";
+        for (size_t i = 0; i < themeNames().size(); ++i) {
+            const std::string t = themeLabel(themeNames()[i]);
+            built += (i ? " \xC2\xB7 " : "") + t.substr(0, t.find(" ("));
+        }
+        built += ".";
+        const auto names = lookPresetNames();
+        if (!names.empty()) {
+            built += " Your presets: ";
+            for (size_t i = 0; i < names.size(); ++i) built += (i ? ", \"" : "\"") + names[i] + "\"";
+            built += ".";
+        }
+        kit::skipLabel();
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextDisabled("%s", built.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    auto namePopup = [&](const char* id, const char* okLabel, const std::string& start, const std::function<bool(const char*)>& ok) {
+        if (!ImGui::BeginPopup(id)) return;
         static char name[96] = "";
         if (ImGui::IsWindowAppearing()) {
-            std::snprintf(name, sizeof name, "%s", current.empty() ? ("My " + themeLabel(l.base).substr(0, themeLabel(l.base).find(' '))).c_str()
-                                                                   : current.c_str());
+            std::snprintf(name, sizeof name, "%s", start.c_str());
             ImGui::SetKeyboardFocusHere();
         }
         const bool enter = ImGui::InputText("name", name, sizeof name, ImGuiInputTextFlags_EnterReturnsTrue);
-        kit::dialogButtons({"Save", "Cancel"});
-        if (ImGui::Button("Save") || enter) {
+        kit::dialogButtons({okLabel, "Cancel"});
+        if (ImGui::Button(okLabel) || enter) {
             err.clear();
-            if (saveLookPreset(name, &err)) {
-                current = name;
-                app.message(std::string("look saved as \"") + name + "\"");
-            }
-            ImGui::CloseCurrentPopup();
+            if (ok(name)) ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
         if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
-    }
+    };
+    namePopup("save_look", "Save",
+              current.empty() ? "My " + themeLabel(l.base).substr(0, themeLabel(l.base).find(' ')) : current, [&](const char* nm) {
+                  if (!saveLookPreset(nm, &err)) return false;
+                  current = nm;
+                  app.message(std::string("look saved as \"") + nm + "\"");
+                  return true;
+              });
+    namePopup("rename_look", "Rename", current, [&](const char* nm) {
+        if (current.empty() || nm == current) return true;
+        // the preset as saved goes under the new name; the look in use (perhaps changed since) stays
+        const Look inUse = l;
+        if (!loadLookPreset(current, &err)) return false;
+        const bool saved = saveLookPreset(nm, &err);
+        l = inUse;
+        if (!saved) return false;
+        deleteLookPreset(current);
+        app.message("preset \"" + current + "\" renamed \"" + nm + "\"");
+        current = nm;
+        return true;
+    });
     if (!err.empty()) ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "%s", err.c_str());
+    prefsBoxEnd();
 
-    ImGui::SeparatorText("Interface");
+    // ---- Interface
+    prefsBox("Interface");
     kit::rowLabel("UI brightness", "The panels' grey. Fields, title bars and buttons keep their distance from it.");
     {
         float b = l.brightness >= 0 ? l.brightness : paletteBrightness(l.base);
-        ImGui::SetNextItemWidth(fs * 16);
-        if (ImGui::SliderFloat("##bright", &b, 0.05f, 0.6f, "%.3f")) {
+        ImGui::SetNextItemWidth(fs * 12);
+        if (ImGui::SliderFloat("##bright", &b, 0.0f, 1.0f, "%.3f")) {
             l.brightness = b;
             changed = true;
         }
+        // the greys it makes: panels, fields, title bars, buttons
+        ImGui::SameLine();
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float sw = fs * 1.7f, sh = ImGui::GetFrameHeight();
+        const ImGuiCol cols[] = {ImGuiCol_WindowBg, ImGuiCol_FrameBg, ImGuiCol_TitleBgActive, ImGuiCol_Button};
+        const char* tips[] = {"panels", "fields", "title bars", "buttons"};
+        for (int i = 0; i < 4; ++i) {
+            const ImVec2 a(p.x + i * sw, p.y);
+            ImGui::GetWindowDrawList()->AddRectFilled(a, ImVec2(a.x + sw, a.y + sh), ImGui::GetColorU32(cols[i]));
+            ImGui::GetWindowDrawList()->AddRect(a, ImVec2(a.x + sw, a.y + sh), theme().cardBorder);
+            if (ImGui::IsMouseHoveringRect(a, ImVec2(a.x + sw, a.y + sh))) ImGui::SetTooltip("%s", tips[i]);
+        }
+        ImGui::Dummy(ImVec2(sw * 4, sh));
         resetButton("theme's##b", l.brightness >= 0, [&] { l.brightness = -1; });
     }
     kit::rowLabel("contrast", "How far fields, bars and buttons sit from the panel grey (1: the theme's)");
-    ImGui::SetNextItemWidth(fs * 16);
+    ImGui::SetNextItemWidth(fs * 12);
     if (ImGui::SliderFloat("##contrast", &l.contrast, 0.4f, 2.0f, "%.2f")) changed = true;
     resetButton("theme's##c", std::fabs(l.contrast - 1) > 1e-3f, [&] { l.contrast = 1; });
+    ImGui::SameLine();
+    ImGui::TextDisabled("spread between fields, panels and bars");
     kit::rowLabel("accent");
     colorEdit("##accent", l.accent, theme().accent);
     resetButton("theme's##a", l.accent >= 0, [&] { l.accent = -1; });
-    ImGui::SameLine(0, 16);
-    ImGui::TextDisabled("text");
-    ImGui::SameLine();
+    also("text");
     colorEdit("##text", l.text, theme().text);
     resetButton("theme's##t", l.text >= 0, [&] { l.text = -1; });
-    ImGui::SameLine(0, 16);
-    ImGui::TextDisabled("viewer surround");
-    ImGui::SameLine();
+    also("viewer surround");
     colorEdit("##viewerbg", l.viewerBg, theme().viewerBg);
     resetButton("theme's##v", l.viewerBg >= 0, [&] { l.viewerBg = -1; });
-    kit::skipLabel();
-    check("Compact", l.compact, "Tighter rows and padding: more knobs fit without scrolling");
-    ImGui::SameLine(0, 16);
-    check("Square corners", l.square, "Square fields, buttons and tiles; knob groups as flat 1 px boxes");
-    ImGui::SameLine(0, 16);
-    check("Labels against fields", l.labelsRight, "Knob labels right-aligned next to their fields");
-    kit::skipLabel();
-    check("OK / Cancel on the right", l.buttonsRight, "Dialog buttons in the bottom-right corner (node windows, Render, ...)");
-    ImGui::SameLine(0, 16);
-    check("Viewer toolbar in two rows", l.viewerRows,
-          "Row 1: channels, display and what's viewed on the left; resolution, proxy and pause on the right.\n"
-          "Row 2: gain, gamma and saturation sliders, then the view buttons.");
-    kit::skipLabel();
-    check("Node windows fit their knobs", l.fitPanels,
-          "Floating property windows (double-click a node) open wide and tall enough for every knob, so Grade,\n"
-          "Merge, Transform and the like need no scrolling");
+    kit::rowLabel("density", "Compact: tighter rows and padding, so more knobs fit without scrolling");
+    radioB("compact", l.compact, true);
+    next();
+    radioB("comfortable", l.compact, false);
+    also("corners");
+    radioB("square", l.square, true);
+    next();
+    radioB("rounded", l.square, false);
+    kit::rowLabel("knob labels");
+    radioB("against their fields", l.labelsRight, true);
+    next();
+    radioB("on the left", l.labelsRight, false);
+    kit::rowLabel("dialog buttons", "Where OK / Cancel sit in node windows, Render and the other dialogs");
+    radioB("OK / Cancel on the right", l.buttonsRight, true);
+    next();
+    radioB("on the left##btn", l.buttonsRight, false);
+    kit::rowLabel("frames", "Raised: fields and buttons with a light edge and a dark shadow, like an old desktop");
+    radioB("flat", l.raised, false);
+    next();
+    radioB("raised 3D", l.raised, true);
+    also("font");
+    radioS("smooth##font", l.font, "default");
+    next();
+    radioS("pixel", l.font, "pixel");
+    kit::rowLabel("viewer toolbar",
+                  "Two rows: channels, display and what's viewed on the left, resolution, proxy and pause on the right;\n"
+                  "then gain, gamma and saturation sliders and the view buttons.");
+    radioB("two rows, with sliders", l.viewerRows, true);
+    next();
+    radioB("one row", l.viewerRows, false);
+    kit::rowLabel("node windows");
+    if (kit::checkbox("Open floating ones big enough for every knob", &l.fitPanels,
+                      "Floating property windows (double-click a node) open wide and tall enough for every knob, so Grade,\n"
+                      "Merge, Transform and the like need no scrolling"))
+        changed = true;
+    kit::rowLabel("UI scale", "Size of text, buttons and spacing. Automatic follows the display (HiDPI on Windows and Linux;\n"
+                              "on macOS a Retina display is already sharp at 100%). Takes effect the next time Welder starts.");
+    ImGui::SetNextItemWidth(fs * 12);
+    {
+        static const float kScales[] = {0, 0.75f, 0.85f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f};
+        auto label = [](float v) { return v <= 0 ? std::string("Automatic") : std::to_string((int)std::lround(v * 100)) + "%"; };
+        if (ImGui::BeginCombo("##uiscale", label(app.uiScaleSetting).c_str())) {
+            for (float v : kScales)
+                if (ImGui::Selectable(label(v).c_str(), std::fabs(v - app.uiScaleSetting) < 1e-3f)) {
+                    app.uiScaleSetting = v;
+                    app.saveSettings();
+                    app.message("UI scale: " + label(v) + " (takes effect when Welder restarts)");
+                }
+            ImGui::EndCombo();
+        }
+    }
+    prefsBoxEnd();
 
-    ImGui::SeparatorText("Node graph");
+    // ---- Node graph
+    prefsBox("Node graph");
     kit::rowLabel("canvas");
     colorEdit("##canvas", l.canvas, theme().canvas);
     resetButton("theme's##cv", l.canvas >= 0, [&] { l.canvas = -1; });
-    ImGui::SameLine(0, 16);
-    check("Grid dots", l.gridDots, "Dots on the node graph's background");
-    choice("tiles", "##tiles", l.tiles, {{"strip", "Colour strip on top"}, {"solid", "Solid colour"}},
-           "Strip: a quiet tile with the node's colour along its top. Solid: the whole tile in the node's colour.");
-    choice("shape", "##shape", l.shape, {{"rounded", "Rounded"}, {"square", "Square"}, {"pill", "Pill"}, {"bevel", "Bevelled corners"}},
-           "The node tiles' shape (time nodes keep their hexagon)");
-    choice("node names", "##nodetext", l.nodeText, {{"auto", "Dark on light tiles"}, {"light", "Always light"}, {"dark", "Always dark"}},
-           "The names' colour on solid tiles");
-    kit::rowLabel("pipes");
-    check("Tinted by the node they come from", l.tintPipes, "Off: every pipe in one colour (below)");
-    if (!l.tintPipes) {
-        ImGui::SameLine(0, 16);
-        colorEdit("##pipe", l.pipe, IM_COL32(210, 210, 210, 255));
-        ImGui::SameLine();
-        ImGui::TextDisabled("masks");
-        ImGui::SameLine();
-        colorEdit("##maskpipe", l.maskPipe, IM_COL32(150, 150, 150, 255));
-    }
-    kit::rowLabel("new nodes");
-    if (kit::checkbox("Selected node goes into A", &app.newNodeOnA,
-                      "Making a Merge (or another node with an A input) while a node is selected: the selected node is piped\n"
-                      "into A. Off: into B (input 1). Shift+X swaps A and B afterwards. (The same setting as Node Graph's\n"
-                      "\"New Merge-type nodes join on A\"; picking the Linux theme turns it on.)"))
-        app.saveSettings();
+    ImGui::SameLine(0, 12);
+    if (kit::checkbox("grid dots", &l.gridDots, "Dots on the node graph's background")) changed = true;
+    kit::rowLabel("tile style", "Solid: the whole tile in the node's colour. Header strip / underline: a quiet tile with the colour\n"
+                                "along its top / bottom. Outline: a plain tile with the colour on its edge.");
+    radioS("solid", l.tiles, "solid");
+    next();
+    radioS("header strip", l.tiles, "strip");
+    next();
+    radioS("underline", l.tiles, "underline");
+    next();
+    radioS("outline", l.tiles, "outline");
+    kit::rowLabel("shape", "The node tiles' shape (time nodes keep their hexagon)");
+    radioS("rounded##shape", l.shape, "rounded");
+    next();
+    radioS("square##shape", l.shape, "square");
+    next();
+    radioS("pill", l.shape, "pill");
+    next();
+    radioS("bevelled", l.shape, "bevel");
+    kit::rowLabel("pipes", "Tinted: each pipe in the colour of the node it comes from. Off: every pipe in one colour.");
+    ImGui::BeginDisabled(l.tintPipes);
+    colorEdit("##pipe", l.pipe, IM_COL32(210, 210, 210, 255));
+    ImGui::EndDisabled();
+    ImGui::SameLine(0, 12);
+    if (kit::checkbox("tint by source node", &l.tintPipes)) changed = true;
+    also("mask pipes");
+    colorEdit("##maskpipe", l.maskPipe, IM_COL32(150, 150, 150, 255));
+    kit::rowLabel("pipe shape", "The same as Node Graph > Curved pipes (Pewter turns it on)");
+    if (ImGui::RadioButton("straight##pipes", !app.curvedPipes)) app.curvedPipes = false, app.saveSettings();
+    next();
+    if (ImGui::RadioButton("curved##pipes", app.curvedPipes)) app.curvedPipes = true, app.saveSettings();
+    kit::rowLabel("node text", "The names' colour on solid tiles");
+    radioS("auto (dark on light tiles)", l.nodeText, "auto");
+    next();
+    radioS("light", l.nodeText, "light");
+    next();
+    radioS("dark", l.nodeText, "dark");
+    kit::rowLabel("new node input",
+                  "Making a Merge (or another node with an A input) while a node is selected: the selected node is piped\n"
+                  "into A, or into B (input 1). Shift+X swaps A and B afterwards. Picking the Linux theme sets A.");
+    if (ImGui::RadioButton("selected node feeds A", app.newNodeOnA)) app.newNodeOnA = true, app.saveSettings();
+    next();
+    if (ImGui::RadioButton("selected node feeds B", !app.newNodeOnA)) app.newNodeOnA = false, app.saveSettings();
+    prefsBoxEnd();
 
-    ImGui::SeparatorText("Node colours");
+    // ---- Node colours
+    prefsBox("Node colours");
     ImGui::TextDisabled("By category, or for one node type (a type's colour wins over its category's).");
-    if (ImGui::BeginTable("##nodecolours", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollY,
-                          ImVec2(0, fs * 15))) {
-        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, fs * 8);
+    if (ImGui::BeginTable("##nodecolours", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
+        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, fs * 7);
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, fs * 2.2f);
-        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, fs * 5);
+        ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, fs * 5.2f);
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch);
         std::vector<std::pair<std::string, bool>> rows;  // name, is a category
         for (auto& c : nodeCategories()) rows.push_back({c, true});
@@ -1313,25 +1559,43 @@ static void drawLookPrefs(App& app, UiState& ui) {
             ImGui::TableNextColumn();
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted(name.c_str());
-            ImGui::TableNextColumn();
             auto it = l.nodeColors.find(name);
             int v = it != l.nodeColors.end() ? it->second : -1;
             const ImU32 shown = isCat ? categoryColor(name) : lookNodeColor(name, categoryOf(name));
+            ImGui::TableNextColumn();
             const bool was = changed;
             colorEdit("##c", v, shown);
-            if (changed && !was) l.nodeColors[name] = v;
             ImGui::TableNextColumn();
-            if (it != l.nodeColors.end() && ImGui::SmallButton(isCat ? "default" : "remove")) erase = name;
+            {  // the colour as #RRGGBB, typed
+                const int cur = v >= 0 ? v : vecToRgb(ImGui::ColorConvertU32ToFloat4(shown));
+                char hex[8];
+                std::snprintf(hex, sizeof hex, "%06X", cur);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextDisabled("#");
+                ImGui::SameLine(0, 1);
+                ImGui::SetNextItemWidth(-1);
+                if (ImGui::InputText("##hex", hex, sizeof hex, ImGuiInputTextFlags_CharsHexadecimal | ImGuiInputTextFlags_CharsUppercase) &&
+                    std::strlen(hex) == 6) {
+                    v = (int)std::strtol(hex, nullptr, 16);
+                    changed = true;
+                }
+            }
+            if (changed && !was) l.nodeColors[name] = v;
             ImGui::TableNextColumn();
             std::string ex;
             int count = 0;
             for (auto& d : nodeDefs())
-                if (isCat ? d.category == name : false) {
-                    if (count < 6) ex += (ex.empty() ? "" : ", ") + d.type;
+                if (isCat && d.category == name) {
+                    if (count < 5) ex += (ex.empty() ? "" : ", ") + d.type;
                     ++count;
                 }
-            if (count > 6) ex += ", ...";
+            if (count > 5) ex += ", ...";
             if (!isCat) ex = "node type (" + categoryOf(name) + ")";
+            if (it != l.nodeColors.end()) {
+                if (ImGui::SmallButton(isCat ? "default" : "remove")) erase = name;
+                ImGui::SameLine();
+            }
+            ImGui::AlignTextToFramePadding();
             ImGui::TextDisabled("%s", ex.c_str());
             ImGui::PopID();
         }
@@ -1343,7 +1607,9 @@ static void drawLookPrefs(App& app, UiState& ui) {
     }
     {
         static char typeName[64] = "";
-        ImGui::SetNextItemWidth(fs * 10);
+        ImGui::TextDisabled("+ override");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(fs * 9);
         const bool enter = ImGui::InputTextWithHint("##addtype", "node type, e.g. Shuffle", typeName, sizeof typeName,
                                                     ImGuiInputTextFlags_EnterReturnsTrue);
         ImGui::SameLine();
@@ -1354,8 +1620,7 @@ static void drawLookPrefs(App& app, UiState& ui) {
                 if (d.type == t) known = true;
             if (known) {
                 if (!l.nodeColors.count(t)) {
-                    const ImVec4 c = ImGui::ColorConvertU32ToFloat4(lookNodeColor(t, categoryOf(t)));
-                    l.nodeColors[t] = ((int)std::lround(c.x * 255) << 16) | ((int)std::lround(c.y * 255) << 8) | (int)std::lround(c.z * 255);
+                    l.nodeColors[t] = vecToRgb(ImGui::ColorConvertU32ToFloat4(lookNodeColor(t, categoryOf(t))));
                     changed = true;
                 }
                 typeName[0] = 0;
@@ -1364,6 +1629,66 @@ static void drawLookPrefs(App& app, UiState& ui) {
                 err = "no node type called \"" + t + "\"";
         }
     }
+    prefsBoxEnd();
+    ImGui::EndChild();
+
+    // ---- the preview, on the right
+    ImGui::SameLine();
+    ImGui::BeginChild("##look_right", ImVec2(0, 0));
+    prefsBox("Preview");
+    {
+        const float w = ImGui::GetContentRegionAvail().x - 8;
+        drawLookPreview(w, std::max(fs * 14, std::min(fs * 22, w * 0.95f)));
+        // a node window's last knobs and buttons, in this look
+        static float gain = 1, mix = 1;
+        kit::rowLabel("gain");
+        ImGui::SetNextItemWidth(-8);
+        ImGui::SliderFloat("##pvgain", &gain, 0, 4, "%.3f");
+        kit::rowLabel("mix");
+        ImGui::SetNextItemWidth(-8);
+        ImGui::SliderFloat("##pvmix", &mix, 0, 1, "%.2f");
+        kit::dialogButtons({"OK", "Cancel"}, fs * 4.5f);
+        ImGui::Button("OK##pv", ImVec2(fs * 4.5f, 0));
+        ImGui::SameLine();
+        ImGui::Button("Cancel##pv", ImVec2(fs * 4.5f, 0));
+    }
+    prefsBoxEnd();
+    // UI brightness: the panel grey a step darker, as it is, and a step lighter; click one to use it
+    prefsBox("UI brightness, three settings");
+    {
+        const float b = l.brightness >= 0 ? l.brightness : paletteBrightness(l.base);
+        const float vals[3] = {std::max(0.0f, b - 0.08f), b, std::min(1.0f, b + 0.11f)};
+        const float gap = ImGui::GetStyle().ItemSpacing.x, w = (ImGui::GetContentRegionAvail().x - 8 - gap * 2) / 3,
+                    h = fs * 3.4f;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        for (int i = 0; i < 3; ++i) {
+            if (i) ImGui::SameLine(0, gap);
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            ImGui::PushID(i);
+            if (ImGui::InvisibleButton("##bset", ImVec2(w, h)) && i != 1) {
+                l.brightness = vals[i];
+                changed = true;
+            }
+            const bool hot = ImGui::IsItemHovered();
+            ImGui::PopID();
+            const float v = vals[i];
+            const ImU32 ink = v > 0.55f ? IM_COL32(20, 20, 20, 255) : IM_COL32(235, 235, 235, 255);
+            dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), greyU32(v));
+            dl->AddRectFilled(ImVec2(p.x + 6, p.y + 6), ImVec2(p.x + w - 6, p.y + 6 + fs * 0.5f), greyU32(v * 0.85f));
+            const ImVec2 f0(p.x + 6, p.y + 6 + fs * 0.8f), f1(p.x + w - 6, p.y + 6 + fs * 2.0f);
+            dl->AddRectFilled(f0, f1, greyU32(v * 0.55f));
+            const ImVec2 ts = ImGui::CalcTextSize("1.000");
+            dl->AddText(ImVec2(f1.x - ts.x - 4, f0.y + (f1.y - f0.y - ts.y) * 0.5f), ink, "1.000");
+            char lab[48];
+            std::snprintf(lab, sizeof lab, i == 1 ? "%.2f (now)" : "%.2f", v);
+            dl->AddText(ImVec2(p.x + 6, p.y + h - fs - 3), ink, lab);
+            dl->AddRect(p, ImVec2(p.x + w, p.y + h), i == 1 ? theme().accent : hot ? theme().text : theme().cardBorder, 0, 0,
+                        i == 1 ? 2.0f : 1.0f);
+            if (hot && i != 1) ImGui::SetTooltip("Use %.2f", v);
+        }
+    }
+    prefsBoxEnd();
+    ImGui::EndChild();
 
     if (changed) {
         ui.pendingLook = true;
@@ -1403,88 +1728,62 @@ static void drawPreferences(App& app, UiState& ui) {
         ui.showPrefs = false;
         measure();
     }
-    ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 52, 0), ImGuiCond_Appearing);
-    if (!ImGui::BeginPopupModal("Preferences", nullptr)) return;
+    const float fsz = ImGui::GetFontSize();
+    {
+        const ImVec2 vs = ImGui::GetMainViewport()->WorkSize;
+        ImGui::SetNextWindowSize(ImVec2(std::min(fsz * 76, vs.x * 0.95f), std::min(fsz * 46, vs.y * 0.92f)), ImGuiCond_Appearing);
+    }
+    if (!ImGui::BeginPopupModal("Preferences", nullptr)) {
+        shortcutsStopRecording();
+        return;
+    }
     if (sizing.valid() && sizing.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         sizes = sizing.get();
         haveSizes = true;
     }
-    static int tab = 0;      // General | Colours
-    static int select = -1;  // a tab asked for (tests, Import / Export coming back): selected on the next frames
+    // What Cancel puts back: the settings file and the look as they were when Preferences opened. (Kept while
+    // a file browser has Preferences closed for a moment, so Cancel still goes back to before it opened.)
+    static bool snapped = false;
+    static std::string settingsSnap;
+    static Look lookSnap;
+    static std::string themeSnap;
+    if (!snapped) {
+        std::ifstream in(app.settingsPath, std::ios::binary);
+        std::stringstream ss;
+        if (in) ss << in.rdbuf();
+        settingsSnap = ss.str();
+        lookSnap = look();
+        themeSnap = app.themeName;
+        snapped = true;
+    }
+    static int page = 0;  // kPrefsPages
     if (ui.prefsTab >= 0) {
-        select = ui.prefsTab;
+        page = ui.prefsTab == 1 ? 0 : std::min(ui.prefsTab, 11);
         ui.prefsTab = -1;
     }
-    if (ImGui::BeginTabBar("##prefs_tabs")) {
-        if (ImGui::BeginTabItem("General", nullptr, select == 0 ? ImGuiTabItemFlags_SetSelected : 0)) {
-            tab = 0;
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem("Colours", nullptr, select == 1 ? ImGuiTabItemFlags_SetSelected : 0)) {
-            tab = 1;
-            ImGui::EndTabItem();
-        }
-        ImGui::EndTabBar();
+    const float footH = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y * 2 + 6;
+    // the categories down the left (mockup 3): the one shown marked with the accent
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::ColorConvertU32ToFloat4(theme().frame));
+    ImGui::BeginChild("##prefs_nav", ImVec2(fsz * 10, -footH), ImGuiChildFlags_Borders);
+    ImGui::PopStyleColor();
+    for (auto& pg : kPrefsPages) {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        const float w = ImGui::GetContentRegionAvail().x, h = ImGui::GetFrameHeight() + 4;
+        if (ImGui::InvisibleButton(pg.name, ImVec2(w, h))) page = pg.id;
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const bool on = page == pg.id, hot = ImGui::IsItemHovered();
+        if (on || hot) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), on ? theme().card : (theme().card & 0x00FFFFFFu) | 0x80000000u);
+        if (on) dl->AddRectFilled(p, ImVec2(p.x + 3, p.y + h), theme().accent);
+        dl->AddText(ImVec2(p.x + 10, p.y + (h - fsz) * 0.5f), on ? theme().value : theme().text, pg.name);
     }
-    if (select >= 0 && tab == select) select = -1;
-    if (tab == 0) {
-    ImGui::SeparatorText("Appearance");
-    kit::rowLabel("theme");
-    ImGui::SetNextItemWidth(260);
-    if (ImGui::BeginCombo("##theme", themeLabel(app.themeName).c_str())) {
-        for (auto& t : themeNames())
-            if (ImGui::Selectable(themeLabel(t).c_str(), t == app.themeName)) {
-                app.themeName = t;
-                app.themeChosen = true;
-                look() = builtinLook(t);  // the theme as it comes (Colours changes it from there)
-                if (t == "linux") app.newNodeOnA = true;  // (its feel: the selected node into A)
-                ui.pendingTheme = t;      // applied between frames
-                app.saveSettings();
-            }
-        ImGui::EndCombo();
-    }
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Graphite: neutral greys, amber accent (the default)\nForge: warm charcoal, orange accent\n"
-                          "Midnight: cool blue-black, teal accent\nNeutral: true mid grey, for judging colour\n"
-                          "Linux: flat grey, compact square panels, solid node colours, black pipes\n"
-                          "The Colours tab changes any part of it.");
-    kit::rowLabel("UI scale", "Size of text, buttons and spacing. Automatic follows the display (HiDPI on Windows and Linux;\n"
-                              "on macOS a Retina display is already sharp at 100%). Takes effect the next time Welder starts.");
-    ImGui::SetNextItemWidth(260);
-    {
-        static const float kScales[] = {0, 0.75f, 0.85f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f};
-        auto label = [](float v) { return v <= 0 ? std::string("Automatic") : std::to_string((int)std::lround(v * 100)) + "%"; };
-        if (ImGui::BeginCombo("##uiscale", label(app.uiScaleSetting).c_str())) {
-            for (float v : kScales)
-                if (ImGui::Selectable(label(v).c_str(), std::fabs(v - app.uiScaleSetting) < 1e-3f)) {
-                    app.uiScaleSetting = v;
-                    app.saveSettings();
-                    app.message("UI scale: " + label(v) + " (takes effect when Welder restarts)");
-                }
-            ImGui::EndCombo();
-        }
-    }
-    ImGui::SeparatorText("Keyboard and mouse");
-    {
-        kit::rowLabel("keys", "Every key can be changed in Help > Keyboard Shortcuts, which also has presets\n"
-                              "(Welder, Blender style, Maya style, your own) and imports / exports them as .json");
-        ImGui::SetNextItemWidth(260);
-        if (ImGui::BeginCombo("##keypreset", (keymap::presetName() + (keymap::presetModified() ? " (changed)" : "")).c_str())) {
-            for (auto& p : keymap::presets())
-                if (ImGui::Selectable(p.name.c_str(), p.name == keymap::presetName())) {
-                    std::string err;
-                    if (keymap::applyPreset(app, p.name, &err)) app.message("keys: " + p.name);
-                    else app.message("error: " + err);
-                }
-            ImGui::EndCombo();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Keyboard Shortcuts...")) {
-            ImGui::CloseCurrentPopup();
-            ui.showShortcuts = true;
-        }
-    }
-    ImGui::SeparatorText("Roto");
+    ImGui::EndChild();
+    ImGui::SameLine();
+    ImGui::BeginChild("##prefs_page", ImVec2(0, -footH), ImGuiChildFlags_None, page == 0 || page == kPrefsKeysPage ? ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse : 0);
+    if (page == 0) drawLookPrefs(app, ui);  // Appearance: the theme and every colour and style choice (Look.h)
+    if (page != kPrefsKeysPage) shortcutsStopRecording();
+    if (page == kPrefsKeysPage) drawShortcutsEditor(app, ui);
+    if (page == 3) {
+    prefsBox("Roto");
     {
         bool always = app.rotoShowPoints == 1;
         if (kit::checkbox("Always show points", &always,
@@ -1494,7 +1793,10 @@ static void drawPreferences(App& app, UiState& ui) {
             app.saveSettings();
         }
     }
-    ImGui::SeparatorText("Edit mode");
+    prefsBoxEnd();
+    }
+    if (page == 4) {
+    prefsBox("Edit mode");
     {
         kit::rowLabel("handles", "How many frames of the shots before and after this one play next to the cuts in edit mode\n"
                                  "(0 = all of them). Project > edit mode can change it for a comp, or for one shot.");
@@ -1505,7 +1807,10 @@ static void drawPreferences(App& app, UiState& ui) {
             app.saveSettings();
         }
     }
-    ImGui::SeparatorText("Node Graph");
+    prefsBoxEnd();
+    }
+    if (page == 5) {
+    prefsBox("Node Graph");
     {
         int flow = app.graphHorizontal ? 1 : 0;
         ImGui::SetNextItemWidth(160);
@@ -1582,12 +1887,15 @@ static void drawPreferences(App& app, UiState& ui) {
                       "instead of panels in the Properties bin. With this on you can close the Properties panel\n"
                       "for good (save the workspace). The same as the bin's \"float new panels\" lock."))
         app.saveSettings();
+    prefsBoxEnd();
+    }
+    if (page == 6) {
+    prefsBox("OFX");
     {
         static std::vector<std::string> blocked;
         static bool fetched = false;
         if (!fetched) { blocked = ofxBlockedPlugins(); fetched = true; }
         if (!blocked.empty()) {
-            ImGui::SeparatorText("OFX");
             ImGui::TextWrapped("These plugins crashed Welder while it was loading them, so they are skipped:");
             for (auto& b : blocked) ImGui::BulletText("%s", b.c_str());
             if (ImGui::Button("Retry blocked plugins")) {
@@ -1596,8 +1904,12 @@ static void drawPreferences(App& app, UiState& ui) {
                 app.message("blocked OFX plugins will be tried again the next time Welder starts");
             }
         }
+        else ImGui::TextDisabled("No plugin has crashed Welder while loading: every OFX plugin found is in use.");
     }
-    ImGui::SeparatorText("Autosave");
+    prefsBoxEnd();
+    }
+    if (page == 7) {
+    prefsBox("Autosave");
     kit::rowLabel("every", "A copy of the comp goes to the settings folder this often while it has unsaved changes.\n"
                            "After a crash, opening the script (or starting Welder, for an untitled comp) offers it back.\n0: off");
     ImGui::SetNextItemWidth(120);
@@ -1608,11 +1920,17 @@ static void drawPreferences(App& app, UiState& ui) {
     }
     ImGui::SameLine();
     ImGui::TextDisabled(app.autosaveSecs > 0 ? "seconds" : "seconds (off)");
-    ImGui::SeparatorText("New scripts");
+    prefsBoxEnd();
+    }
+    if (page == 7) {
+    prefsBox("New scripts");
     if (kit::checkbox("Offer to match the project to the first Read", &app.askMatchProject,
                       "When a new script's first Read gets its media, ask whether to set the project's frame range and resolution to it"))
         app.saveSettings();
-    ImGui::SeparatorText("Network drives");
+    prefsBoxEnd();
+    }
+    if (page == 7) {
+    prefsBox("Network drives");
     if (kit::checkbox("Use the network path (\\\\server\\share) for mapped drives", &app.uncPaths,
                       "Files picked, dropped or typed on a mapped drive letter (S:\\...) are stored with the drive's real "
                       "network path (\\\\server\\share\\...), so the script works on the farm and other machines.\n"
@@ -1620,7 +1938,10 @@ static void drawPreferences(App& app, UiState& ui) {
         netpath::enabled() = app.uncPaths;
         app.saveSettings();
     }
-    ImGui::SeparatorText("Python");
+    prefsBoxEnd();
+    }
+    if (page == 8) {
+    prefsBox("Python");
     {
         kit::rowLabel("interpreter", "The Python that runs scripts (the Script Editor, the Scripts menu, init.py): a path to\n"
                                      "python / python.exe, for instance a venv's. Empty: WELDER_PYTHON, else the Python that\n"
@@ -1646,7 +1967,10 @@ static void drawPreferences(App& app, UiState& ui) {
                           ("Run " + (fs::path(brand::configDir()) / "init.py").string() + " when Welder starts, if it exists").c_str()))
             app.saveSettings();
     }
-    ImGui::SeparatorText("MCP server");
+    prefsBoxEnd();
+    }
+    if (page == 9) {
+    prefsBox("MCP server");
     {
         McpService& mcpS = McpService::instance();
         const bool byEnv = std::getenv("WELDER_MCP_PORT") && *std::getenv("WELDER_MCP_PORT");
@@ -1719,7 +2043,10 @@ static void drawPreferences(App& app, UiState& ui) {
         }
         ImGui::EndDisabled();
     }
-    ImGui::SeparatorText("Your setup");
+    prefsBoxEnd();
+    }
+    if (page == 10) {
+    prefsBox("Your setup");
     {
         ImGui::TextWrapped("All of these preferences, your keys and their presets, and your saved workspaces in one .json file: "
                            "a backup, or the same setup on another machine. This machine's own things (recent files, "
@@ -1752,7 +2079,10 @@ static void drawPreferences(App& app, UiState& ui) {
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("A file from Export settings (or a keys file from Help > Keyboard Shortcuts > Export)");
     }
-    ImGui::SeparatorText("Updates");
+    prefsBoxEnd();
+    }
+    if (page == 10) {
+    prefsBox("Updates");
     ImGui::BeginDisabled(update::disabledByEnv());
     if (kit::checkbox("Check for a newer Welder when it starts", &app.checkUpdates,
                       "At most every 12 hours Welder asks GitHub for its list of releases (one small request to api.github.com;\n"
@@ -1764,7 +2094,10 @@ static void drawPreferences(App& app, UiState& ui) {
     ImGui::Spacing();
     drawDevMode(app, ui);
     ImGui::Spacing();
-    ImGui::SeparatorText("Caches");
+    prefsBoxEnd();
+    }
+    if (page == 11) {
+    prefsBox("Caches");
     ImGui::TextWrapped("One folder holds everything Welder caches: the disk cache of finished frames, BlenderRender's frames, "
                        "the AI nodes' job files and temporary files. Put it on a fast drive with room to spare.");
     ImGui::Spacing();
@@ -1870,6 +2203,11 @@ static void drawPreferences(App& app, UiState& ui) {
     ImGui::Spacing();
     ImGui::TextDisabled("Changing the folder leaves the old caches where they were (delete them there if you like).");
     ImGui::Spacing();
+    if (ImGui::Button("Refresh sizes")) measure();
+    prefsBoxEnd();
+    }
+    if (page == 11) {
+    prefsBox("GPU and playback");
     {  // GPU processing (Vulkan): Transform & co. run on the graphics card when there is one
         bool on = gpu::enabled();
         ImGui::BeginDisabled(!gpu::built());  // a build without the GPU code (#46)
@@ -1911,15 +2249,41 @@ static void drawPreferences(App& app, UiState& ui) {
             ImGui::EndCombo();
         }
     }
-    ImGui::Spacing();
-    if (ImGui::Button("Refresh sizes")) measure();
-    ImGui::SameLine(ImGui::GetContentRegionMax().x - ImGui::GetFontSize() * 5);
-    } else {  // (General) Colours
-        drawLookPrefs(app, ui);
-        ImGui::Spacing();
-        ImGui::SetCursorPosX(ImGui::GetContentRegionMax().x - ImGui::GetFontSize() * 5);
+    prefsBoxEnd();
     }
-    if (ImGui::Button("Close", ImVec2(ImGui::GetFontSize() * 5, 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+    ImGui::EndChild();
+    // the footer: a hint on the left, OK / Cancel in the bottom-right corner
+    ImGui::Separator();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("%s", page == 0 ? "Changes preview live. Presets are saved as small .json files you can share."
+                                        : "Changes apply as you make them. Cancel puts every setting back as it was.");
+    const float bw = fsz * 5.5f;
+    ImGui::SameLine(ImGui::GetContentRegionMax().x - bw * 2 - ImGui::GetStyle().ItemSpacing.x);
+    const bool ok = ImGui::Button("OK", ImVec2(bw, 0));
+    ImGui::SameLine();
+    bool cancel = ImGui::Button("Cancel", ImVec2(bw, 0));
+    // Escape cancels, unless it's closing something on top (a colour picker, a menu) or leaving a field
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape) && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::IsAnyItemActive() &&
+        !shortcutsTakingKeys())
+        cancel = true;
+    if (cancel) {
+        if (!settingsSnap.empty()) {
+            {
+                std::ofstream out(app.settingsPath, std::ios::binary | std::ios::trunc);
+                out << settingsSnap;
+            }
+            app.loadSettings();
+        }
+        look() = lookSnap;
+        app.themeName = themeSnap;
+        ui.pendingLook = true;
+        app.saveSettings();
+    } else if (ok)
+        app.saveSettings();
+    if (ok || cancel) {
+        snapped = false;
+        ImGui::CloseCurrentPopup();
+    }
     ImGui::EndPopup();
 }
 

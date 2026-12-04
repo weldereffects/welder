@@ -610,6 +610,13 @@ int main(int argc, char** argv) {
         theme().small = io.Fonts->AddFontFromFileTTF(font.c_str(), 11.5f * scale, &cfg);
         mergeLanguageFonts(io, 11.5f * scale);
     }
+    {  // the pixel font some themes use (Hacker, Retro Desktop, Workstation): ImGui's own ProggyClean
+        ImFontConfig px;
+        px.SizePixels = std::round(13.0f * scale);
+        px.PixelSnapH = true;
+        theme().pixel = io.Fonts->AddFontDefaultBitmap(&px);
+        if (!theme().regular) io.FontDefault = nullptr;  // (no Roboto: the first font stays the default)
+    }
     theme().uiScale = scale;
     applyTheme(app.themeName);
 
@@ -1503,7 +1510,7 @@ int main(int argc, char** argv) {
         // printed. Tokens: "at=x,y" (move the mouse), "sel=Node" (select it), "key=[ctrl+][alt+][shift+]K"
         // (K: a digit, a letter, "grave", f1-f12), "click=x,y", "dclick=x,y" (double), "ctrlclick=x,y", "shiftclick=x,y",
         // "rclick=x,y" (right), "drag=x0,y0,x1,y1", "circle=cx,cy,r" (a drag round a circle), "float=Node" (its floating
-        // window), "prefs=N" (Preferences on tab N), "look=name" (a theme's look), "lookjson={...}" (look values),
+        // window), "prefs=N" (Preferences on page N), "look=name" (a theme's look), "lookjson={...}" (look values),
         // "viewer=fstop,gamma,saturation", "lookprint", "lookpreset=save|load|delete:name".
         bool keysTest = false;
         if (const char* tk = std::getenv("STRATA_TEST_KEYS"); tk && *tk && !opt.screenshot.empty()) {
@@ -1687,12 +1694,13 @@ int main(int argc, char** argv) {
                         app.openPanel(arg);
                     } else if (what == "float") {  // a node's floating property window
                         openFloatPanel(app, ui, arg);
-                    } else if (what == "prefs") {  // Preferences, on a tab (0 General, 1 Colours)
+                    } else if (what == "prefs") {  // Preferences, on a page (0 Appearance, 1 Colours, ... 11 Caches)
                         ui.showPrefs = true;
                         ui.prefsTab = std::atoi(arg.c_str());
                     } else if (what == "look") {  // a built-in theme's look ("linux"), as Preferences picks it
                         look() = builtinLook(arg);
                         if (arg == "linux") app.newNodeOnA = true;
+                        if (look().curvedPipes) app.curvedPipes = true;
                         ui.pendingLook = true;
                     } else if (what == "lookjson") {  // look values over the current ones ({"shape":"pill",...})
                         json j = lookToJson(look());

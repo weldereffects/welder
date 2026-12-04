@@ -291,6 +291,17 @@ std::shared_ptr<const color::GpuShader> viewerTransform(App& app) {
     return sh;
 }
 
+// A slider's label in the viewer toolbar: clicking it puts the value back to its default.
+static void resetLabel(const char* text, float& value, float def, const char* what) {
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("%s", text);
+    if (ImGui::IsItemHovered()) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        ImGui::SetTooltip("Click: %s back to %g", what, def);
+    }
+    if (ImGui::IsItemClicked(ImGuiMouseButton_Left)) value = def;
+}
+
 // The two-row toolbar's second row (Look::viewerRows): gain (f/stop) with step arrows, gamma and
 // saturation, each a value field and a slider, sharing `width`; then a reset.
 template <class Drag>
@@ -302,8 +313,7 @@ static void displaySliders(ViewerState& v, float width, Drag resettingDrag) {
     // what's left for the three sliders after the labels, fields, arrows, gaps and the reset button
     const float fixed = labGain + labGamma + labSat + field * 3 + arrow * 2 + resetW + 4 * 3 + 2 * 2 + 4 * 3 + 14 * 3 + 6;
     const float sw = std::max(40.0f, (width - fixed) / 3);
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("gain");
+    resetLabel("gain", v.fstop, 0, "gain");
     ImGui::SameLine(0, 4);
     if (ImGui::ArrowButton("##fdown", ImGuiDir_Left)) v.fstop = std::floor(v.fstop + 0.001f) - (std::fabs(v.fstop - std::round(v.fstop)) < 0.001f ? 1 : 0);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("One stop darker");
@@ -318,7 +328,7 @@ static void displaySliders(ViewerState& v, float width, Drag resettingDrag) {
     double d = v.fstop;
     if (kit::tickSlider("##fstop_s", &d, -6, 6, sw)) v.fstop = (float)d;
     ImGui::SameLine(0, 14);
-    ImGui::TextDisabled("gamma");
+    resetLabel("gamma", v.gamma, 1, "gamma");
     ImGui::SameLine(0, 4);
     ImGui::SetNextItemWidth(field);
     resettingDrag("##gamma", &v.gamma, 0.01f, 0.2f, 4.0f, "%.2f", 1.0f);
@@ -327,7 +337,7 @@ static void displaySliders(ViewerState& v, float width, Drag resettingDrag) {
     d = v.gamma;
     if (kit::tickSlider("##gamma_s", &d, 0.2, 5, sw, true)) v.gamma = (float)d;
     ImGui::SameLine(0, 14);
-    ImGui::TextDisabled("saturation");
+    resetLabel("saturation", v.saturation, 1, "saturation");
     ImGui::SameLine(0, 4);
     ImGui::SetNextItemWidth(field);
     resettingDrag("##sat", &v.saturation, 0.01f, 0.0f, 4.0f, "%.2f", 1.0f);
@@ -926,14 +936,13 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     auto displaySeg = [&] {
         segBegin();  // display: exposure, gamma, the viewer transform (rows: the transform; the rest on row 2)
         if (!rows) {
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextDisabled(" f/stop");
+            resetLabel(" f/stop", v.fstop, 0, "exposure");
             ImGui::SameLine(0, 4);
             ImGui::SetNextItemWidth(52);
             resettingDrag("##fstop", &v.fstop, 0.05f, -10.0f, 10.0f, v.fstop == 0 ? "0" : "%+.1f", 0.0f);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Exposure in stops (double-click: 0, Ctrl+click: type a value)");
             ImGui::SameLine(0, 8);
-            ImGui::TextDisabled("gamma");
+            resetLabel("gamma", v.gamma, 1, "gamma");
             ImGui::SameLine(0, 4);
             ImGui::SetNextItemWidth(52);
             resettingDrag("##gamma", &v.gamma, 0.01f, 0.2f, 4.0f, "%.2f", 1.0f);

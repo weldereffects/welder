@@ -45,6 +45,8 @@ struct ThemeColors {
     ImFont* regular = nullptr;  // labels, menus (the default font)
     ImFont* medium = nullptr;   // values, names, headers
     ImFont* small = nullptr;    // uppercase section headers, captions
+    ImFont* pixel = nullptr;    // the blocky bitmap font (Look::font "pixel" puts it in place of the three above)
+    ImFont *regular0 = nullptr, *medium0 = nullptr, *small0 = nullptr;  // the three as loaded
 };
 ThemeColors& theme();
 // the theme's accent at an alpha (0-255)
@@ -531,7 +533,7 @@ struct UiState {
     int splitViewers = 0;
     std::string pendingTheme;     // Preferences > Theme: applied before the next frame
     bool pendingLook = false;
-    int prefsTab = -1;            // Preferences opens on this tab (0 General, 1 Colours); -1: where it was     // Preferences > Colours changed look(): applied before the next frame         // Viewer menu: 1 lay the viewer panels side by side, 2 stacked
+    int prefsTab = -1;            // Preferences opens on this page (kPrefsPages: 0 Appearance, 1 Colours ...); -1: where it was     // Preferences > Colours changed look(): applied before the next frame         // Viewer menu: 1 lay the viewer panels side by side, 2 stacked
     std::string maximized;        // currently maximized panel
     bool showShortcuts = false;
     bool showAbout = false;
@@ -803,7 +805,14 @@ struct Shortcut {
 };
 const std::vector<Shortcut>& shortcuts();
 // Help > Keyboard Shortcuts: every key, and changing them (Keymap.h).
-void drawShortcutsWindow(App& app, UiState& ui);
+void drawShortcutsWindow(App& app, UiState& ui);  // opens Preferences on the Keyboard and mouse page
+void drawShortcutsEditor(App& app, UiState& ui);  // that page (Keymap.cpp)
+bool shortcutsTakingKeys();                       // a key being recorded (Esc is the editor's, this frame)
+void shortcutsStopRecording();
+constexpr int kPrefsKeysPage = 2;                 // UiState::prefsTab for Keyboard and mouse
+// A box with a title bar around a group of settings (Preferences). Boxes don't nest.
+void prefsBox(const char* title);
+void prefsBoxEnd();
 void handleHotkeys(App& app, UiState& ui);
 void openFileDialog(UiState& ui, const std::string& title, bool saving, std::vector<std::string> exts,
                     std::function<void(const std::string&)> onOk, const std::string& startDir = "");

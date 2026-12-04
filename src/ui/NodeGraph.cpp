@@ -2666,9 +2666,10 @@ void drawNodeGraph(App& app, UiState& ui) {
             return ImGui::ColorConvertFloat4ToU32(ImVec4(tv.x + (bc.x - tv.x) * k, tv.y + (bc.y - tv.y) * k, tv.z + (bc.z - tv.z) * k, a));
         };
         const bool solid = look().tiles == "solid";
+        const bool outline = look().tiles == "outline";  // a plain tile, the colour only on its edge
         const std::string& shape = look().shape;
         const ImU32 strip = ImGui::ColorConvertFloat4ToU32(bc);
-        const ImU32 fill = solid ? strip : mixc(0.12f, 1);
+        const ImU32 fill = solid ? strip : outline ? theme().tile : mixc(0.12f, 1);
         const ImU32 dark = ImGui::ColorConvertFloat4ToU32(ImVec4(bc.x * 0.45f, bc.y * 0.45f, bc.z * 0.45f, 1));
         const ImU32 edge = solid ? dark : mixc(0.55f, 1);  // also the output port
         const float rad = shape == "square" ? 0.0f : shape == "pill" ? (p1.y - p0.y) * 0.5f : std::max(1.5f, 5.0f * g.zoom);
@@ -2714,15 +2715,24 @@ void drawNodeGraph(App& app, UiState& ui) {
             if (rad > 0 || bevel) tileFill(0, IM_COL32(0, 0, 0, 70), ImVec2(1, 2));  // a little shadow
             tileFill(0, fill);
             tileLine(0, sel ? theme().accent : IM_COL32(12, 12, 12, 255), sel ? 2.0f : 1.0f);
+        } else if (outline) {
+            tileFill(0, fill);
+            if (sel) tileLine(std::max(1.5f, 2.0f * g.zoom), theme().accent, 1.5f);
+            tileLine(0, strip, std::max(1.5f, 2.2f * g.zoom));
         } else if (bevel || shape == "pill") {  // no room for a strip: the colour as a thicker edge
             tileFill(0, mixc(0.2f, 1));
             tileLine(0, sel ? theme().accent : strip, sel ? 2.0f : std::max(1.5f, 2.0f * g.zoom));
         } else {
             dl->AddRectFilled(ImVec2(p0.x + 1, p0.y + 2), ImVec2(p1.x + 1, p1.y + 2), IM_COL32(0, 0, 0, 70), rad);  // a little shadow
             dl->AddRectFilled(p0, p1, fill, rad);
-            const float sh = std::max(2.0f, 3.5f * g.zoom);  // the header strip
-            dl->AddRectFilled(p0, ImVec2(p1.x, p0.y + sh + rad * 0.5f), strip, rad, ImDrawFlags_RoundCornersTop);
-            dl->AddRectFilled(ImVec2(p0.x, p0.y + sh), ImVec2(p1.x, p0.y + sh + rad * 0.5f + 1), fill);
+            const float sh = std::max(2.0f, 3.5f * g.zoom);  // the header strip (or "underline": along the bottom)
+            if (look().tiles == "underline") {
+                dl->AddRectFilled(ImVec2(p0.x, p1.y - sh - rad * 0.5f), p1, strip, rad, ImDrawFlags_RoundCornersBottom);
+                dl->AddRectFilled(ImVec2(p0.x, p1.y - sh - rad * 0.5f - 1), ImVec2(p1.x, p1.y - sh), fill);
+            } else {
+                dl->AddRectFilled(p0, ImVec2(p1.x, p0.y + sh + rad * 0.5f), strip, rad, ImDrawFlags_RoundCornersTop);
+                dl->AddRectFilled(ImVec2(p0.x, p0.y + sh), ImVec2(p1.x, p0.y + sh + rad * 0.5f + 1), fill);
+            }
             dl->AddRect(p0, p1, sel ? theme().accent : mixc(0.3f, 1), rad, 0, sel ? 1.5f : 1.0f);
         }
         const ImU32 nameTextCol = solid ? tileTextFor(fill) : theme().tileText;
@@ -2732,7 +2742,7 @@ void drawNodeGraph(App& app, UiState& ui) {
             if ((p1.x - p0.x) - nameW >= 4 * ih + 16 * g.zoom) {
                 const float cy = subtitle(n).empty() ? (p0.y + p1.y) * 0.5f + 1 * g.zoom : p0.y + 3 * g.zoom + fs * 0.5f;
                 categoryIcon(dl, categoryOf(n->type), ImVec2(p0.x + 6 * g.zoom + ih, cy), ih * 0.85f,
-                             solid ? (nameTextCol & 0x00FFFFFFu) | 0x99000000u : mixc(0.7f, 0.9f));
+                             solid ? (nameTextCol & 0x00FFFFFFu) | 0x99000000u : outline ? strip : mixc(0.7f, 0.9f));
             }
         }
         if (n->type == "Group")  // a container: a second frame inside
