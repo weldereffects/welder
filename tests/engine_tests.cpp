@@ -3381,6 +3381,68 @@ int main(int argc, char** argv) {
         }
     });
 
+    test("roto: feather points have their own tangents (#147)", [] {
+        // a square feathered 20 px out at every point; the right edge's feather bent out by its tangents
+        roto::Pts pts = roto::rectangle(100.3, 100.3, 300.7, 300.7);
+        const double c = 200.5;
+        for (auto& p : pts) {
+            p.fx = (p.x < c ? -1 : 1) * 20;
+            p.fy = (p.y < c ? -1 : 1) * 20;
+        }
+        roto::Region rg{0, 0, 420, 420};
+        std::vector<float> flat, bent;
+        roto::rasterizeShape(pts, 1.0, rg, 0, 1, flat);
+        roto::Pts b = pts;
+        b[1].frx = 60, b[1].fry = 0;  // (x2, y1) out to the right, and (x2, y2) coming in from the right
+        b[2].flx = 60, b[2].fly = 0;
+        CHECK(b[1].featherTangents() && b[1].feathered() && !pts[1].featherTangents());
+        roto::rasterizeShape(b, 1.0, rg, 0, 1, bent);
+        auto at = [&](const std::vector<float>& v, int x, int y) { return v[(size_t)y * 420 + x]; };
+        CHECK(at(flat, 340, 200) < 0.01f);  // past the straight feather edge (x 320.7)
+        CHECK(at(bent, 340, 200) > 0.2f);   // inside the bent one (it reaches x ~366)
+        CHECK(at(bent, 200, 200) > 0.99f);
+        CHECK(at(bent, 60, 200) < 0.01f);   // the other sides as they were
+        CHECK(std::fabs(at(bent, 90, 200) - at(flat, 90, 200)) < 0.02f);
+
+        // stored as values 12-15, and back
+        roto::Pts back = roto::parsePts(roto::ptsJson(b));
+        CHECK_NEAR(back[1].frx, 60, 1e-9);
+        CHECK_NEAR(back[2].flx, 60, 1e-9);
+        CHECK(roto::ptsJson(pts)[1].size() == 8);  // (none: the old 8 values)
+        CHECK(roto::ptsJson(b)[1].size() == 15);
+
+        // the feather curve has the tangents; splitting a segment leaves it where it was
+        roto::Pts fc = roto::featherCurve(b);
+        CHECK_NEAR(fc[1].rx, b[1].rx + 60, 1e-9);
+        roto::Pts sp = roto::splitSegment(b, true, 1, 0.3);
+        auto onFeather = [](const roto::Pts& q, bool closed) { return roto::flatten(roto::featherCurve(q), closed, 1.0); };
+        const auto before = onFeather(b, true), after = onFeather(sp, true);
+        double worst = 0;  // every vertex of the split feather lies on the old one
+        for (auto& v : after) {
+            double best = 1e9;
+            for (size_t k = 0; k < before.size(); ++k) {
+                const auto& a = before[k];
+                const auto& e = before[(k + 1) % before.size()];
+                const double dx = e.x - a.x, dy = e.y - a.y, l2 = dx * dx + dy * dy;
+                const double t = l2 > 0 ? std::clamp(((v.x - a.x) * dx + (v.y - a.y) * dy) / l2, 0.0, 1.0) : 0.0;
+                best = std::min(best, std::hypot(a.x + t * dx - v.x, a.y + t * dy - v.y));
+            }
+            worst = std::max(worst, best);
+        }
+        CHECK(worst < 0.6);
+
+        // a transform carries them: a projective map through mapPt agrees with the affine path
+        json sh = {{"name", "B"}, {"points", roto::ptsJson(b)}, {"transform", {{"translate", {10, 5}}, {"rotate", 30.0}, {"center", {200, 200}}}}};
+        roto::Pts cv = roto::curveAt(sh, 1);
+        roto::Xf m = roto::transformAt(sh, 1);
+        roto::Pt mp = roto::mapPt(b[1], [&](double x, double y) { return m.apply(x, y); });
+        CHECK_NEAR(mp.frx, cv[1].frx, 1e-6);
+        CHECK_NEAR(mp.fry, cv[1].fry, 1e-6);
+        // a cusp takes the feather's tangents off too
+        roto::cuspPoint(b, 1);
+        CHECK(!b[1].featherTangents());
+    });
+
     test("cache respects its byte budget", [] {
         auto c = comp(json::array({{{"name", "P"}, {"type", "TestPattern"}}}), 512, 512);
         EngineOptions o;

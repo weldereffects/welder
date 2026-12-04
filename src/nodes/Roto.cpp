@@ -26,7 +26,7 @@ namespace strata::roto {
 // ------------------------------------------------------------------ storage
 
 namespace {
-constexpr int kComps = 11;  // x, y, lx, ly, rx, ry, fx, fy, dw, df, s
+constexpr int kComps = 15;  // x, y, lx, ly, rx, ry, fx, fy, dw, df, s, flx, fly, frx, fry
 double comp(const Pt& p, int c) { return (&p.x)[c]; }
 double& comp(Pt& p, int c) { return (&p.x)[c]; }
 double rnd(double v) { return std::round(v * 1000.0) / 1000.0; }  // keep files readable
@@ -49,7 +49,8 @@ json ptsJson(const Pts& pts) {
     json a = json::array();
     for (auto& p : pts) {
         json e = {rnd(p.x), rnd(p.y), rnd(p.lx), rnd(p.ly), rnd(p.rx), rnd(p.ry)};
-        const bool typed = p.s != 0;  // (an X-spline point's type / a B-spline weight: the 11th value)
+        const bool ftan = p.featherTangents();  // (the feather's own tangents: values 12-15)
+        const bool typed = p.s != 0 || ftan;  // (an X-spline point's type / a B-spline weight: the 11th value)
         const bool extra = p.dw != 0 || p.df != 0 || typed;
         if (p.fx != 0 || p.fy != 0 || extra) {
             e.push_back(rnd(p.fx));
@@ -60,9 +61,39 @@ json ptsJson(const Pts& pts) {
             e.push_back(rnd(p.df));
         }
         if (typed) e.push_back(rnd(p.s));
+        if (ftan)
+            for (double v : {p.flx, p.fly, p.frx, p.fry}) e.push_back(rnd(v));
         a.push_back(e);
     }
     return a;
+}
+
+Pts featherCurve(const Pts& curve) {
+    Pts f = curve;
+    for (auto& p : f) {
+        p.x += p.fx, p.y += p.fy;
+        p.lx += p.flx, p.ly += p.fly;
+        p.rx += p.frx, p.ry += p.fry;
+    }
+    return f;
+}
+
+Pt mapPt(const Pt& p, const std::function<V2(double, double)>& f) {
+    Pt o = p;
+    const V2 q = f(p.x, p.y), L = f(p.x + p.lx, p.y + p.ly), R = f(p.x + p.rx, p.y + p.ry);
+    o.x = q.x, o.y = q.y;
+    o.lx = L.x - q.x, o.ly = L.y - q.y, o.rx = R.x - q.x, o.ry = R.y - q.y;
+    if (p.fx != 0 || p.fy != 0) {
+        const V2 F = f(p.x + p.fx, p.y + p.fy);
+        o.fx = F.x - q.x, o.fy = F.y - q.y;
+    }
+    if (p.featherTangents()) {  // the feather's handle ends, less the point's mapped tangents
+        const double Fx = p.x + p.fx, Fy = p.y + p.fy;
+        const V2 F = f(Fx, Fy), FL = f(Fx + p.lx + p.flx, Fy + p.ly + p.fly), FR = f(Fx + p.rx + p.frx, Fy + p.ry + p.fry);
+        o.flx = FL.x - F.x - o.lx, o.fly = FL.y - F.y - o.ly;
+        o.frx = FR.x - F.x - o.rx, o.fry = FR.y - F.y - o.ry;
+    }
+    return o;
 }
 
 bool isStroke(const json& s) { return s.value("kind", std::string()) == "stroke"; }
@@ -358,16 +389,14 @@ Pts curveAt(const json& s, double frame, const Xf& parent) {
     if (m.identity()) return c;
     const bool aff = m.affine();
     for (auto& p : c) {
-        const V2 q = m.apply(p.x, p.y);
-        V2 l, r, f;
-        if (aff) {
-            l = m.linear(p.lx, p.ly), r = m.linear(p.rx, p.ry), f = m.linear(p.fx, p.fy);
-        } else {  // projective: the handles' ends as positions
-            const V2 L = m.apply(p.x + p.lx, p.y + p.ly), Rr = m.apply(p.x + p.rx, p.y + p.ry), F = m.apply(p.x + p.fx, p.y + p.fy);
-            l = {L.x - q.x, L.y - q.y}, r = {Rr.x - q.x, Rr.y - q.y}, f = {F.x - q.x, F.y - q.y};
+        if (!aff) {  // projective: the handles' ends as positions
+            p = mapPt(p, [&](double x, double y) { return m.apply(x, y); });
+            continue;
         }
-        const double dw = p.dw, df = p.df;
-        p = {q.x, q.y, l.x, l.y, r.x, r.y, f.x, f.y, dw, df, p.s};
+        const V2 q = m.apply(p.x, p.y), l = m.linear(p.lx, p.ly), r = m.linear(p.rx, p.ry), f = m.linear(p.fx, p.fy);
+        const V2 fl = m.linear(p.flx, p.fly), fr = m.linear(p.frx, p.fry);
+        p.x = q.x, p.y = q.y, p.lx = l.x, p.ly = l.y, p.rx = r.x, p.ry = r.y, p.fx = f.x, p.fy = f.y;
+        p.flx = fl.x, p.fly = fl.y, p.frx = fr.x, p.fry = fr.y;
     }
     return c;
 }
@@ -634,6 +663,19 @@ Pts splitSegment(const Pts& pts, bool closed, int seg, double t) {
     V2 ab = lerp(a, b, t), bc = lerp(b, c, t), cd = lerp(c, d, t);
     V2 abc = lerp(ab, bc, t), bcd = lerp(bc, cd, t), m = lerp(abc, bcd, t);
     Pt np{m.x, m.y, abc.x - m.x, abc.y - m.y, bcd.x - m.x, bcd.y - m.y, p.fx + (q.fx - p.fx) * t, p.fy + (q.fy - p.fy) * t};
+    if (p.featherTangents() || q.featherTangents()) {
+        // The feather curve has its own shape here: split it too, so it doesn't move, and keep
+        // its new handles as offsets from the main curve's.
+        V2 fa{p.x + p.fx, p.y + p.fy}, fb{fa.x + p.rx + p.frx, fa.y + p.ry + p.fry}, fd{q.x + q.fx, q.y + q.fy},
+            fc{fd.x + q.lx + q.flx, fd.y + q.ly + q.fly};
+        V2 fab = lerp(fa, fb, t), fbc = lerp(fb, fc, t), fcd = lerp(fc, fd, t);
+        V2 fabc = lerp(fab, fbc, t), fbcd = lerp(fbc, fcd, t), fm = lerp(fabc, fbcd, t);
+        np.fx = fm.x - m.x, np.fy = fm.y - m.y;
+        np.flx = (fabc.x - fm.x) - np.lx, np.fly = (fabc.y - fm.y) - np.ly;
+        np.frx = (fbcd.x - fm.x) - np.rx, np.fry = (fbcd.y - fm.y) - np.ry;
+        p.frx = (fab.x - fa.x) - (ab.x - a.x), p.fry = (fab.y - fa.y) - (ab.y - a.y);
+        q.flx = (fcd.x - fd.x) - (cd.x - d.x), q.fly = (fcd.y - fd.y) - (cd.y - d.y);
+    }
     p.rx = ab.x - a.x;
     p.ry = ab.y - a.y;
     q.lx = cd.x - d.x;
@@ -667,6 +709,7 @@ void smoothPoint(Pts& pts, bool closed, int i) {
 void cuspPoint(Pts& pts, int i) {
     if (i < 0 || i >= (int)pts.size()) return;
     pts[i].lx = pts[i].ly = pts[i].rx = pts[i].ry = 0;
+    pts[i].flx = pts[i].fly = pts[i].frx = pts[i].fry = 0;  // (the feather's corner too)
 }
 
 V2 outwardNormal(const Pts& pts, int i) {
@@ -770,7 +813,7 @@ void rasterize(const std::vector<V2>& poly, const Region& r, double feather, dou
 void rasterizeShape(const Pts& curve, double scale, const Region& r, double feather, double falloff, std::vector<float>& cov,
                     int type, double grow) {
     bool perPoint = false;
-    for (auto& p : curve) perPoint = perPoint || p.fx != 0 || p.fy != 0;
+    for (auto& p : curve) perPoint = perPoint || p.feathered();
     if (!perPoint) {
         rasterize(flatten(curve, true, scale), r, feather, falloff, cov, type, grow);
         return;
@@ -779,11 +822,7 @@ void rasterizeShape(const Pts& curve, double scale, const Region& r, double feat
     // feather offset. Alpha is 1 inside both curves and ramps between them
     // (1 at the curve, 0 at the feather for outward points; the other way round
     // for inward ones), built from matching samples of the two curves.
-    Pts fc = curve;
-    for (auto& p : fc) {
-        p.x += p.fx;
-        p.y += p.fy;
-    }
+    Pts fc = featherCurve(curve);  // (with its own tangents, #147)
     std::vector<int> st = stepsOf(curve, true, scale), st2 = stepsOf(fc, true, scale);
     for (size_t i = 0; i < st.size(); ++i) st[i] = std::max(st[i], st2[i]);
     std::vector<int> segOf;
@@ -1168,12 +1207,13 @@ public:
                     x2 = std::max(x2, p.x);
                     y2 = std::max(y2, p.y);
                 }
-                for (auto& p : c) {  // feather points
-                    x1 = std::min(x1, (p.x + p.fx) * sc);
-                    y1 = std::min(y1, (p.y + p.fy) * sc);
-                    x2 = std::max(x2, (p.x + p.fx) * sc);
-                    y2 = std::max(y2, (p.y + p.fy) * sc);
-                }
+                if (std::any_of(c.begin(), c.end(), [](const roto::Pt& p) { return p.feathered(); }))
+                    for (auto& p : roto::flatten(roto::featherCurve(c), !open, sc)) {  // the feather curve
+                        x1 = std::min(x1, p.x);
+                        y1 = std::min(y1, p.y);
+                        x2 = std::max(x2, p.x);
+                        y2 = std::max(y2, p.y);
+                    }
             }
             if (x1 > x2) continue;
             double pad = (s.value("feather_on", true) ? std::max(0.0, params::evalScalar(s.value("feather", json(0.0)), frame, 0.0)) : 0.0) * sc + 2;
@@ -1428,7 +1468,7 @@ private:
             const bool featherOn = s.value("feather_on", true);
             const double feather = featherOn ? params::evalScalar(s.value("feather", json(0.0)), a.frame, 0.0) * sc : 0.0;
             if (!featherOn)
-                for (auto& p : curve) p.fx = p.fy = p.df = 0;
+                for (auto& p : curve) p.fx = p.fy = p.df = p.flx = p.fly = p.frx = p.fry = 0;
             const double falloff = params::evalScalar(s.value("falloff", json(1.0)), a.frame, 1.0);
             const int ftype = roto::featherType(s.value("feather_type", std::string("smooth")));
             const bool invert = s.value("invert", false);
