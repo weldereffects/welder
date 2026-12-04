@@ -276,7 +276,7 @@ public:
         const double sc = e.scale();
         if (params.has("items") && params.data["items"].is_array())
             for (const auto& it : params.data["items"]) {
-                if (!it.is_object() || !it.value("visible", true)) continue;
+                if (!it.is_object() || !it.value("visible", true) || !markup::onFrame(it, f)) continue;
                 auto r = markup::itemBounds(it);
                 if (r[2] <= r[0]) continue;
                 b = b.unite(Box((int)std::floor(r[0] * sc) - 2, (int)std::floor(r[1] * sc) - 2, (int)std::ceil(r[2] * sc) + 2,
@@ -294,7 +294,7 @@ public:
         const int W = R.width();
         std::vector<float> cov;
         for (const auto& it : params.data["items"]) {
-            if (!markup::itemCoverage(it, a.engine.scale(), R, cov)) continue;
+            if (!markup::onFrame(it, a.frame) || !markup::itemCoverage(it, a.engine.scale(), R, cov)) continue;
             const auto c = markup::itemColor(it);
             const float alpha = (float)(std::clamp(c[3], 0.0, 1.0) * op);
             const float col[3] = {(float)c[0], (float)c[1], (float)c[2]};

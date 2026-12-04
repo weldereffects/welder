@@ -131,9 +131,33 @@ def _directml():
         i = min(_index(), n - 1) if forced else max(range(n), key=lambda k: (dml_rank(names[k]), -k))
         if dml_rank(names[i]) == 0 and not forced:
             return None  # only the software adapter: the CPU is quicker
+        no_inference_tensors()
         return Device("directml", torch_directml.device(i), names[i], None, i)
     except Exception:  # noqa: BLE001
         return None
+
+
+def no_inference_tensors():
+    """DirectML can't take PyTorch's inference tensors: anything run under torch.inference_mode fails with
+    "Cannot set version_counter for inference tensor" (#113, SAM 2 in TrackMask). In a process using DirectML,
+    inference_mode becomes no_grad, which turns off the gradients just the same. Done before the models'
+    code is imported, so their @torch.inference_mode() decorators get it too."""
+    try:
+        import torch
+    except ImportError:
+        return
+    if getattr(torch, "_welder_no_inference_mode", False):
+        return
+
+    def inference_mode(mode=True):
+        return torch.no_grad() if mode else torch.enable_grad()
+
+    try:
+        torch._welder_inference_mode = getattr(torch, "inference_mode", None)
+        torch.inference_mode = inference_mode
+        torch._welder_no_inference_mode = True
+    except Exception:  # noqa: BLE001  (never in the way of finding the GPU)
+        pass
 
 
 def _mps(torch):
@@ -293,7 +317,8 @@ def memory_reserved(dev=None):
 _UNSUPPORTED = ("not implemented for", "not currently supported on the dml backend", "privateuseone",
                 "could not run 'aten::", "is not supported on", "unsupported", "dml", "directml",
                 "ur_result_error", "level_zero", "sycl", "xpu error", "hip error", "hipError".lower(),
-                "e_invalidarg", "887a0005", "887a0006", "device removed", "device was removed")
+                "e_invalidarg", "887a0005", "887a0006", "device removed", "device was removed",
+                "inference tensor", "catastrophic failure", "8000ffff")
 
 
 def is_backend_failure(e, dev):

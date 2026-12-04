@@ -20,10 +20,15 @@ rem which GPU to install PyTorch for
 set "GPUKIND=%~2"
 if "%GPUKIND%"=="" set "GPUKIND=%WELDER_ML_GPU%"
 set "GPUNAMES="
-for /f "usebackq tokens=1* delims=|" %%A in (`powershell -NoProfile -ExecutionPolicy Bypass -File "%HERE%detect-gpu.ps1"`) do (
-  set "FOUNDKIND=%%A"
-  set "GPUNAMES=%%B"
-)
+rem (the display adapters Windows lists, read with one PowerShell command: no script file, no policy change)
+for /f "usebackq delims=" %%A in (`powershell -NoProfile -NonInteractive -Command "(Get-CimInstance Win32_VideoController | ForEach-Object Name) -join '; '"`) do set "GPUNAMES=%%A"
+rem NVIDIA first (CUDA runs everything), then a discrete Radeon, then Intel Arc, then any Radeon; older Intel
+rem graphics are slower than the CPU
+set "FOUNDKIND=cpu"
+echo(%GPUNAMES%| findstr /i "Radeon" >nul && set "FOUNDKIND=amd"
+echo(%GPUNAMES%| findstr /i /c:"Arc" >nul && set "FOUNDKIND=intel"
+echo(%GPUNAMES%| findstr /i /r "Radeon.*R[X] Radeon.*Pro Radeon.*VII" >nul && set "FOUNDKIND=amd"
+echo(%GPUNAMES%| findstr /i "NVIDIA" >nul && set "FOUNDKIND=nvidia"
 if "%GPUKIND%"=="" set "GPUKIND=%FOUNDKIND%"
 if /i not "%GPUKIND%"=="nvidia" if /i not "%GPUKIND%"=="intel" if /i not "%GPUKIND%"=="amd" if /i not "%GPUKIND%"=="cpu" set "GPUKIND=nvidia"
 
@@ -56,14 +61,38 @@ if exist "%MLHOME%\stop" del "%MLHOME%\stop"
 rem give the worker process a moment to exit after it saw the request
 if not %WAITS%==0 timeout /t 2 /nobreak >nul
 
+rem uv, the package installer: one already on the PATH, else a pinned copy kept in the ML home (ml home\uv).
+rem It comes as uv's own package from PyPI, checked against its SHA-256 and unpacked with Windows' tar; nothing
+rem is run from the internet and no setting (the PATH) is changed outside this window (#175: antivirus).
+set "UVVER=0.13.9"
+set "UVSHA=6a44b2ed8111d2f60d2b92627c5dccda3f7ed7570b18ce115e569cd68c28246b"
+set "UVURL=https://files.pythonhosted.org/packages/dd/ef/ceeabf3631117f7354787d9fb1ffe943899e59ed4b887a696ed547e47e76/uv-0.13.9-py3-none-win_amd64.whl"
 call uv --version >nul 2>nul
 if not errorlevel 1 goto :haveuv
-if exist "%USERPROFILE%\.local\bin\uv.exe" goto :uvpath
-echo Installing uv, a fast Python package installer (https://astral.sh/uv) ...
-powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://astral.sh/uv/install.ps1 | iex"
-if errorlevel 1 goto :fail
+if exist "%MLHOME%\uv\uv.exe" goto :uvpath
+if exist "%USERPROFILE%\.local\bin\uv.exe" (
+  set "PATH=%USERPROFILE%\.local\bin;%PATH%"
+  goto :haveuv
+)
+echo Fetching uv %UVVER%, a fast Python package installer (https://astral.sh/uv) ...
+if not exist "%MLHOME%\uv" mkdir "%MLHOME%\uv"
+set "UVWHL=%MLHOME%\uv\uv-%UVVER%.whl"
+curl.exe -fsSL --retry 3 -o "%UVWHL%" "%UVURL%"
+if errorlevel 1 goto :uvfail
+certutil -hashfile "%UVWHL%" SHA256 | findstr /i /x "%UVSHA%" >nul
+if errorlevel 1 (
+  echo The uv download didn't match its checksum.
+  del "%UVWHL%" >nul 2>nul
+  goto :uvfail
+)
+tar -xf "%UVWHL%" -C "%MLHOME%\uv" "uv-%UVVER%.data/scripts/uv.exe"
+if errorlevel 1 goto :uvfail
+move /y "%MLHOME%\uv\uv-%UVVER%.data\scripts\uv.exe" "%MLHOME%\uv\uv.exe" >nul
+rmdir /s /q "%MLHOME%\uv\uv-%UVVER%.data" >nul 2>nul
+del "%UVWHL%" >nul 2>nul
+if not exist "%MLHOME%\uv\uv.exe" goto :uvfail
 :uvpath
-set "PATH=%USERPROFILE%\.local\bin;%PATH%"
+set "PATH=%MLHOME%\uv;%PATH%"
 :haveuv
 rem Python itself goes in the ML home too (python\), not in your user profile: then the whole ML home can be
 rem copied to another machine, for example an offline one, and Welder points the environments at it there.
@@ -223,6 +252,10 @@ if errorlevel 1 exit /b 1
 echo portable> "%MLHOME%\%~1\.welder-portable"
 exit /b 0
 
+:uvfail
+echo Couldn't fetch uv. Check the internet connection (or a proxy) and run this again, or install uv yourself
+echo (https://docs.astral.sh/uv) and run this again.
+goto :fail
 :fail
 echo.
 echo  Setup failed (see above). Fix the problem and run "Set up ML" again: finished steps are kept.

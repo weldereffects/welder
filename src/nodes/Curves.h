@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -16,21 +17,52 @@
 
 namespace strata {
 
+// A point may carry a third entry, how the curve passes through it: [x, y, "cusp"] makes a corner
+// (each side heads straight for its neighbour), [x, y, "flat"] a level tangent (a plateau's edge
+// with no overshoot). Without it the point is smooth.
+enum CurvePointKind { kCurveSmooth = 0, kCurveCusp = 1, kCurveFlat = 2 };
+inline int curvePointKind(const json& p) {
+    if (!p.is_array() || p.size() < 3 || !p[2].is_string()) return kCurveSmooth;
+    const std::string& s = p[2].get_ref<const std::string&>();
+    return s == "cusp" ? kCurveCusp : s == "flat" ? kCurveFlat : kCurveSmooth;
+}
+inline const char* curvePointKindName(int k) { return k == kCurveCusp ? "cusp" : k == kCurveFlat ? "flat" : "smooth"; }
+
 struct LookupCurve {
     std::vector<std::pair<double, double>> pts;
+    std::vector<int> kinds;  // per point (CurvePointKind); empty: all smooth
     double period = 0;  // > 0: periodic in x over [0, period)
     bool flatEnds = false;  // constant past the ends (else extended along the end slopes)
 
     static LookupCurve fromJson(const json& j, std::vector<std::pair<double, double>> def = {}, double period = 0) {
         LookupCurve c;
         c.period = period;
+        std::vector<std::tuple<double, double, int>> v;
+        bool anyKind = false;
         if (j.is_array())
             for (auto& p : j)
-                if (p.is_array() && p.size() >= 2 && p[0].is_number() && p[1].is_number())
-                    c.pts.emplace_back(p[0].get<double>(), p[1].get<double>());
-        if (c.pts.empty()) c.pts = std::move(def);
-        std::sort(c.pts.begin(), c.pts.end());
+                if (p.is_array() && p.size() >= 2 && p[0].is_number() && p[1].is_number()) {
+                    const int k = curvePointKind(p);
+                    anyKind = anyKind || k != kCurveSmooth;
+                    v.emplace_back(p[0].get<double>(), p[1].get<double>(), k);
+                }
+        if (v.empty()) {
+            c.pts = std::move(def);
+            std::sort(c.pts.begin(), c.pts.end());
+            return c;
+        }
+        std::sort(v.begin(), v.end());
+        for (auto& [x, y, k] : v) {
+            c.pts.emplace_back(x, y);
+            if (anyKind) c.kinds.push_back(k);
+        }
         return c;
+    }
+    int kind(int i) const { return i >= 0 && i < (int)kinds.size() ? kinds[i] : kCurveSmooth; }
+    // The tangent at point i for the segment running to a neighbour with that secant slope.
+    double endSlope(int i, double secant) const {
+        const int k = kind(i);
+        return k == kCurveFlat ? 0.0 : k == kCurveCusp ? secant : slope(i);
     }
     static json toJson(const std::vector<std::pair<double, double>>& pts) {
         json a = json::array();
@@ -79,24 +111,32 @@ struct LookupCurve {
                     i = k - 1;
                     break;
                 }
-            double x0, y0, x1, y1, m0, m1;
+            double x0, y0, x1, y1;
+            int i0, i1;
             if (i < 0) {  // before the first point: from the last (shifted back a period)
-                x0 = pts[n - 1].first - period, y0 = pts[n - 1].second, m0 = slope(n - 1);
-                x1 = pts[0].first, y1 = pts[0].second, m1 = slope(0);
+                i0 = n - 1, i1 = 0;
+                x0 = pts[n - 1].first - period, y0 = pts[n - 1].second;
+                x1 = pts[0].first, y1 = pts[0].second;
             } else if (i == n - 1) {
-                x0 = pts[n - 1].first, y0 = pts[n - 1].second, m0 = slope(n - 1);
-                x1 = pts[0].first + period, y1 = pts[0].second, m1 = slope(0);
+                i0 = n - 1, i1 = 0;
+                x0 = pts[n - 1].first, y0 = pts[n - 1].second;
+                x1 = pts[0].first + period, y1 = pts[0].second;
             } else {
-                x0 = pts[i].first, y0 = pts[i].second, m0 = slope(i);
-                x1 = pts[i + 1].first, y1 = pts[i + 1].second, m1 = slope(i + 1);
+                i0 = i, i1 = i + 1;
+                x0 = pts[i].first, y0 = pts[i].second;
+                x1 = pts[i + 1].first, y1 = pts[i + 1].second;
             }
-            return hermite(x, x0, y0, m0, x1, y1, m1);
+            const double sec = (y1 - y0) / std::max(1e-12, x1 - x0);
+            return hermite(x, x0, y0, endSlope(i0, sec), x1, y1, endSlope(i1, sec));
         }
-        if (x <= pts[0].first) return flatEnds ? pts[0].second : pts[0].second + (x - pts[0].first) * slope(0);
-        if (x >= pts[n - 1].first) return flatEnds ? pts[n - 1].second : pts[n - 1].second + (x - pts[n - 1].first) * slope(n - 1);
+        if (x <= pts[0].first)
+            return flatEnds ? pts[0].second : pts[0].second + (x - pts[0].first) * (kind(0) == kCurveFlat ? 0.0 : slope(0));
+        if (x >= pts[n - 1].first)
+            return flatEnds ? pts[n - 1].second : pts[n - 1].second + (x - pts[n - 1].first) * (kind(n - 1) == kCurveFlat ? 0.0 : slope(n - 1));
         int i = (int)(std::upper_bound(pts.begin(), pts.end(), std::make_pair(x, 1e300)) - pts.begin()) - 1;
         i = std::clamp(i, 0, n - 2);
-        return hermite(x, pts[i].first, pts[i].second, slope(i), pts[i + 1].first, pts[i + 1].second, slope(i + 1));
+        const double sec = (pts[i + 1].second - pts[i].second) / std::max(1e-12, pts[i + 1].first - pts[i].first);
+        return hermite(x, pts[i].first, pts[i].second, endSlope(i, sec), pts[i + 1].first, pts[i + 1].second, endSlope(i + 1, sec));
     }
 
     static double hermite(double x, double x0, double y0, double m0, double x1, double y1, double m1) {

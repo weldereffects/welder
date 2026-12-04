@@ -375,8 +375,20 @@ def run_core(ctx, p):
         except Exception as e:  # noqa: BLE001
             if dev.kind in ("cuda", "rocm", "cpu"):
                 raise
-            raise RuntimeError(f"CorridorKey couldn't load on {dev.describe()}: {str(e).strip().splitlines()[0][:300]}. "
-                               "Set WELDER_ML_DEVICE=cpu to key on the CPU (very slow)") from e
+            # DirectML / XPU drivers that can't take the model (#113: "Catastrophic failure" on a Radeon 8060S):
+            # key on the CPU instead of failing, and say so
+            why = str(e).strip().splitlines()[0][:300] if str(e).strip() else type(e).__name__
+            ctx.log(f"CorridorKey couldn't load on {dev.describe()} ({why}): keying on the CPU instead (slow)")
+            ctx.progress(0.1, f"{dev.label} couldn't load CorridorKey: keying on the CPU (slow)", force=True)
+            from ..device import cpu, empty_cache
+            model = None
+            empty_cache()
+            dev = cpu()
+            try:
+                model = load_model(RuntimePaths.from_package(root), device=dev.torch_device)
+            except Exception as e2:  # noqa: BLE001
+                raise RuntimeError(f"CorridorKey couldn't load on the GPU ({why}) or on the CPU "
+                                   f"({str(e2).strip().splitlines()[0][:200] if str(e2).strip() else type(e2).__name__})") from e2
         ctx.check()
         cfg = inference_config(p, p.get("fps", 24.0), os.path.join(work, "tmp"), dev)
         out_dir = os.path.join(work, "out")

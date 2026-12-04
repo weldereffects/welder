@@ -5,12 +5,14 @@
 //   {"kind": "box",    "rect": [x1, y1, x2, y2], "width": 4, "fill": false}
 //   {"kind": "circle", "rect": [x1, y1, x2, y2], "width": 4, "fill": false}   (the ellipse inside rect)
 //   {"kind": "text",   "pos": [x, y], "text": "Note", "size": 60}            (pos: the text's top left)
-// and on every item "name", "color": [r, g, b, a] (straight, not premultiplied) and "visible".
+// and on every item "name", "color": [r, g, b, a] (straight, not premultiplied) and "visible"; with
+// "frame": n an item is on that frame only (#166: notes painted frame by frame), else on every frame.
 // Positions are full-resolution pixels (origin bottom left, y up), as everywhere in Welder; widths
 // and text sizes are full-resolution pixels too. Moving an item moves its coordinates.
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -18,6 +20,13 @@
 #include "../core/Params.h"
 
 namespace strata::markup {
+
+// Whether an item shows on `frame` (one with a "frame" is on that frame only).
+inline bool onFrame(const json& item, double frame) {
+    if (!item.is_object()) return false;
+    auto f = item.find("frame");
+    return f == item.end() || !f->is_number() || std::llround(f->get<double>()) == std::llround(frame);
+}
 
 // Kinds, in the order the tools offer them.
 inline const std::vector<std::string>& kinds() {

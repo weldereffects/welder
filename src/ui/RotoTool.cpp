@@ -525,10 +525,15 @@ void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, cons
 
     // what each vertex shows
     const auto& vi = ui.viewerImage;
-    const bool textured = tool == "clone" && vi.tex && !vi.bounds.empty();
+    // paint: drawn by the viewer's shader over its own picture, blended in the working space and then through
+    // the display transform, as the render will be - a soft dark edge on a bright plate looked fuller live
+    // than once rendered (blended on the display's values), so strokes seemed to shrink when they landed (#166)
+    const bool paintLive = tool == "paint" && vi.tex && !vi.bounds.empty() && s.contains("color") && s["color"].is_array() &&
+                           s["color"].size() >= 4;
+    const bool textured = (tool == "clone" || paintLive) && vi.tex && !vi.bounds.empty();
     // clone: destination -> source (rotate / scale about the stroke's start, then the offset), as the renderer
     double m00 = 1, m01 = 0, m10 = 0, m11 = 1, mtx = 0, mty = 0;
-    if (textured) {
+    if (textured && !paintLive) {
         double ox = 0, oy = 0;
         if (s.contains("offset") && s["offset"].is_array() && s["offset"].size() == 2) ox = s["offset"][0].get<double>(), oy = s["offset"][1].get<double>();
         const double rot = s.value("source_rotate", 0.0) * M_PI / 180.0, scl = std::max(1e-3, s.value("source_scale", 1.0));
@@ -538,7 +543,13 @@ void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, cons
         mty = pts[0].y - (m10 * pts[0].x + m11 * pts[0].y) - oy;
     }
     float cr = 1, cg = 1, cb = 1, ca = 0.3f;  // (what the tools without a picture here show)
-    if (tool == "paint" && s.contains("color") && s["color"].is_array() && s["color"].size() >= 4) {
+    DisplayParams dp = vi.dp;
+    if (paintLive) {
+        const float a = s["color"][3].get<float>();
+        for (int k = 0; k < 3; ++k) dp.paintRGB[k] = s["color"][k].get<float>() * a;
+        dp.paint = 1;
+        ca = 1;  // (the vertex alpha is the coverage x opacity: the shader does the rest)
+    } else if (tool == "paint" && s.contains("color") && s["color"].is_array() && s["color"].size() >= 4) {
         cr = std::clamp(s["color"][0].get<float>(), 0.f, 1.f), cg = std::clamp(s["color"][1].get<float>(), 0.f, 1.f);
         cb = std::clamp(s["color"][2].get<float>(), 0.f, 1.f), ca = std::clamp(s["color"][3].get<float>(), 0.f, 1.f);
     } else if (tool == "burn") {
@@ -549,7 +560,7 @@ void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, cons
         ca = 1;
     }
     const ImVec2 white = ImGui::GetDrawListSharedData()->TexUvWhitePixel;
-    if (textured) viewerBeginDisplay(dl, vi.tex, vi.dp);
+    if (textured) viewerBeginDisplay(dl, vi.tex, dp);
     for (int j = 0; j + 1 < H; ++j)
         for (int i = 0; i + 1 < W; ++i) {
             const float c00 = at(i, j), c10 = at(i + 1, j), c11 = at(i + 1, j + 1), c01 = at(i, j + 1);
@@ -1415,7 +1426,7 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
     // click picks the group's tool; holding it, right-clicking it or clicking its corner arrow
     // opens the group's menu.
     bool overToolbar = false;
-    if (!r.bare) {  // (Q hid the overlays while painting: no toolbar, just the brush)
+    {  // (stays with Q's overlays hidden while painting, #20: the tools stay to hand, the strokes go)
         static int menuGroup = -1;
         static ImVec2 menuAt;
         std::vector<int> groups = {0, 1, 2};
@@ -2987,11 +2998,13 @@ void drawRotoToolbar(App& app, UiState& ui) {
             label("from");
             ImGui::SetNextItemWidth(52);
             if (kit::beginComboFlat("##csrc", src.c_str())) {
-                for (const char* o : {"bg", "bg1"})
+                for (const char* o : {"fg", "bg", "bg1"})
                     if (ImGui::Selectable(o, src == o)) src = o;
                 ImGui::EndCombo();
             }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("the input it takes pixels from");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("where it takes pixels from: fg, the painted picture (bg with the strokes under it, as the viewer\n"
+                                  "shows it); bg or bg1, that input as it comes in");
             ImGui::SameLine();
             label(r.cloneTimeAbsolute ? "frame" : "frame offset");
             ImGui::SetNextItemWidth(46);
@@ -4457,7 +4470,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
             const std::string src = s.value("source", std::string(tool == "reveal" ? "bg1" : "bg"));
             ImGui::SetNextItemWidth(90);
             if (kit::beginComboFlat("##csource", src.c_str())) {
-                for (const char* o : {"bg", "bg1"})
+                for (const char* o : {"fg", "bg", "bg1"})
                     if (ImGui::Selectable(o, src == o)) {
                         app.checkpoint();
                         itemSet("source", o);

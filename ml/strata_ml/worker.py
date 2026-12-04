@@ -172,6 +172,12 @@ class Worker:
         for _, n in sorted(names):
             jobdir = job_dir(self.home, n)
             if os.path.exists(os.path.join(jobdir, "job.json")):
+                # take it off the queue (a rename only one worker can win), so two workers sharing the ML
+                # home never run the same job at once (#152)
+                try:
+                    os.replace(os.path.join(q, n), os.path.join(q, ".taken." + n))
+                except OSError:
+                    continue
                 return n
             try:  # a stale queue entry
                 os.remove(os.path.join(q, n))
@@ -209,10 +215,11 @@ class Worker:
         finally:
             with self.lock:
                 self.current = None
-            try:
-                os.remove(os.path.join(self.home, "queue", key))
-            except OSError:
-                pass
+            for n in (key, ".taken." + key):
+                try:
+                    os.remove(os.path.join(self.home, "queue", n))
+                except OSError:
+                    pass
             ctx.close()
             from .device import empty_cache
             empty_cache()
@@ -277,6 +284,37 @@ class Worker:
                 pass
 
 
+_instance_lock = None  # held open for the worker's whole life; the OS lets go when the process ends
+
+
+def single_instance(home):
+    """Take this machine's lock for the ML home. False when another worker on this machine holds it (#152: two
+    workers fought over the GPU when Start was pressed while one was still loading). The lock file lives in
+    this machine's temp folder, so a worker on another machine sharing the ML home still runs."""
+    global _instance_lock
+    import hashlib
+    import tempfile
+    tag = hashlib.sha1(os.path.normcase(os.path.abspath(home)).encode("utf-8")).hexdigest()[:16]
+    path = os.path.join(tempfile.gettempdir(), f"welder-ml-worker-{tag}.lock")
+    try:
+        f = open(path, "a+")
+    except OSError:
+        return True  # (no lock file possible: run, as before)
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        return False
+    _instance_lock = f
+    return True
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Welder ML worker")
     ap.add_argument("--home", default=os.environ.get("STRATA_ML_HOME") or default_home())
@@ -293,6 +331,9 @@ def main(argv=None):
     # offline mode (airgapped machines) keeps everything off the network.
     from .util import apply_vram_limit, setup_environment
     off = setup_environment(a.home)
+    if not a.once and not single_instance(a.home):
+        print("another Welder ML worker is already running for this ML home: exiting", flush=True)
+        return
     load_tasks()
     w = Worker(a.home)
     w.started_by_welder = a.started_by_welder
@@ -301,8 +342,11 @@ def main(argv=None):
     if cap:
         w.packages["vram_limit_gb"] = cap
     if a.once:
-        while w.next_job():
-            w.run_job(w.next_job())
+        while True:
+            key = w.next_job()
+            if not key:
+                break
+            w.run_job(key)
         return
     w.loop()
 

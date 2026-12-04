@@ -19,6 +19,8 @@ struct DisplayParams {
     int channel = 0;     // 0 RGBA, 1 R, 2 G, 3 B, 4 A, 5 luminance
     int matte = 0;       // 1: alpha drawn as a red overlay (M)
     int raw = 0;         // 1: the RGB is data (a matte): no display transform, like the alpha channel always
+    int paint = 0;       // 1: a paint stroke's preview, paintRGB blended over the picture by the vertex alpha
+    float paintRGB[3] = {0, 0, 0};
     // OCIO display transform (working space -> display / view); null: plain sRGB encode
     std::shared_ptr<const color::GpuShader> ocio;
 };

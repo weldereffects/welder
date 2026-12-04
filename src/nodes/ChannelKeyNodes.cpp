@@ -64,6 +64,8 @@ void writeMatte(float* o, const int* ch, float m, const std::string& mode) {
 // edge; each part can be switched off. output: alpha (the picture kept), matte, or highlight.
 class QualifierNode : public Node {
 public:
+    int maxInputs() const override { return 3; }
+    std::string inputLabel(int i) const override { return i == 0 ? "" : i == 1 ? "garbage" : "core"; }
     ChannelSet channels(Engine& e, double f) override { return plusRGBA(e.channels(input(0), f)); }
     void render(RenderArgs& a, Image& out) override {
         const double f = a.frame;
@@ -78,6 +80,7 @@ public:
         const float ls = (float)std::max(0.0, params.num("luma_soft", f, 0.1));
         const bool inv = params.flag("invert", false);
         const std::string mode = params.str("output", "alpha");
+        const HoldMattes holds = HoldMattes::of(a, input(1), input(2), a.region);
         const int n = out.nch();
         for (int y = a.region.y1; y < a.region.y2; ++y) {
             float* o = out.px(a.region.x1, y);
@@ -95,6 +98,7 @@ public:
                 if (useS) m *= rangeWeight(s, (float)sr[0], (float)sr[1], ss);
                 if (useL) m *= rangeWeight(l, (float)lr[0], (float)lr[1], ls);
                 if (inv) m = 1 - m;
+                if (holds.any()) m = holds.apply(m, x, y);
                 writeMatte(o, ch, m, mode);
             }
         }
@@ -106,6 +110,8 @@ public:
 // magenta 5), over saturation and over luma (0..1). Shape each curve to select.
 class CurveKeyerNode : public Node {
 public:
+    int maxInputs() const override { return 3; }
+    std::string inputLabel(int i) const override { return i == 0 ? "" : i == 1 ? "garbage" : "core"; }
     ChannelSet channels(Engine& e, double f) override { return plusRGBA(e.channels(input(0), f)); }
     void render(RenderArgs& a, Image& out) override {
         out.copyFrom(*a.fetch(input(0), a.region));
@@ -118,6 +124,7 @@ public:
         const bool flatL = lum.constant(1);
         const bool inv = params.flag("invert", false);
         const std::string mode = params.str("output", "alpha");
+        const HoldMattes holds = HoldMattes::of(a, input(1), input(2), a.region);
         const int n = out.nch();
         for (int y = a.region.y1; y < a.region.y2; ++y) {
             float* o = out.px(a.region.x1, y);
@@ -129,6 +136,7 @@ public:
                 float m = std::clamp((float)hue.eval(h / 60.0f), 0.0f, 1.0f) * std::clamp((float)sat.eval(s), 0.0f, 1.0f);
                 if (!flatL && m > 0) m *= std::clamp((float)lum.eval(std::clamp(l, 0.0f, 1.0f)), 0.0f, 1.0f);
                 if (inv) m = 1 - m;
+                if (holds.any()) m = holds.apply(m, x, y);
                 writeMatte(o, ch, m, mode);
             }
         }

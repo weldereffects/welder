@@ -84,7 +84,8 @@ struct WorkerInfo {
 WorkerInfo workerInfo();
 // Start the worker in the background (no console window). False + reason if it can't.
 bool launchWorker(std::string* err);
-void stopWorker();
+// Stop the worker after its current job; with cancelRunning, cancel that job too (the Stop button, quitting).
+void stopWorker(bool cancelRunning = false);
 // Make sure a worker that can run job `key` is (or will soon be) running: launches one when none is
 // online, and stops an idle one that doesn't know the job's task (a worker left running from an older
 // Welder, whose ml folder has since been replaced) so the next call launches the new code. Launches are

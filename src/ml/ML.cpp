@@ -3,6 +3,7 @@
 #include "../core/CacheDir.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -614,7 +615,13 @@ WorkerInfo workerInfo() {
     return w;
 }
 
+// When this Welder last started a worker: one that is still loading hasn't written a heartbeat yet, so
+// without this a second press of Start (or Generate) started a second worker (#152). The worker also
+// refuses to run twice (worker.lock).
+static std::atomic<double> gLastLaunch{-1e9};
+
 bool launchWorker(std::string* err) {
+    if (nowSeconds() - gLastLaunch.load() < 60 && !workerInfo().online) return true;  // still starting
     std::string pkg = packageDir();
     if (pkg.empty()) {
         if (err) *err = "the ml folder (strata_ml_worker.py) is missing next to Welder";
@@ -629,6 +636,7 @@ bool launchWorker(std::string* err) {
     std::error_code ec;
     fs::create_directories(P(h), ec);
     writeModelDirs();
+    gLastLaunch = nowSeconds();
     std::string script = S(P(pkg) / "strata_ml_worker.py");
     std::string log = S(P(h) / "worker.log");
 #ifdef _WIN32
@@ -639,8 +647,14 @@ bool launchWorker(std::string* err) {
 #endif
 }
 
-void stopWorker() {
-    std::ofstream f(P(home()) / "stop");
+void stopWorker(bool cancelRunning) {
+    {
+        std::ofstream f(P(home()) / "stop");
+    }
+    if (!cancelRunning) return;
+    // the worker reads "stop" between jobs: cancel the one it's running so it gets there
+    const WorkerInfo w = workerInfo();
+    if (!w.job.empty()) cancelJob(w.job);
 }
 
 
@@ -808,7 +822,13 @@ void releaseWorker() {
     }
     if (others) return;
     const WorkerInfo w = workerInfo();
-    if (w.online && w.startedByWelder) stopWorker();  // (one started by hand, e.g. on another machine, keeps running)
+    if (!w.online || !w.startedByWelder) return;  // (one started by hand, e.g. on another machine, keeps running)
+    stopWorker(true);
+    // a job holds the GPU until it ends: give it a few seconds to stop at its next check, then end the
+    // process, so nothing keeps working on the GPU after Welder has closed (#152)
+    for (int i = 0; i < 40 && workerInfo().online; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    const WorkerInfo after = workerInfo();
+    if (after.online && after.pid == w.pid) killWorkerProcess(w.pid);
 }
 
 bool ensureWorkerFor(const std::string& key, std::string* err) {
@@ -823,6 +843,7 @@ bool ensureWorkerFor(const std::string& key, std::string* err) {
     if (w.online && w.job.empty() && w.loopAge > 45 && now - lastLaunch > 60) {
         killWorkerProcess(w.pid);
         lastLaunch = now;
+        gLastLaunch = -1e9;
         return launchWorker(err);
     }
     if (w.online) {
@@ -830,6 +851,7 @@ bool ensureWorkerFor(const std::string& key, std::string* err) {
             stopWorker();
             lastStop = now;
             lastLaunch = -1e9;  // relaunch as soon as it has gone
+            gLastLaunch = -1e9;
         }
         return true;
     }

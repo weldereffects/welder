@@ -1187,7 +1187,11 @@ void curvesKnob(Ctx& c, const KnobDef& k, float avail) {
         json working;
         std::set<std::string> hidden;
         bool big = false;  // double-click off the curve: the graph enlarged
-        double addedAt = -1;  // a click off the curve added a point then (a double-click there takes it back)
+        std::set<int> pick;  // the selected curve's selected points (#166: several move together)
+        bool boxing = false;  // a drag off the curve: a box selecting the points in it
+        ImVec2 boxFrom;
+        json dragFrom;  // the points as the drag started
+        ImVec2 mouseFrom;
     };
     static std::map<std::string, State> states;
     State& stt = states[c.node->name + "/" + k.name];
@@ -1226,7 +1230,10 @@ void curvesKnob(Ctx& c, const KnobDef& k, float avail) {
         }
         ImGui::SameLine();
         ImGui::PushStyleColor(ImGuiCol_Text, curveColour(n));
-        if (ImGui::Selectable(n.c_str(), stt.sel == n, 0, ImVec2(listW - 30, 0))) stt.sel = n;
+        if (ImGui::Selectable(n.c_str(), stt.sel == n, 0, ImVec2(listW - 30, 0)) && stt.sel != n) {
+            stt.sel = n;
+            stt.pick.clear();
+        }
         ImGui::PopStyleColor();
         ImGui::PopID();
     }
@@ -1301,8 +1308,17 @@ void curvesKnob(Ctx& c, const KnobDef& k, float avail) {
             if (i) dl->AddLine(prev, s, col, selected ? 2.0f : 1.0f);
             prev = s;
         }
-        if (selected)
-            for (auto& [x, y] : cv.pts) dl->AddCircleFilled(toS(x, y), 4, col);
+        if (selected)  // the points: smooth round, cusp square, flat a diamond; the picked ones ringed
+            for (int i = 0; i < (int)cv.pts.size(); ++i) {
+                const ImVec2 q = toS(cv.pts[i].first, cv.pts[i].second);
+                const int kd = cv.kind(i);
+                const bool on = stt.pick.count(i) > 0;
+                const ImU32 fill = on ? IM_COL32(255, 255, 255, 255) : col;
+                if (kd == kCurveCusp) dl->AddRectFilled(ImVec2(q.x - 3.5f, q.y - 3.5f), ImVec2(q.x + 3.5f, q.y + 3.5f), fill);
+                else if (kd == kCurveFlat) dl->AddQuadFilled(ImVec2(q.x, q.y - 5), ImVec2(q.x + 5, q.y), ImVec2(q.x, q.y + 5), ImVec2(q.x - 5, q.y), fill);
+                else dl->AddCircleFilled(q, 4, fill);
+                if (on) dl->AddCircle(q, 7, IM_COL32(255, 255, 255, 200), 0, 1.5f);
+            }
     };
     dl->PushClipRect(p0, ImVec2(p0.x + w, p0.y + h), true);
     for (auto& n : k.options)
@@ -1310,14 +1326,21 @@ void curvesKnob(Ctx& c, const KnobDef& k, float avail) {
     if (!stt.sel.empty()) drawCurve(stt.sel, true);
     dl->PopClipRect();
     dl->AddRect(p0, ImVec2(p0.x + w, p0.y + h), IM_COL32(15, 15, 15, 255));
-    ImGui::InvisibleButton("##graph", ImVec2(w, h));
+    ImGui::InvisibleButton("##graph", ImVec2(w, h), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
     const ImVec2 m = ImGui::GetIO().MousePos;
+    const bool shift = ImGui::GetIO().KeyShift, ctrl = ImGui::GetIO().KeyCtrl;
     json pts = curveOf(stt.sel);
+    auto px = [&](const json& p) { return p[0].get<double>(); };
+    auto py = [&](const json& p) { return p[1].get<double>(); };
+    auto byX = [](const json& a, const json& b) { return a[0].get<double>() < b[0].get<double>(); };
+    std::sort(pts.begin(), pts.end(), byX);
+    for (auto it = stt.pick.begin(); it != stt.pick.end();)  // (points gone: undo, reset)
+        it = *it < (int)pts.size() ? std::next(it) : stt.pick.erase(it);
     auto nearest = [&]() {
         int best = -1;
         float bd = 8 * 8;
         for (int i = 0; i < (int)pts.size(); ++i) {
-            ImVec2 s = toS(pts[i][0].get<double>(), pts[i][1].get<double>());
+            ImVec2 s = toS(px(pts[i]), py(pts[i]));
             float d = (s.x - m.x) * (s.x - m.x) + (s.y - m.y) * (s.y - m.y);
             if (d < bd) bd = d, best = i;
         }
@@ -1333,69 +1356,167 @@ void curvesKnob(Ctx& c, const KnobDef& k, float avail) {
             j[s] = np;
         });
     };
-    if (ImGui::IsItemHovered()) ImGui::SetItemTooltip("click: add a point, drag: move, double-click a point: delete it,\ndouble-click elsewhere: %s the graph", stt.big ? "shrink" : "enlarge");
-    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) {
+    auto removePicked = [&]() {
+        if (stt.pick.empty() || pts.size() - stt.pick.size() < 1) return;
+        c.app.checkpoint();
+        json np = json::array();
+        for (int i = 0; i < (int)pts.size(); ++i)
+            if (!stt.pick.count(i)) np.push_back(pts[i]);
+        stt.pick.clear();
+        pts = np;
+        commit(np);
+    };
+    auto setKind = [&](int kind) {
+        if (stt.pick.empty()) return;
+        c.app.checkpoint();
+        json np = pts;
+        for (int i : stt.pick) {
+            json q = json::array({px(np[i]), py(np[i])});
+            if (kind != kCurveSmooth) q.push_back(curvePointKindName(kind));
+            np[i] = q;
+        }
+        pts = np;
+        commit(np);
+    };
+    const bool hov = ImGui::IsItemHovered();
+    if (hov) ImGui::SetItemTooltip("%s  click a point: pick it, Shift+click: add / take it out, drag off the curve: box-pick\n"
+                                   "click on the curve: add a point there, Ctrl+click: add one where you click\n"
+                                   "drag: move the picked points (Shift: sideways, Ctrl: up / down only)\n"
+                                   "double-click a point or Delete: remove, right-click: smooth / cusp / flat\n"
+                                   "double-click elsewhere: %s the graph",
+                                   stt.sel.c_str(), stt.big ? "shrink" : "enlarge");
+    if (hov && ImGui::IsMouseDoubleClicked(0)) {
         int i = nearest();
-        if (i < 0 || ImGui::GetTime() - stt.addedAt < 0.6) stt.big = !stt.big;  // off the curve: enlarge / shrink
-        stt.addedAt = -1;
-        if (i >= 0 && pts.size() > 1) {
-            c.app.checkpoint();
-            pts.erase(pts.begin() + i);
-            commit(pts);
+        if (i < 0) stt.big = !stt.big;  // off the curve: enlarge / shrink
+        else if (pts.size() > 1) {
+            if (!stt.pick.count(i)) stt.pick = {i};
+            removePicked();
         }
         stt.drag = -1;
         stt.dragging = false;
-    } else if (ImGui::IsItemActivated()) {
+        stt.boxing = false;
+    } else if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(0)) {
         int i = nearest();
-        c.app.checkpoint();
-        if (i < 0) {  // a new point on the curve (or where clicked, away from it)
+        if (i >= 0) {
+            if (shift) {
+                if (!stt.pick.erase(i)) stt.pick.insert(i);
+            } else if (!stt.pick.count(i)) stt.pick = {i};
+        } else {
             double x, y;
             fromS(m, x, y);
             LookupCurve cv = LookupCurve::fromJson(pts, {}, period);
             const double cy = cv.pts.empty() ? x : cv.eval(x);
-            if (std::fabs(toS(x, cy).y - m.y) < 10) y = cy;
-            else stt.addedAt = ImGui::GetTime();
-            pts.push_back(json::array({x, y}));
-            commit(pts);
-            std::sort(pts.begin(), pts.end(), [](const json& a, const json& b) { return a[0].get<double>() < b[0].get<double>(); });
-            for (int q = 0; q < (int)pts.size(); ++q)
-                if (pts[q][0].get<double>() == x) i = q;
+            const bool onCurve = std::fabs(toS(x, cy).y - m.y) < 8;
+            if (onCurve || ctrl) {  // a new point: on the curve, or with Ctrl where clicked
+                c.app.checkpoint();
+                if (onCurve) y = cy;
+                pts.push_back(json::array({x, y}));
+                std::sort(pts.begin(), pts.end(), byX);
+                commit(pts);
+                for (int q = 0; q < (int)pts.size(); ++q)
+                    if (px(pts[q]) == x) i = q;
+                stt.pick = {i};
+            } else {  // a box picking the points inside it
+                stt.boxing = true;
+                stt.boxFrom = m;
+                if (!shift) stt.pick.clear();
+            }
         }
-        stt.drag = i;
-        stt.dragging = true;
-        stt.working = val;
-        stt.working[stt.sel] = pts;
+        if (i >= 0 && stt.pick.count(i)) {
+            c.app.checkpoint();
+            stt.drag = i;
+            stt.dragging = true;
+            stt.dragFrom = pts;
+            stt.mouseFrom = m;
+            stt.working = val;
+            stt.working[stt.sel] = pts;
+        }
+    }
+    if (ImGui::IsItemActive() && stt.boxing) {
+        const ImVec2 a(std::min(stt.boxFrom.x, m.x), std::min(stt.boxFrom.y, m.y)), b(std::max(stt.boxFrom.x, m.x), std::max(stt.boxFrom.y, m.y));
+        dl->AddRectFilled(a, b, IM_COL32(120, 160, 230, 40));
+        dl->AddRect(a, b, IM_COL32(120, 160, 230, 160));
     }
     if (ImGui::IsItemActive() && stt.dragging && stt.drag >= 0 && ImGui::IsMouseDragging(0, 0)) {
-        json wp = stt.working[stt.sel];
-        if (stt.drag < (int)wp.size()) {
-            double x, y;
-            fromS(m, x, y);
-            // stay between the neighbours
-            const double lo = stt.drag > 0 ? wp[stt.drag - 1][0].get<double>() + 1e-4 : (period > 0 ? k.lo : -1e9);
-            const double hi = stt.drag + 1 < (int)wp.size() ? wp[stt.drag + 1][0].get<double>() - 1e-4 : (period > 0 ? k.hi : 1e9);
-            x = std::clamp(x, lo, hi);
-            if (ImGui::GetIO().KeyShift) y = wp[stt.drag][1].get<double>();  // shift: sideways only
-            if (ImGui::GetIO().KeyCtrl) x = wp[stt.drag][0].get<double>();   // ctrl: up and down only
-            wp[stt.drag] = json::array({x, y});
-            stt.working[stt.sel] = wp;
-            std::string s = stt.sel;
-            json def = k.def;
-            change(c, k.name, [s, wp, def](json& j) {
-                if (!j.is_object()) j = def.is_object() ? def : json::object();
-                j[s] = wp;
-            });
+        const json& from = stt.dragFrom;
+        double x0, y0, x1, y1;
+        fromS(stt.mouseFrom, x0, y0);
+        fromS(m, x1, y1);
+        double dx = shift && !ctrl ? x1 - x0 : ctrl ? 0.0 : x1 - x0, dy = shift && !ctrl ? 0.0 : y1 - y0;
+        // the picked points move together, kept between the points that stay put
+        const int n = (int)from.size();
+        for (int i : stt.pick) {
+            if (i >= n) continue;
+            int l = i - 1, r = i + 1;
+            while (l >= 0 && stt.pick.count(l)) --l;
+            while (r < n && stt.pick.count(r)) ++r;
+            const double lo = l >= 0 ? px(from[l]) + 1e-4 : (period > 0 ? k.lo : -1e9);
+            const double hi = r < n ? px(from[r]) - 1e-4 : (period > 0 ? k.hi : 1e9);
+            dx = std::clamp(dx, lo - px(from[i]), hi - px(from[i]));
         }
+        json wp = from;
+        for (int i : stt.pick)
+            if (i < n) {
+                wp[i][0] = px(from[i]) + dx;
+                wp[i][1] = py(from[i]) + dy;
+            }
+        stt.working[stt.sel] = wp;
+        std::string s = stt.sel;
+        json def = k.def;
+        change(c, k.name, [s, wp, def](json& j) {
+            if (!j.is_object()) j = def.is_object() ? def : json::object();
+            j[s] = wp;
+        });
     }
     if (ImGui::IsItemDeactivated()) {
+        if (stt.boxing) {
+            const ImVec2 a(std::min(stt.boxFrom.x, m.x), std::min(stt.boxFrom.y, m.y)), b(std::max(stt.boxFrom.x, m.x), std::max(stt.boxFrom.y, m.y));
+            for (int i = 0; i < (int)pts.size(); ++i) {
+                const ImVec2 q = toS(px(pts[i]), py(pts[i]));
+                if (q.x >= a.x && q.x <= b.x && q.y >= a.y && q.y <= b.y) stt.pick.insert(i);
+            }
+        }
+        stt.boxing = false;
         stt.dragging = false;
         stt.drag = -1;
     }
-    if (ImGui::IsItemHovered()) {
+    if (hov && (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace)) && !ImGui::GetIO().WantTextInput)
+        removePicked();
+    if (hov && ImGui::IsKeyPressed(ImGuiKey_A) && ctrl) {
+        stt.pick.clear();
+        for (int i = 0; i < (int)pts.size(); ++i) stt.pick.insert(i);
+    }
+    // right-click: how the curve passes through the picked points
+    const std::string menuId = "##curvemenu" + k.name;
+    if (hov && ImGui::IsMouseClicked(1)) {
+        const int i = nearest();
+        if (i >= 0 && !stt.pick.count(i)) stt.pick = {i};
+        ImGui::OpenPopup(menuId.c_str());
+    }
+    if (ImGui::BeginPopup(menuId.c_str())) {
+        const bool any = !stt.pick.empty();
+        ImGui::TextDisabled("%zu point%s picked", stt.pick.size(), stt.pick.size() == 1 ? "" : "s");
+        if (ImGui::MenuItem("smooth", nullptr, false, any)) setKind(kCurveSmooth);
+        if (ImGui::MenuItem("cusp (corner)", nullptr, false, any)) setKind(kCurveCusp);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("The curve runs straight into the point from each side");
+        if (ImGui::MenuItem("flat", nullptr, false, any)) setKind(kCurveFlat);
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Level through the point: the edge of a plateau, with no overshoot");
+        ImGui::Separator();
+        if (ImGui::MenuItem("delete", "Del", false, any && pts.size() > stt.pick.size())) removePicked();
+        if (ImGui::MenuItem("pick all", "Ctrl+A")) {
+            stt.pick.clear();
+            for (int i = 0; i < (int)pts.size(); ++i) stt.pick.insert(i);
+        }
+        ImGui::EndPopup();
+    }
+    if (hov && !stt.dragging && !stt.boxing) {
         double x, y;
         fromS(m, x, y);
-        ImGui::SetTooltip("%s  x %.3f  y %.3f\nclick: add / drag a point, double-click: delete\nshift-drag: sideways, ctrl-drag: up / down",
-                          stt.sel.c_str(), x, y);
+        ImGui::SetTooltip("%s  x %.3f  y %.3f\nclick a point: pick, Shift+click: add to the pick, drag off the curve: box-pick\n"
+                          "click on the curve: add a point (Ctrl+click: anywhere), drag: move the picked points\n"
+                          "Shift-drag: sideways, Ctrl-drag: up / down, Delete or double-click: remove\n"
+                          "right-click: smooth / cusp / flat, double-click off the curve: %s the graph",
+                          stt.sel.c_str(), x, y, stt.big ? "shrink" : "enlarge");
     }
     (void)avail;
 }
@@ -3915,16 +4036,6 @@ static void nodePanelBody(App& app, UiState& ui, Node* n, bool* keepOpen) {
             shown.insert("input_first");
             shown.insert("input_last");
         }
-        for (auto& k : def->knobs) {
-            if (k.type != Knob::Divider) shown.insert(k.name);
-            if (k.type == Knob::Channels) shown.insert(k.name + "_off");  // Merge's A / B channel boxes
-        }
-        drawKnobs(c, *def, mainTabKey);
-        if (n->type == "Group") groupPanel(c, shown);
-        if (mlnodes::isML(n)) {
-            drawMLPanel(app, ui, n);
-            shown.insert("ml");
-        }
         auto modeButton = [&](const char* label, const char* mode, const char* tip) {
             PickerState& pk = ui.picker;
             bool on = pk.active && pk.node == n->name && pk.mode == mode;
@@ -3942,11 +4053,22 @@ static void nodePanelBody(App& app, UiState& ui, Node* n, bool* keepOpen) {
             if (on) ImGui::PopStyleColor();
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", tip);
         };
-        if (n->type == "Qualifier" || n->type == "CurveKeyer") {  // #166: a starting point from the picture
-            ImGui::Separator();
+        // #166: a starting point from the picture, at the top where keying starts
+        if (n->type == "Qualifier" || n->type == "CurveKeyer") {
             modeButton("sample colour", "keyer sample",
                        "Drag a box (or click) in the viewer over the colour to key: sets the hue, saturation and luma\n"
                        "ranges from what's in it. Shift+drag adds more to them. Esc stops.");
+            ImGui::Separator();
+        }
+        for (auto& k : def->knobs) {
+            if (k.type != Knob::Divider) shown.insert(k.name);
+            if (k.type == Knob::Channels) shown.insert(k.name + "_off");  // Merge's A / B channel boxes
+        }
+        drawKnobs(c, *def, mainTabKey);
+        if (n->type == "Group") groupPanel(c, shown);
+        if (mlnodes::isML(n)) {
+            drawMLPanel(app, ui, n);
+            shown.insert("ml");
         }
         if (n->type == "ZDefocus") {
             ImGui::Separator();
