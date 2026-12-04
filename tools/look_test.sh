@@ -51,4 +51,17 @@ ok "switching theme resets the look" 'echo "$out" | grep "look " | sed -n 2p | g
 ok "the preset loads back exactly" '[ "$(echo "$out" | grep "look " | sed -n 1p)" = "$(echo "$out" | grep "look " | sed -n 3p)" ]'
 ok "deleted, it's gone" 'echo "$out" | grep -q "lookpreset load Mine test 0"'
 
+# the new tile styles round-trip, and every Preferences page draws (the left-hand list, 0-11)
+out=$(run 'lookjson={"tiles":"outline"};lookprint;lookjson={"tiles":"underline"};lookprint' tiles)
+ok "outline and underline tiles stick" \
+   'echo "$out" | grep "look " | sed -n 1p | grep -q "\"tiles\":\"outline\"" && echo "$out" | grep "look " | sed -n 2p | grep -q "\"tiles\":\"underline\""'
+ok "the two-row viewer toolbar is every theme's default" 'echo "$out" | grep "look " | sed -n 1p | grep -q "\"viewer_rows\":true"'
+pages_ok=1
+for pg in 0 1 2 3 4 5 6 7 8 9 10 11; do
+  run "prefs=$pg" "prefs$pg" >/dev/null
+  [ -s "$WORK/shot.png" ] || pages_ok=0
+  rm -f "$WORK/shot.png"
+done
+ok "every Preferences page draws" '[ $pages_ok = 1 ]'
+
 exit $fail
