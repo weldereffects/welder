@@ -803,7 +803,14 @@ struct Shortcut {
 };
 const std::vector<Shortcut>& shortcuts();
 // Help > Keyboard Shortcuts: every key, and changing them (Keymap.h).
-void drawShortcutsWindow(App& app, UiState& ui);
+void drawShortcutsWindow(App& app, UiState& ui);  // opens Preferences on the Keyboard and mouse page
+void drawShortcutsEditor(App& app, UiState& ui);  // that page (Keymap.cpp)
+bool shortcutsTakingKeys();                       // a key being recorded (Esc is the editor's, this frame)
+void shortcutsStopRecording();
+constexpr int kPrefsKeysPage = 2;                 // UiState::prefsTab for Keyboard and mouse
+// A box with a title bar around a group of settings (Preferences). Boxes don't nest.
+void prefsBox(const char* title);
+void prefsBoxEnd();
 void handleHotkeys(App& app, UiState& ui);
 void openFileDialog(UiState& ui, const std::string& title, bool saving, std::vector<std::string> exts,
                     std::function<void(const std::string&)> onOk, const std::string& startDir = "");

@@ -64,4 +64,22 @@ for pg in 0 1 2 3 4 5 6 7 8 9 10 11; do
 done
 ok "every Preferences page draws" '[ $pages_ok = 1 ]'
 
+# no two widgets on a Preferences page share a label (ImGui: "conflicting ID")
+dups=$(python3 - "$ROOT/src/ui/Shell.cpp" <<'PY'
+import re, sys, collections
+s = open(sys.argv[1]).read()
+a, b = s.index("static void drawLookPrefs("), s.index("static void drawPreferences(")
+c = s.index("render dialog", b)
+pat = r'(?:RadioButton|radioB|radioS|Button|SmallButton|checkbox|Checkbox|InputText\w*|SliderFloat|BeginCombo|beginCombo\w*|colorEdit|InvisibleButton|ArrowButton|InputInt)\(\s*"([^"]*)"'
+pages = collections.defaultdict(str, {"colours": s[a:b]})
+parts = re.split(r"    if \(page == (\d+)\) \{", s[b:c])
+for i in range(1, len(parts), 2): pages[parts[i]] += parts[i + 1]
+for k, v in pages.items():
+    for lab, n in collections.Counter(re.findall(pat, v)).items():
+        if n > 1: print(k, lab)
+PY
+)
+out="$dups"
+ok "no duplicate widget labels on a Preferences page" '[ -z "$dups" ]'
+
 exit $fail

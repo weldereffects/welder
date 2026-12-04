@@ -1067,15 +1067,19 @@ static void drawDevMode(App& app, UiState& ui) {
     }
 }
 
-// Preferences' pages, in the list down its left side (UiState::prefsTab picks one: 1 is Colours).
-static const char* const kPrefsPages[] = {"Appearance", "Colours", "Keyboard and mouse", "Roto", "Edit mode", "Node Graph", "OFX",
-                                          "Autosave", "Python", "MCP server", "Updates", "Caches"};
+// Preferences' pages, in the list down its left side, with the number UiState::prefsTab picks them by
+// (1, the Colours page before it joined Appearance, opens Appearance).
+static const struct {
+    const char* name;
+    int id;
+} kPrefsPages[] = {{"Appearance", 0}, {"Keyboard and mouse", 2}, {"Roto", 3},       {"Edit mode", 4}, {"Node Graph", 5}, {"OFX", 6},
+                   {"Autosave", 7},   {"Python", 8},             {"MCP server", 9}, {"Updates", 10},  {"Caches", 11}};
 
 // A box with a title bar around a group of settings (Preferences). Boxes don't nest.
 static ImDrawListSplitter gPrefsSplit;
 static ImVec2 gPrefsBoxStart;
 static float gPrefsBoxW = 0;
-static void prefsBox(const char* title) {
+void prefsBox(const char* title) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     gPrefsBoxStart = ImGui::GetCursorScreenPos();
     gPrefsBoxW = ImGui::GetContentRegionAvail().x - 1;
@@ -1089,7 +1093,7 @@ static void prefsBox(const char* title) {
     ImGui::Indent(8);
     ImGui::PushItemWidth(-8);
 }
-static void prefsBoxEnd() {
+void prefsBoxEnd() {
     ImGui::PopItemWidth();
     ImGui::Unindent(8);
     ImGui::Dummy(ImVec2(0, 2));
@@ -1459,6 +1463,22 @@ static void drawLookPrefs(App& app, UiState& ui) {
                       "Floating property windows (double-click a node) open wide and tall enough for every knob, so Grade,\n"
                       "Merge, Transform and the like need no scrolling"))
         changed = true;
+    kit::rowLabel("UI scale", "Size of text, buttons and spacing. Automatic follows the display (HiDPI on Windows and Linux;\n"
+                              "on macOS a Retina display is already sharp at 100%). Takes effect the next time Welder starts.");
+    ImGui::SetNextItemWidth(fs * 12);
+    {
+        static const float kScales[] = {0, 0.75f, 0.85f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f};
+        auto label = [](float v) { return v <= 0 ? std::string("Automatic") : std::to_string((int)std::lround(v * 100)) + "%"; };
+        if (ImGui::BeginCombo("##uiscale", label(app.uiScaleSetting).c_str())) {
+            for (float v : kScales)
+                if (ImGui::Selectable(label(v).c_str(), std::fabs(v - app.uiScaleSetting) < 1e-3f)) {
+                    app.uiScaleSetting = v;
+                    app.saveSettings();
+                    app.message("UI scale: " + label(v) + " (takes effect when Welder restarts)");
+                }
+            ImGui::EndCombo();
+        }
+    }
     prefsBoxEnd();
 
     // ---- Node graph
@@ -1478,7 +1498,7 @@ static void drawLookPrefs(App& app, UiState& ui) {
     next();
     radioS("outline", l.tiles, "outline");
     kit::rowLabel("shape", "The node tiles' shape (time nodes keep their hexagon)");
-    radioS("rounded", l.shape, "rounded");
+    radioS("rounded##shape", l.shape, "rounded");
     next();
     radioS("square##shape", l.shape, "square");
     next();
@@ -1700,7 +1720,10 @@ static void drawPreferences(App& app, UiState& ui) {
         const ImVec2 vs = ImGui::GetMainViewport()->WorkSize;
         ImGui::SetNextWindowSize(ImVec2(std::min(fsz * 76, vs.x * 0.95f), std::min(fsz * 46, vs.y * 0.92f)), ImGuiCond_Appearing);
     }
-    if (!ImGui::BeginPopupModal("Preferences", nullptr)) return;
+    if (!ImGui::BeginPopupModal("Preferences", nullptr)) {
+        shortcutsStopRecording();
+        return;
+    }
     if (sizing.valid() && sizing.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         sizes = sizing.get();
         haveSizes = true;
@@ -1722,7 +1745,7 @@ static void drawPreferences(App& app, UiState& ui) {
     }
     static int page = 0;  // kPrefsPages
     if (ui.prefsTab >= 0) {
-        page = std::min(ui.prefsTab, (int)(sizeof kPrefsPages / sizeof kPrefsPages[0]) - 1);
+        page = ui.prefsTab == 1 ? 0 : std::min(ui.prefsTab, 11);
         ui.prefsTab = -1;
     }
     const float footH = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y * 2 + 6;
@@ -1730,82 +1753,22 @@ static void drawPreferences(App& app, UiState& ui) {
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::ColorConvertU32ToFloat4(theme().frame));
     ImGui::BeginChild("##prefs_nav", ImVec2(fsz * 10, -footH), ImGuiChildFlags_Borders);
     ImGui::PopStyleColor();
-    for (int i = 0; i < (int)(sizeof kPrefsPages / sizeof kPrefsPages[0]); ++i) {
+    for (auto& pg : kPrefsPages) {
         const ImVec2 p = ImGui::GetCursorScreenPos();
         const float w = ImGui::GetContentRegionAvail().x, h = ImGui::GetFrameHeight() + 4;
-        if (ImGui::InvisibleButton(kPrefsPages[i], ImVec2(w, h))) page = i;
+        if (ImGui::InvisibleButton(pg.name, ImVec2(w, h))) page = pg.id;
         ImDrawList* dl = ImGui::GetWindowDrawList();
-        const bool on = page == i, hot = ImGui::IsItemHovered();
+        const bool on = page == pg.id, hot = ImGui::IsItemHovered();
         if (on || hot) dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), on ? theme().card : (theme().card & 0x00FFFFFFu) | 0x80000000u);
         if (on) dl->AddRectFilled(p, ImVec2(p.x + 3, p.y + h), theme().accent);
-        dl->AddText(ImVec2(p.x + 10, p.y + (h - fsz) * 0.5f), on ? theme().value : theme().text, kPrefsPages[i]);
+        dl->AddText(ImVec2(p.x + 10, p.y + (h - fsz) * 0.5f), on ? theme().value : theme().text, pg.name);
     }
     ImGui::EndChild();
     ImGui::SameLine();
-    ImGui::BeginChild("##prefs_page", ImVec2(0, -footH), ImGuiChildFlags_None, page == 1 ? ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse : 0);
-    if (page == 1) drawLookPrefs(app, ui);
-    if (page == 0) {
-    prefsBox("Appearance");
-    kit::rowLabel("theme");
-    ImGui::SetNextItemWidth(260);
-    if (ImGui::BeginCombo("##theme", themeLabel(app.themeName).c_str())) {
-        for (auto& t : themeNames())
-            if (ImGui::Selectable(themeLabel(t).c_str(), t == app.themeName)) {
-                app.themeName = t;
-                app.themeChosen = true;
-                look() = builtinLook(t);  // the theme as it comes (Colours changes it from there)
-                if (t == "linux") app.newNodeOnA = true;  // (its feel: the selected node into A)
-                ui.pendingTheme = t;      // applied between frames
-                app.saveSettings();
-            }
-        ImGui::EndCombo();
-    }
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Graphite: neutral greys, amber accent (the default)\nForge: warm charcoal, orange accent\n"
-                          "Midnight: cool blue-black, teal accent\nNeutral: true mid grey, for judging colour\n"
-                          "Linux: flat grey, compact square panels, solid node colours, black pipes\n"
-                          "Colours (on the left) changes any part of it.");
-    kit::rowLabel("UI scale", "Size of text, buttons and spacing. Automatic follows the display (HiDPI on Windows and Linux;\n"
-                              "on macOS a Retina display is already sharp at 100%). Takes effect the next time Welder starts.");
-    ImGui::SetNextItemWidth(260);
-    {
-        static const float kScales[] = {0, 0.75f, 0.85f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f};
-        auto label = [](float v) { return v <= 0 ? std::string("Automatic") : std::to_string((int)std::lround(v * 100)) + "%"; };
-        if (ImGui::BeginCombo("##uiscale", label(app.uiScaleSetting).c_str())) {
-            for (float v : kScales)
-                if (ImGui::Selectable(label(v).c_str(), std::fabs(v - app.uiScaleSetting) < 1e-3f)) {
-                    app.uiScaleSetting = v;
-                    app.saveSettings();
-                    app.message("UI scale: " + label(v) + " (takes effect when Welder restarts)");
-                }
-            ImGui::EndCombo();
-        }
-    }
-    prefsBoxEnd();
-    }
-    if (page == 2) {
-    prefsBox("Keyboard and mouse");
-    {
-        kit::rowLabel("keys", "Every key can be changed in Help > Keyboard Shortcuts, which also has presets\n"
-                              "(Welder, Blender style, Maya style, your own) and imports / exports them as .json");
-        ImGui::SetNextItemWidth(260);
-        if (ImGui::BeginCombo("##keypreset", (keymap::presetName() + (keymap::presetModified() ? " (changed)" : "")).c_str())) {
-            for (auto& p : keymap::presets())
-                if (ImGui::Selectable(p.name.c_str(), p.name == keymap::presetName())) {
-                    std::string err;
-                    if (keymap::applyPreset(app, p.name, &err)) app.message("keys: " + p.name);
-                    else app.message("error: " + err);
-                }
-            ImGui::EndCombo();
-        }
-        ImGui::SameLine();
-        if (ImGui::Button("Keyboard Shortcuts...")) {
-            ImGui::CloseCurrentPopup();
-            ui.showShortcuts = true;
-        }
-    }
-    prefsBoxEnd();
-    }
+    ImGui::BeginChild("##prefs_page", ImVec2(0, -footH), ImGuiChildFlags_None, page == 0 || page == kPrefsKeysPage ? ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse : 0);
+    if (page == 0) drawLookPrefs(app, ui);  // Appearance: the theme and every colour and style choice (Look.h)
+    if (page != kPrefsKeysPage) shortcutsStopRecording();
+    if (page == kPrefsKeysPage) drawShortcutsEditor(app, ui);
     if (page == 3) {
     prefsBox("Roto");
     {
@@ -2279,7 +2242,7 @@ static void drawPreferences(App& app, UiState& ui) {
     // the footer: a hint on the left, OK / Cancel in the bottom-right corner
     ImGui::Separator();
     ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("%s", page == 1 ? "Changes preview live. Presets are saved as small .json files you can share."
+    ImGui::TextDisabled("%s", page == 0 ? "Changes preview live. Presets are saved as small .json files you can share."
                                         : "Changes apply as you make them. Cancel puts every setting back as it was.");
     const float bw = fsz * 5.5f;
     ImGui::SameLine(ImGui::GetContentRegionMax().x - bw * 2 - ImGui::GetStyle().ItemSpacing.x);
@@ -2287,7 +2250,8 @@ static void drawPreferences(App& app, UiState& ui) {
     ImGui::SameLine();
     bool cancel = ImGui::Button("Cancel", ImVec2(bw, 0));
     // Escape cancels, unless it's closing something on top (a colour picker, a menu) or leaving a field
-    if (ImGui::IsKeyPressed(ImGuiKey_Escape) && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::IsAnyItemActive())
+    if (ImGui::IsKeyPressed(ImGuiKey_Escape) && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::IsAnyItemActive() &&
+        !shortcutsTakingKeys())
         cancel = true;
     if (cancel) {
         if (!settingsSnap.empty()) {
