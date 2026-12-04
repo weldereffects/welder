@@ -34,14 +34,14 @@ updates per second.
 
 ## Download (public beta)
 
-**Welder 0.3.0** is the current public test build. Get it from the
+**Welder 0.3.1** is the current public test build. Get it from the
 [Releases page](https://github.com/weldereffects/welder/releases).
 
 | Platform | Download | Needs |
 |---|---|---|
-| Windows 10 / 11, x64 | `welder-0.3.0-win64.zip` (includes .nk import and the RIFE node) | an OpenGL 3.3 GPU; Vulkan for GPU nodes and RIFE |
-| Linux x86_64 | `welder-0.3.0-linux-x86_64.tar.gz` (includes the RIFE node) | glibc 2.28 or newer (Rocky / Alma / RHEL 8 and 9, Ubuntu 20.04, Debian 11 or later), X11 or XWayland |
-| macOS 11 or later | `welder-0.3.0-macos-arm64.zip` (Apple silicon) or `welder-0.3.0-macos-x86_64.zip` (Intel) | not signed yet: right-click Welder.app, **Open**, the first time |
+| Windows 10 / 11, x64 | `welder-0.3.1-win64.zip` (includes .nk import and the RIFE node) | an OpenGL 3.3 GPU; Vulkan for GPU nodes and RIFE |
+| Linux x86_64 | `welder-0.3.1-linux-x86_64.tar.gz` (includes the RIFE node) | glibc 2.28 or newer (Rocky / Alma / RHEL 8 and 9, Ubuntu 20.04, Debian 11 or later), X11 or XWayland |
+| macOS 11 or later | `welder-0.3.1-macos-arm64.zip` (Apple silicon) or `welder-0.3.1-macos-x86_64.zip` (Intel) | not signed yet: right-click Welder.app, **Open**, the first time |
 
 **Windows:** before unzipping, right-click the zip, Properties, tick **Unblock**, OK. The build
 isn't code-signed yet, so Windows may still say "Windows protected your PC": click **More info**,
@@ -58,7 +58,8 @@ check off in **Edit › Preferences › Updates**, or with `WELDER_NO_UPDATE_CHE
 
 **Dev mode:** to try a fix before it's released, **Edit › Preferences › Dev mode** installs the CI build
 of a pull request, of `main` or of a commit (Windows and Linux) into your Welder folder. It needs a
-GitHub token (a classic one with no scopes is enough), checks the download against GitHub's SHA-256,
+GitHub token that can read Actions builds (a fine-grained token with **Actions: Read-only** on
+`weldereffects/welder`, or a classic token with the `repo` scope; one with no scopes is refused), checks the download against GitHub's SHA-256,
 swaps in only the files that differ and keeps the originals; **Revert** puts them back.
 
 It's a beta: save often (it autosaves every 30 seconds and offers to recover after a crash) and

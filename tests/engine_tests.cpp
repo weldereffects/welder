@@ -34,6 +34,7 @@
 #include "io/RasterIO.h"
 #include "nodes/NodeUtils.h"
 #include "nodes/Sample.h"
+#include "nodes/Curves.h"
 #include "nodes/Roto.h"
 #include "nodes/TrackMaskScene.h"
 #include "nodes/MaskCombine.h"
@@ -357,6 +358,11 @@ int main(int argc, char** argv) {
               "https://blob.example/x?sig=1");
         CHECK(devmode::redirectLocation("HTTP/2 200\r\nlocation: https://x\r\n\r\n").empty());
         CHECK(devmode::redirectLocation("HTTP/1.1 401 Unauthorized\r\n\r\n").empty());
+        // a classic token without scopes: say which token is needed
+        const std::string refusal = devmode::downloadRefusal("You must have the actions scope to download artifacts.", true);
+        CHECK(refusal.find("Actions: Read-only") != std::string::npos && refusal.find("repo scope") != std::string::npos);
+        CHECK(devmode::downloadRefusal("Not Found", false).find("Not Found") != std::string::npos);
+        CHECK(std::string(devmode::kNewTokenPage).find("actions=read") != std::string::npos);
     });
 
     test("dev mode: swapping files in, stacking dev builds, reverting", [] {
@@ -2322,6 +2328,26 @@ int main(int argc, char** argv) {
         CHECK(e.dod(c->find("K"), 1) == Box(5, 4, 20, 15));
     });
 
+    test("render scale: ImageGen's size follows the proxy, Match Input stays full size (#152)", [] {
+        auto c = comp(json::array({
+            {{"name", "C"}, {"type", "Constant"}, {"params", {{"color", {1, 1, 1, 1}}}}},
+            {{"name", "Gen"}, {"type", "ImageGen"}, {"inputs", {"C"}}, {"params", {{"width", 2048}, {"height", 2048}}}},
+        }));
+        auto* g = dynamic_cast<imagegen::ImageGenNode*>(c->find("Gen"));
+        CHECK(g != nullptr);
+        if (!g) return;
+        Engine e;
+        CHECK(g->format(e, 1).width == 2048 && g->format(e, 1).height == 2048);
+        e.setScale(0.5);
+        CHECK(g->format(e, 1).width == 1024 && g->format(e, 1).height == 1024);
+        CHECK(e.dod(g, 1) == Box(0, 0, 1024, 1024));
+        c->format.width = 1280;  // a 1280x720 plate: 640x360 at half scale
+        c->format.height = 720;
+        CHECK(c->find("C")->format(e, 1).width == 640);
+        CHECK(g->matchInput(e));
+        CHECK(g->params.num("width", 0, 0) == 1280 && g->params.num("height", 0, 0) == 720);
+    });
+
     test("render scale: proxy renders match the full render downsampled", [] {
         auto c = comp(json::array({
             {{"name", "R"}, {"type", "Radial"}, {"params", {{"center", {30, 20}}, {"radius", 14}, {"softness", 0.8}}}},
@@ -3199,6 +3225,21 @@ int main(int argc, char** argv) {
         CHECK(ct["max"][0].get<double>() == 30.5);
     });
 
+    test("Markup: a note with a frame shows on that frame only (#166)", [] {
+        json items = json::array({
+            {{"name", "Box1"}, {"kind", "box"}, {"rect", {10, 10, 30, 30}}, {"fill", true}, {"color", {1, 0, 0, 1}}, {"frame", 3}},
+            {{"name", "Box2"}, {"kind", "box"}, {"rect", {34, 10, 54, 30}}, {"fill", true}, {"color", {0, 1, 0, 1}}},
+        });
+        auto c = comp(json::array({
+            {{"name", "Bg"}, {"type", "Constant"}, {"params", {{"color", {0.2, 0.2, 0.2, 1}}}}},
+            {{"name", "M"}, {"type", "Markup"}, {"inputs", {"Bg"}}, {"params", {{"items", items}}}},
+        }));
+        CHECK_NEAR(px(render(*c, "M", 3), 20, 20, "R"), 1, 1e-4);    // on its frame
+        CHECK_NEAR(px(render(*c, "M", 4), 20, 20, "R"), 0.2, 1e-4);  // not on the next
+        CHECK_NEAR(px(render(*c, "M", 4), 44, 20, "G"), 1, 1e-4);    // the other one: every frame
+        CHECK(markup::onFrame(items[0], 3.2) && !markup::onFrame(items[0], 4) && markup::onFrame(items[1], 99));
+    });
+
     test("Markup: strokes, boxes, circles and text over the input; moving; half resolution", [] {
         json items = json::array({
             {{"name", "Stroke1"}, {"kind", "stroke"}, {"points", {{5, 10}, {30, 10}}}, {"width", 4}, {"color", {1, 0, 0, 1}}},
@@ -3343,6 +3384,68 @@ int main(int argc, char** argv) {
             CHECK(at(200, 200) > 0.99f);
             CHECK(at(60, 200) < 0.01f);
         }
+    });
+
+    test("roto: feather points have their own tangents (#147)", [] {
+        // a square feathered 20 px out at every point; the right edge's feather bent out by its tangents
+        roto::Pts pts = roto::rectangle(100.3, 100.3, 300.7, 300.7);
+        const double c = 200.5;
+        for (auto& p : pts) {
+            p.fx = (p.x < c ? -1 : 1) * 20;
+            p.fy = (p.y < c ? -1 : 1) * 20;
+        }
+        roto::Region rg{0, 0, 420, 420};
+        std::vector<float> flat, bent;
+        roto::rasterizeShape(pts, 1.0, rg, 0, 1, flat);
+        roto::Pts b = pts;
+        b[1].frx = 60, b[1].fry = 0;  // (x2, y1) out to the right, and (x2, y2) coming in from the right
+        b[2].flx = 60, b[2].fly = 0;
+        CHECK(b[1].featherTangents() && b[1].feathered() && !pts[1].featherTangents());
+        roto::rasterizeShape(b, 1.0, rg, 0, 1, bent);
+        auto at = [&](const std::vector<float>& v, int x, int y) { return v[(size_t)y * 420 + x]; };
+        CHECK(at(flat, 340, 200) < 0.01f);  // past the straight feather edge (x 320.7)
+        CHECK(at(bent, 340, 200) > 0.2f);   // inside the bent one (it reaches x ~366)
+        CHECK(at(bent, 200, 200) > 0.99f);
+        CHECK(at(bent, 60, 200) < 0.01f);   // the other sides as they were
+        CHECK(std::fabs(at(bent, 90, 200) - at(flat, 90, 200)) < 0.02f);
+
+        // stored as values 12-15, and back
+        roto::Pts back = roto::parsePts(roto::ptsJson(b));
+        CHECK_NEAR(back[1].frx, 60, 1e-9);
+        CHECK_NEAR(back[2].flx, 60, 1e-9);
+        CHECK(roto::ptsJson(pts)[1].size() == 8);  // (none: the old 8 values)
+        CHECK(roto::ptsJson(b)[1].size() == 15);
+
+        // the feather curve has the tangents; splitting a segment leaves it where it was
+        roto::Pts fc = roto::featherCurve(b);
+        CHECK_NEAR(fc[1].rx, b[1].rx + 60, 1e-9);
+        roto::Pts sp = roto::splitSegment(b, true, 1, 0.3);
+        auto onFeather = [](const roto::Pts& q, bool closed) { return roto::flatten(roto::featherCurve(q), closed, 1.0); };
+        const auto before = onFeather(b, true), after = onFeather(sp, true);
+        double worst = 0;  // every vertex of the split feather lies on the old one
+        for (auto& v : after) {
+            double best = 1e9;
+            for (size_t k = 0; k < before.size(); ++k) {
+                const auto& a = before[k];
+                const auto& e = before[(k + 1) % before.size()];
+                const double dx = e.x - a.x, dy = e.y - a.y, l2 = dx * dx + dy * dy;
+                const double t = l2 > 0 ? std::clamp(((v.x - a.x) * dx + (v.y - a.y) * dy) / l2, 0.0, 1.0) : 0.0;
+                best = std::min(best, std::hypot(a.x + t * dx - v.x, a.y + t * dy - v.y));
+            }
+            worst = std::max(worst, best);
+        }
+        CHECK(worst < 0.6);
+
+        // a transform carries them: a projective map through mapPt agrees with the affine path
+        json sh = {{"name", "B"}, {"points", roto::ptsJson(b)}, {"transform", {{"translate", {10, 5}}, {"rotate", 30.0}, {"center", {200, 200}}}}};
+        roto::Pts cv = roto::curveAt(sh, 1);
+        roto::Xf m = roto::transformAt(sh, 1);
+        roto::Pt mp = roto::mapPt(b[1], [&](double x, double y) { return m.apply(x, y); });
+        CHECK_NEAR(mp.frx, cv[1].frx, 1e-6);
+        CHECK_NEAR(mp.fry, cv[1].fry, 1e-6);
+        // a cusp takes the feather's tangents off too
+        roto::cuspPoint(b, 1);
+        CHECK(!b[1].featherTangents());
     });
 
     test("cache respects its byte budget", [] {
@@ -4231,6 +4334,127 @@ int main(int argc, char** argv) {
         CHECK(px(img, 30, 24, "A") > 0.9f);
         CHECK_NEAR(px(img, 5, 5, "R"), 0, 1e-6);
         CHECK_NEAR(px(img, 5, 5, "A"), 0, 1e-6);
+    });
+
+    test("rotopaint: a replace patch merged back over the plate is the painted picture, edges too (#20)", [] {
+        // soft strokes over a plate with detail: the patch over the plate must give back exactly what
+        // painting without replace gives (the edges were counted twice: slightly off when merged back)
+        json paint = {{"name", "P1"}, {"kind", "stroke"}, {"tool", "paint"}, {"size", 14}, {"hardness", 0.2},
+                      {"opacity", 0.8}, {"color", {1, 0.2, 0, 1}}, {"points", {{16, 24, 1}, {44, 24, 1}}}};
+        json clone = {{"name", "C1"}, {"kind", "stroke"}, {"tool", "clone"}, {"size", 16}, {"hardness", 0.1},
+                      {"offset", {-6, 3}}, {"points", {{24, 18, 1}, {40, 30, 1}}}};
+        json blur = {{"name", "B1"}, {"kind", "stroke"}, {"tool", "blur"}, {"size", 10}, {"hardness", 0.3}, {"effect", 1.0},
+                     {"points", {{30, 12, 1}, {30, 36, 1}}}};
+        for (int which = 0; which < 3; ++which) {
+            const json strokes = which == 0 ? json::array({paint}) : which == 1 ? json::array({clone}) : json::array({paint, clone, blur});
+            auto c = comp(json::array({
+                {{"name", "N"}, {"type", "Noise"}, {"params", {{"size", 6}}}},
+                {{"name", "Plain"}, {"type", "RotoPaint"}, {"inputs", {"N"}}, {"params", {{"output", "rgba"}, {"shapes", strokes}}}},
+                {{"name", "Patch"}, {"type", "RotoPaint"}, {"inputs", {"N"}},
+                 {"params", {{"replace", true}, {"output", "rgba"}, {"shapes", strokes}}}},
+                {{"name", "M"}, {"type", "Merge"}, {"inputs", {"N", "Patch"}}},
+            }), 64, 48);
+            auto plain = render(*c, "Plain"), merged = render(*c, "M");
+            double worst = 0;
+            for (int y = 4; y < 44; ++y)
+                for (int x = 4; x < 60; ++x)
+                    for (const char* ch : {"R", "G", "B"}) worst = std::max(worst, (double)std::fabs(px(plain, x, y, ch) - px(merged, x, y, ch)));
+            if (worst > 1e-4) std::printf("  strokes %d: worst difference %g\n", which, worst);
+            CHECK(worst < 1e-4);
+        }
+    });
+
+    test("rotopaint: a clone from fg takes the painted picture, strokes under it included (#166)", [] {
+        json paint = {{"name", "P1"}, {"kind", "stroke"}, {"tool", "paint"}, {"size", 10}, {"hardness", 0.95},
+                      {"color", {1, 0, 0, 1}}, {"points", {{14, 24, 1}, {26, 24, 1}}}};
+        auto cloneFrom = [&](const char* src) {
+            json cl = {{"name", "C1"}, {"kind", "stroke"}, {"tool", "clone"}, {"size", 10}, {"hardness", 0.95},
+                       {"offset", {24, 0}}, {"source", src}, {"points", {{38, 24, 1}, {50, 24, 1}}}};
+            auto c = comp(json::array({
+                {{"name", "K"}, {"type", "Constant"}, {"params", {{"color", {0.2, 0.2, 0.2, 1}}}}},
+                {{"name", "RP"}, {"type", "RotoPaint"}, {"inputs", {"K"}}, {"params", {{"shapes", json::array({paint, cl})}}}},
+            }), 64, 48);
+            return render(*c, "RP");
+        };
+        auto fg = cloneFrom("fg"), bg = cloneFrom("bg");
+        CHECK_NEAR(px(fg, 44, 24, "R"), 1.0, 0.02);  // the red stroke, cloned
+        CHECK_NEAR(px(fg, 44, 24, "G"), 0.0, 0.02);
+        CHECK_NEAR(px(bg, 44, 24, "R"), 0.2, 0.02);  // the plate as it comes in
+        CHECK_NEAR(px(fg, 20, 24, "R"), 1.0, 0.02);  // (the red stroke itself)
+    });
+
+    test("lookup curves: cusp and flat points (#166)", [] {
+        // smooth: a plateau's edges overshoot; flat: they don't; cusp: straight to the neighbours
+        const json pts = json::array({json::array({0, 0}), json::array({0.3, 1}), json::array({0.7, 1}), json::array({1, 0})});
+        LookupCurve smooth = LookupCurve::fromJson(pts);
+        double top = 0;
+        for (int i = 0; i <= 100; ++i) top = std::max(top, smooth.eval(i / 100.0));
+        CHECK(top > 1.01);
+        json fl = pts;
+        for (auto& p : fl) p.push_back("flat");
+        LookupCurve flat = LookupCurve::fromJson(fl);
+        top = 0;
+        for (int i = 0; i <= 100; ++i) top = std::max(top, flat.eval(i / 100.0));
+        CHECK_NEAR(top, 1.0, 1e-9);
+        CHECK_NEAR(flat.eval(0.5), 1.0, 1e-9);
+        json cu = pts;
+        for (auto& p : cu) p.push_back("cusp");
+        LookupCurve cusp = LookupCurve::fromJson(cu);
+        CHECK_NEAR(cusp.eval(0.15), 0.5, 1e-9);  // a straight line from (0, 0) to (0.3, 1)
+        CHECK_NEAR(cusp.eval(0.5), 1.0, 1e-9);
+        // a point's kind stays with it when the points come out of order
+        json mixed = json::array({json::array({1, 0}), json::array({0.3, 1, "cusp"}), json::array({0, 0})});
+        LookupCurve m = LookupCurve::fromJson(mixed);
+        CHECK(m.kind(1) == kCurveCusp && m.kind(0) == kCurveSmooth && m.kind(2) == kCurveSmooth);
+    });
+
+    test("EdgeExtend: edge colours carry the edge's own colours straight out; erode skips a bad edge (#164)", [] {
+        json red = {{"name", "R"}, {"points", roto::ptsJson(roto::rectangle(20, 12, 32, 36))}, {"color", {1, 0, 0, 1}}};
+        json blue = {{"name", "B"}, {"points", roto::ptsJson(roto::rectangle(32, 12, 44, 36))}, {"color", {0, 0, 1, 1}}};
+        json rim = {{"name", "W"}, {"points", roto::ptsJson(roto::rectangle(42, 12, 44, 36))}, {"color", {1, 1, 1, 1}}};  // a bright edge
+        auto c = comp(json::array({
+            {{"name", "Ro"}, {"type", "Roto"}, {"params", {{"output", "rgba"}, {"shapes", json::array({red, blue, rim})}}}},
+            {{"name", "E0"}, {"type", "EdgeExtend"}, {"inputs", {"Ro"}}, {"params", {{"mode", "edge colours"}, {"size", 30}}}},
+            {{"name", "E2"}, {"type", "EdgeExtend"}, {"inputs", {"Ro"}}, {"params", {{"mode", "edge colours"}, {"size", 30}, {"erode", 4}}}},
+            {{"name", "Es"}, {"type", "EdgeExtend"}, {"inputs", {"Ro"}}, {"params", {{"size", 30}}}},
+        }), 64, 48);
+        auto e0 = render(*c, "E0"), e2 = render(*c, "E2"), es = render(*c, "Es");
+        CHECK_NEAR(px(e0, 8, 24, "R"), 1, 1e-5);   // left of the red: red, exactly
+        CHECK_NEAR(px(e0, 8, 24, "B"), 0, 1e-5);
+        CHECK_NEAR(px(e0, 56, 24, "G"), 1, 1e-5);  // right of the white rim: the rim's white
+        CHECK_NEAR(px(e2, 56, 24, "B"), 1, 1e-5);  // eroded past the rim: the blue inside it
+        CHECK_NEAR(px(e2, 56, 24, "G"), 0, 1e-5);
+        CHECK_NEAR(px(e2, 43, 24, "G"), 0, 1e-5);  // and the rim itself replaced
+        CHECK_NEAR(px(e2, 26, 24, "R"), 1, 1e-5);  // well inside: untouched
+        CHECK_NEAR(px(e0, 8, 24, "A"), 0, 1e-6);   // alpha as it was
+        CHECK(px(es, 8, 24, "B") > 0.01f);         // (the smooth fill blends the colours around)
+    });
+
+    test("keyers: garbage and core mattes; IBKGimme HDR keeps a bright tinted highlight (#164)", [] {
+        json left = {{"name", "L"}, {"points", roto::ptsJson(roto::rectangle(0, 0, 16, 32))}};
+        json right = {{"name", "Rr"}, {"points", roto::ptsJson(roto::rectangle(16, 0, 32, 32))}};
+        auto c = comp(json::array({
+            {{"name", "Scr"}, {"type", "Constant"}, {"params", {{"color", {0.1, 0.7, 0.1, 1}}}}},
+            {{"name", "Hi"}, {"type", "Constant"}, {"params", {{"color", {6.0, 6.6, 6.0, 1}}}}},  // a bright highlight, a little green
+            {{"name", "G"}, {"type", "Roto"}, {"params", {{"shapes", json::array({left})}}}},
+            {{"name", "Co"}, {"type", "Roto"}, {"params", {{"shapes", json::array({right})}}}},
+            {{"name", "K"}, {"type", "Keyer"}, {"inputs", {"Scr", "G", "Co"}}, {"params", {{"range", {0, 0.1, 1, 1}}}}},
+            {{"name", "CK"}, {"type", "ChromaKeyer"}, {"inputs", {"Scr", "G", "Co"}}, {"params", {{"screen_color", {0.1, 0.7, 0.1, 1}}}}},
+            {{"name", "Q"}, {"type", "Qualifier"}, {"inputs", {"Scr", "G", "Co"}}, {"params", {{"use_hue", false}, {"use_sat", false}, {"use_luma", false}}}},
+            {{"name", "I0"}, {"type", "IBKGimme"}, {"inputs", {"Hi", "Scr"}}},
+            {{"name", "I1"}, {"type", "IBKGimme"}, {"inputs", {"Hi", "Scr"}}, {"params", {{"hdr", true}}}},
+            {{"name", "IG"}, {"type", "IBKGimme"}, {"inputs", {"Scr", "Scr", nullptr, "G", "Co"}}},
+        }), 32, 32);
+        auto k = render(*c, "K"), ck = render(*c, "CK"), q = render(*c, "Q"), ig = render(*c, "IG");
+        CHECK_NEAR(px(k, 8, 16, "A"), 0, 1e-6);   // garbage: out
+        CHECK_NEAR(px(ck, 24, 16, "A"), 1, 1e-6); // core: in (the screen itself keys to 0 without it)
+        CHECK_NEAR(px(q, 8, 16, "A"), 0, 1e-6);
+        CHECK_NEAR(px(ig, 8, 16, "A"), 0, 1e-6);
+        CHECK_NEAR(px(ig, 24, 16, "A"), 1, 1e-6);
+        const float a0 = px(render(*c, "I0"), 8, 8, "A"), a1 = px(render(*c, "I1"), 8, 8, "A");
+        if (!(a1 > 0.9f && a0 < 0.5f)) std::printf("  IBKGimme highlight alpha: %g plain, %g HDR\n", a0, a1);
+        CHECK(a0 < 0.5f);
+        CHECK(a1 > 0.9f);
     });
 
     test("Keyer: the default range keys luminance, not a solid white alpha (#31)", [] {

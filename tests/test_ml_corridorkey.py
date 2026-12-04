@@ -63,6 +63,8 @@ class RuntimePaths:
 
 def load_model(paths, device="cuda"):
     assert (paths.package_root / "weights" / "corridorkey_v2.safetensors").exists()
+    if os.environ.get("FAKE_CK_GPU_FAILS") and str(device) != "cpu":
+        raise RuntimeError("Catastrophic failure")  # (#113: a Radeon 8060S on DirectML)
     return {"device": str(device)}
 
 def run_inference(model, input_path, output_dir, cfg, writer_cfg, *, initial_hint_path, hint_video_path):
@@ -258,6 +260,18 @@ class CorridorKeyTask(unittest.TestCase):
         jd, r = self.run_core("f4", [1], [green_plate()])
         c = self.calls()[-1]
         self.assertEqual((c["device"], c["cfg"].hann_chunk, c["cfg"].low_vram), ("xpu", 8, False))
+
+    def test_directml_load_failure_keys_on_the_cpu(self):
+        self.device._CURRENT[:] = [self.device.Device("directml", "privateuseone:0", "AMD Radeon(TM) 8060S Graphics", None)]
+        os.environ["FAKE_CK_GPU_FAILS"] = "1"
+        try:
+            jd, r = self.run_core("f5", [1], [green_plate()])
+        finally:
+            os.environ.pop("FAKE_CK_GPU_FAILS", None)
+        c = self.calls()[-1]
+        self.assertEqual(c["device"], "cpu")
+        self.assertFalse(c["cfg"].auto_vram)
+        self.assertEqual(self.out(jd, "rgba", 1).shape[2], 4)
 
     def test_main_worker_needs_the_environment(self):
         from strata_ml.util import JobContext

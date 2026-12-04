@@ -981,8 +981,10 @@ static void drawDevMode(App& app, UiState& ui) {
         ImGui::SameLine();
         if (ImGui::Button("Get a token...", ImVec2(bw, 0))) ml::openFolder(devmode::kNewTokenPage);
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("GitHub asks for a sign-in to download builds, even from a public repository.\n"
-                              "A classic token with no boxes ticked is enough: it can only read public things.\n"
+            ImGui::SetTooltip("GitHub asks for a token with Actions access to download builds, even from a public repository.\n"
+                              "Opens GitHub's form for a fine-grained token: under Repository access pick Only select\n"
+                              "repositories > weldereffects/welder, check Permissions > Actions is Read-only, then Generate.\n"
+                              "(A classic token with the repo scope works too; one with no scopes is refused.)\n"
                               "Welder keeps it in its settings folder, encrypted for your Windows account.");
     }
 
@@ -1532,6 +1534,10 @@ static void drawPreferences(App& app, UiState& ui) {
                       "B stays on top of Merge-type nodes, so the B pipe runs straight down. A inputs (A2, A3...) and masks\n"
                       "come in on the left or right side, whichever faces the node they come from.\n"
                       "Unconnected, A waits on the left and a mask on the right. Off: A along the top, masks on the right."))
+        app.saveSettings();
+    if (kit::checkbox("New Merge-type nodes join on A", &app.newNodeOnA,
+                      "Creating a Merge (or any node with an A input) with a node selected pipes the selected node into A.\n"
+                      "Off: into B, the first input."))
         app.saveSettings();
     ImGui::SetNextItemWidth(160);
     ImGui::SliderFloat("Snap distance", &app.graphSnapPx, 0, 40, app.graphSnapPx <= 0 ? "off" : "%.0f px");

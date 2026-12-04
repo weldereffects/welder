@@ -727,8 +727,8 @@ void sizeRow(App& app, ImageGenNode& g, Engine& e) {
             if (t.index == pt.index) mw = t.width, mh = t.height;
     if (!mw && g.input(0)) {
         Format f = g.input(0)->format(e, g.runFrame);
-        mw = (int)std::lround(f.width * f.pixelAspect);
-        mh = f.height;
+        mw = (int)std::lround(f.width * f.pixelAspect / e.scale());  // full size, also with proxy on
+        mh = (int)std::lround(f.height / e.scale());
     }
     kit::skipLabel();  // its own row, under the presets
     ImGui::BeginDisabled(!mw || !mh);

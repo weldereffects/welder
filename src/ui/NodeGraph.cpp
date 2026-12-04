@@ -698,6 +698,12 @@ void createNode(App& app, UiState& ui, const std::string& type, const json& para
         const std::string f = app.comp->defaultWriteFile();
         if (!f.empty()) params0["file"] = f;
     }
+    if (type == "IBKGimme" && !params0.contains("hdr")) params0["hdr"] = true;  // a new one keeps HDR highlights (#164)
+    if (type == "EdgeExtend" && !params0.contains("mode")) {  // a new one carries the edge's own colours (#164); older scripts: the smooth fill
+        params0["mode"] = "edge colours";
+        params0["erode"] = 1;
+        params0["smooth"] = 1;
+    }
     if (type == "Copy" && !params0.contains("from") && !params0.contains("layer_copy")) {  // a new Copy copies the alpha
         params0["from"] = json::array({"A"});
         params0["to"] = json::array({"A"});
@@ -2448,7 +2454,23 @@ void drawNodeGraph(App& app, UiState& ui) {
                 if (drawText && !label.empty() && ((!isMask && i < 2) || g.zoom > 0.9f)) {
                     ImVec2 ts = font->CalcTextSizeA(fs * 0.85f, FLT_MAX, 0, label.c_str());
                     ImVec2 tp(a.x - ts.x / 2 + dir.x * (ts.x / 2 + 3), a.y - ts.y - 1);
-                    dl->AddText(font, fs * 0.85f, tp, IM_COL32(190, 190, 190, 220), label.c_str());
+                    // a name that would run into a neighbour's already drawn on this node is left out
+                    static const Node* labelsOf = nullptr;
+                    static int labelsFrame = -1;
+                    static std::vector<ImVec4> drawnLabels;
+                    if (labelsOf != n || labelsFrame != ImGui::GetFrameCount()) {
+                        labelsOf = n;
+                        labelsFrame = ImGui::GetFrameCount();
+                        drawnLabels.clear();
+                    }
+                    const ImVec4 r(tp.x - 2, tp.y, tp.x + ts.x + 2, tp.y + ts.y);
+                    bool clash = false;
+                    for (const ImVec4& o : drawnLabels)
+                        clash |= r.x < o.z && o.x < r.z && r.y < o.w && o.y < r.w;
+                    if (!clash) {
+                        drawnLabels.push_back(r);
+                        dl->AddText(font, fs * 0.85f, tp, IM_COL32(190, 190, 190, 220), label.c_str());
+                    }
                 }
             }
         }

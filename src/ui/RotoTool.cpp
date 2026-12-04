@@ -15,7 +15,9 @@
 //   Point tools            Add / Remove / Cusp / Smooth Points, Open/Close
 //                          Curve, Remove Feather: click a point, curve or shape
 //   Select (Q cycles All / Splines / Points / Feather Points)
-//                          drag points, tangents (Ctrl breaks), feather points;
+//                          drag points, tangents (Ctrl breaks), feather points
+//                          and their own tangents (orange, on a selected point's
+//                          feather / a selected feather point; Ctrl breaks);
 //                          click a curve / inside a shape / a stroke to pick it;
 //                          drag the transform jack (centre: move, handle: rotate);
 //                          marquee in empty space; Shift adds; Ctrl+Alt+click
@@ -33,6 +35,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <optional>
 #include <map>
 #include <set>
 
@@ -57,6 +60,7 @@ const ImU32 kCurve = IM_COL32(236, 96, 120, 255);
 const ImU32 kCurveSel = IM_COL32(255, 196, 80, 255);
 const ImU32 kHidden = IM_COL32(150, 110, 120, 120);
 const ImU32 kFeather = IM_COL32(236, 96, 120, 110);
+const ImU32 kFeatherLink = IM_COL32(236, 70, 90, 210);  // a point to its feather point
 const ImU32 kStroke = IM_COL32(120, 190, 255, 200);
 
 const json& itemsOf(const Node* n) {
@@ -367,6 +371,10 @@ Pts toScreenPts(const Pts& pts, const ViewXf& xf) {
         p.ry *= -xf.zoom;
         p.fx *= xf.zoom * xf.par;
         p.fy *= -xf.zoom;
+        p.flx *= xf.zoom * xf.par;
+        p.fly *= -xf.zoom;
+        p.frx *= xf.zoom * xf.par;
+        p.fry *= -xf.zoom;
     }
     return r;
 }
@@ -525,10 +533,15 @@ void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, cons
 
     // what each vertex shows
     const auto& vi = ui.viewerImage;
-    const bool textured = tool == "clone" && vi.tex && !vi.bounds.empty();
+    // paint: drawn by the viewer's shader over its own picture, blended in the working space and then through
+    // the display transform, as the render will be - a soft dark edge on a bright plate looked fuller live
+    // than once rendered (blended on the display's values), so strokes seemed to shrink when they landed (#166)
+    const bool paintLive = tool == "paint" && vi.tex && !vi.bounds.empty() && s.contains("color") && s["color"].is_array() &&
+                           s["color"].size() >= 4;
+    const bool textured = (tool == "clone" || paintLive) && vi.tex && !vi.bounds.empty();
     // clone: destination -> source (rotate / scale about the stroke's start, then the offset), as the renderer
     double m00 = 1, m01 = 0, m10 = 0, m11 = 1, mtx = 0, mty = 0;
-    if (textured) {
+    if (textured && !paintLive) {
         double ox = 0, oy = 0;
         if (s.contains("offset") && s["offset"].is_array() && s["offset"].size() == 2) ox = s["offset"][0].get<double>(), oy = s["offset"][1].get<double>();
         const double rot = s.value("source_rotate", 0.0) * M_PI / 180.0, scl = std::max(1e-3, s.value("source_scale", 1.0));
@@ -538,7 +551,13 @@ void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, cons
         mty = pts[0].y - (m10 * pts[0].x + m11 * pts[0].y) - oy;
     }
     float cr = 1, cg = 1, cb = 1, ca = 0.3f;  // (what the tools without a picture here show)
-    if (tool == "paint" && s.contains("color") && s["color"].is_array() && s["color"].size() >= 4) {
+    DisplayParams dp = vi.dp;
+    if (paintLive) {
+        const float a = s["color"][3].get<float>();
+        for (int k = 0; k < 3; ++k) dp.paintRGB[k] = s["color"][k].get<float>() * a;
+        dp.paint = 1;
+        ca = 1;  // (the vertex alpha is the coverage x opacity: the shader does the rest)
+    } else if (tool == "paint" && s.contains("color") && s["color"].is_array() && s["color"].size() >= 4) {
         cr = std::clamp(s["color"][0].get<float>(), 0.f, 1.f), cg = std::clamp(s["color"][1].get<float>(), 0.f, 1.f);
         cb = std::clamp(s["color"][2].get<float>(), 0.f, 1.f), ca = std::clamp(s["color"][3].get<float>(), 0.f, 1.f);
     } else if (tool == "burn") {
@@ -549,7 +568,7 @@ void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, cons
         ca = 1;
     }
     const ImVec2 white = ImGui::GetDrawListSharedData()->TexUvWhitePixel;
-    if (textured) viewerBeginDisplay(dl, vi.tex, vi.dp);
+    if (textured) viewerBeginDisplay(dl, vi.tex, dp);
     for (int j = 0; j + 1 < H; ++j)
         for (int i = 0; i + 1 < W; ++i) {
             const float c00 = at(i, j), c10 = at(i + 1, j), c11 = at(i + 1, j + 1), c01 = at(i, j + 1);
@@ -954,7 +973,7 @@ Disp makeDisp(const json& items, const json& s, double frame, const ViewXf& xf) 
     } else {
         for (auto& p : d.curveS) d.ctrlS.push_back(ImVec2((float)p.x, (float)p.y));
     }
-    for (auto& p : d.curveS) d.hasFeather = d.hasFeather || p.fx != 0 || p.fy != 0;
+    for (auto& p : d.curveS) d.hasFeather = d.hasFeather || p.feathered();
     if (!d.closed && d.curveS.size() >= 2 && d.poly.size() >= 2) {
         d.line = true;
         d.hasFeather = false;  // (an open spline's feather is its edge, drawn below)
@@ -1014,20 +1033,43 @@ Disp makeDisp(const json& items, const json& s, double frame, const ViewXf& xf) 
             d.featherH.push_back(ImVec2((float)(p.x + nn.x * (h + std::max(f, 4.0))), (float)(p.y + nn.y * (h + std::max(f, 4.0)))));
         }
     }
-    if (d.hasFeather) {
-        Pts f = d.curveS;
-        for (auto& p : f) {
-            p.x += p.fx;
-            p.y += p.fy;
-        }
-        d.featherPoly = roto::flatten(f, true, 1.0);
-    }
+    if (d.hasFeather) d.featherPoly = roto::flatten(roto::featherCurve(d.curveS), true, 1.0);
     return d;
 }
 
 ImVec2 featherHandle(const Disp& d, int i) {
     const Pt& p = d.curveS[i];
     return ImVec2((float)(p.x + p.fx), (float)(p.y + p.fy));
+}
+
+// A feather point's own tangent handle (#147): the point's tangent plus its feather offset, from the
+// feather point. nullopt where that tangent has no length (nothing to grab).
+std::optional<ImVec2> featherTanHandle(const Disp& d, int i, bool right) {
+    if (d.bspline || d.line || i < 0 || i >= (int)d.curveS.size()) return std::nullopt;
+    const Pt& p = d.curveS[i];
+    const double tx = right ? p.rx + p.frx : p.lx + p.flx, ty = right ? p.ry + p.fry : p.ly + p.fly;
+    if (std::hypot(tx, ty) < 0.5) return std::nullopt;
+    return ImVec2((float)(p.x + p.fx + tx), (float)(p.y + p.fy + ty));
+}
+
+// The line from a point to its feather point, carried on a little past it (so a feather point
+// sitting on another point's curve still shows which point it belongs to).
+void featherLink(ImDrawList* dl, const Disp& d, int i, ImU32 col) {
+    const Pt& p = d.curveS[i];
+    const double len = std::hypot(p.fx, p.fy);
+    if (len < 0.5) return;
+    const double ext = (len + 14.0) / len;
+    dl->AddLine(ImVec2((float)p.x, (float)p.y), ImVec2((float)(p.x + p.fx * ext), (float)(p.y + p.fy * ext)), col, 1.0f);
+}
+
+// The feather point's tangent handles (orange: the feather's colour).
+void drawFeatherTans(ImDrawList* dl, const Disp& d, int i) {
+    const ImVec2 fh = featherHandle(d, i);
+    for (int side = 0; side < 2; ++side)
+        if (auto h = featherTanHandle(d, i, side == 1)) {
+            dl->AddLine(fh, *h, IM_COL32(255, 196, 80, 200), 1.0f);
+            dl->AddRectFilled(ImVec2(h->x - 3, h->y - 3), ImVec2(h->x + 3, h->y + 3), IM_COL32(255, 196, 80, 255));
+        }
 }
 
 // The point tools (Add / Remove / Cusp / Smooth Points, Open/Close Curve, Remove Feather): a click.
@@ -1172,7 +1214,7 @@ void pointToolClick(App& app, UiState& ui, Node* n, const std::vector<Disp>& ds,
                     json& s = sh[shape];
                     Pts pts = roto::pointsAt(s, frame);
                     for (int i = 0; i < (int)pts.size(); ++i)
-                        if (only < 0 || i == only) pts[i].fx = pts[i].fy = 0;
+                        if (only < 0 || i == only) pts[i].fx = pts[i].fy = pts[i].flx = pts[i].fly = pts[i].frx = pts[i].fry = 0;
                     roto::setPointsAt(s, frame, pts, ak);
                     if (only < 0) s["feather"] = 0.0;
                 });
@@ -1415,7 +1457,7 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
     // click picks the group's tool; holding it, right-clicking it or clicking its corner arrow
     // opens the group's menu.
     bool overToolbar = false;
-    if (!r.bare) {  // (Q hid the overlays while painting: no toolbar, just the brush)
+    {  // (stays with Q's overlays hidden while painting, #20: the tools stay to hand, the strokes go)
         static int menuGroup = -1;
         static ImVec2 menuAt;
         std::vector<int> groups = {0, 1, 2};
@@ -1595,12 +1637,15 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
             if (featherMode) {  // every point's feather point (at the point itself when it has none)
                 const ImVec2 fh = featherHandle(d, (int)k);
                 const bool fs = r.fsel.count({(int)i, (int)k}) > 0;
-                if (fh.x != c.x || fh.y != c.y) dl->AddLine(c, fh, IM_COL32(255, 196, 80, 90), 1.0f);
+                featherLink(dl, d, (int)k, kFeatherLink);
+                if (fs) drawFeatherTans(dl, d, (int)k);  // a selected feather point: its own tangents
                 const float q = fs ? 5.0f : 4.0f;
                 dl->AddQuadFilled(ImVec2(fh.x, fh.y - q), ImVec2(fh.x + q, fh.y), ImVec2(fh.x, fh.y + q), ImVec2(fh.x - q, fh.y),
                                   fs ? IM_COL32(255, 255, 255, 255) : IM_COL32(255, 196, 80, 220));
                 continue;
             }
+            // which feather point is this point's: a line from it through its feather point
+            if (!d.line && !d.bspline && k < d.curveS.size()) featherLink(dl, d, (int)k, ps ? kFeatherLink : (kFeatherLink & 0x00FFFFFF) | 0x80000000);
             if (ps) {
                 if (!d.bspline && r.tool != Tool::SelectSplines)
                     for (int side = 0; side < 2; ++side) {
@@ -1610,10 +1655,10 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
                         dl->AddLine(c, h, IM_COL32(200, 200, 200, 200), 1.0f);
                         dl->AddCircleFilled(h, 3.5f, IM_COL32(230, 230, 230, 255));
                     }
+                if (d.curveS[k].feathered() && !d.bspline && r.tool != Tool::SelectSplines)
+                    drawFeatherTans(dl, d, (int)k);  // the feather point's own tangents (#147)
                 if (d.curveS[k].fx != 0 || d.curveS[k].fy != 0) {
                     ImVec2 fh = featherHandle(d, (int)k);
-                    ImVec2 base((float)d.curveS[k].x, (float)d.curveS[k].y);
-                    dl->AddLine(base, fh, IM_COL32(255, 196, 80, 110), 1.0f);
                     dl->AddQuadFilled(ImVec2(fh.x, fh.y - 4), ImVec2(fh.x + 4, fh.y), ImVec2(fh.x, fh.y + 4), ImVec2(fh.x - 4, fh.y),
                                       IM_COL32(255, 196, 80, 230));
                 }
@@ -1830,6 +1875,18 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
                         break;
                     }
                 }
+                // a selected feather point's own tangent handle (#147)
+                for (auto& [si, pi] : r.fsel) {
+                    if (si >= (int)ds.size() || ds[si].locked || !ds[si].alive) continue;
+                    if (auto h = featherTanHandle(ds[si], pi, false); h && dist(mouse, *h) < 7) r.drag = Drag::FeatherTanL;
+                    else if (auto h2 = featherTanHandle(ds[si], pi, true); h2 && dist(mouse, *h2) < 7) r.drag = Drag::FeatherTanR;
+                    if (r.drag != Drag::None) {
+                        r.tanShape = si, r.tanPoint = pi, r.curShape = si;
+                        r.orig[si] = roto::pointsAt(items[si], frame);
+                        break;
+                    }
+                }
+                if (r.drag != Drag::None) break;
                 // a feather point (every point shows one), else a marquee of them
                 int hs = -1, hp = -1;
                 for (int si = (int)ds.size() - 1; si >= 0 && hs < 0; --si) {
@@ -1914,6 +1971,10 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
                     if (!d.bspline && (p.lx || p.ly) && dist(mouse, ImVec2((float)(p.x + p.lx), (float)(p.y + p.ly))) < 7) r.drag = Drag::TanL;
                     else if (!d.bspline && (p.rx || p.ry) && dist(mouse, ImVec2((float)(p.x + p.rx), (float)(p.y + p.ry))) < 7) r.drag = Drag::TanR;
                     else if ((p.fx || p.fy) && dist(mouse, featherHandle(d, pi)) < 7) r.drag = Drag::Feather;
+                    else if (p.feathered()) {  // the feather point's own tangents (#147)
+                        if (auto h = featherTanHandle(d, pi, false); h && dist(mouse, *h) < 7) r.drag = Drag::FeatherTanL;
+                        else if (auto h2 = featherTanHandle(d, pi, true); h2 && dist(mouse, *h2) < 7) r.drag = Drag::FeatherTanR;
+                    }
                     if (r.drag != Drag::None) {
                         r.tanShape = si;
                         r.tanPoint = pi;
@@ -2186,6 +2247,8 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
             case Drag::Points:
             case Drag::TanL:
             case Drag::TanR:
+            case Drag::FeatherTanL:
+            case Drag::FeatherTanR:
             case Drag::Feather:
             case Drag::PointFeather: {
                 if (!movedEnough && !r.dragChanged) break;
@@ -2273,6 +2336,26 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
                             }
                             if (si == r.tanShape) pts = q;
                             else result[si] = q;
+                        }
+                    } else if (r.drag == Drag::FeatherTanL || r.drag == Drag::FeatherTanR) {
+                        // The feather point's own tangent: from the feather point to the mouse, kept as an
+                        // offset from the point's tangent (so the feather still follows the point's
+                        // tangents as they change). Smooth unless Ctrl breaks it: the other side turns to
+                        // stay opposite, keeping its length.
+                        const bool left = r.drag == Drag::FeatherTanL;
+                        const double hx = m.x - (p.x + p.fx), hy = m.y - (p.y + p.fy);
+                        (left ? p.flx : p.frx) = hx - (left ? p.lx : p.rx);
+                        (left ? p.fly : p.fry) = hy - (left ? p.ly : p.ry);
+                        if (!io.KeyCtrl) {
+                            const double ox = left ? p.rx + p.frx : p.lx + p.flx, oy = left ? p.ry + p.fry : p.ly + p.fly;
+                            double ol = std::hypot(ox, oy);
+                            const double hl = std::hypot(hx, hy);
+                            if (hl > 1e-9) {
+                                if (ol < 1e-9) ol = hl;
+                                const double nx = -hx / hl * ol, ny = -hy / hl * ol;
+                                (left ? p.frx : p.flx) = nx - (left ? p.rx : p.lx);
+                                (left ? p.fry : p.fly) = ny - (left ? p.ry : p.ly);
+                            }
                         }
                     } else {
                         double hx = m.x - p.x, hy = m.y - p.y;
@@ -2987,11 +3070,13 @@ void drawRotoToolbar(App& app, UiState& ui) {
             label("from");
             ImGui::SetNextItemWidth(52);
             if (kit::beginComboFlat("##csrc", src.c_str())) {
-                for (const char* o : {"bg", "bg1"})
+                for (const char* o : {"fg", "bg", "bg1"})
                     if (ImGui::Selectable(o, src == o)) src = o;
                 ImGui::EndCombo();
             }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("the input it takes pixels from");
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("where it takes pixels from: fg, the painted picture (bg with the strokes under it, as the viewer\n"
+                                  "shows it); bg or bg1, that input as it comes in");
             ImGui::SameLine();
             label(r.cloneTimeAbsolute ? "frame" : "frame offset");
             ImGui::SetNextItemWidth(46);
@@ -4174,9 +4259,18 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
             if (ImGui::SmallButton("reset selected")) {
                 editSelectedPoints(app, ui, n, [](Pts& pts, const json&, const std::vector<int>& idx) {
                     for (int i : idx)
-                        if (i < (int)pts.size()) pts[i].fx = pts[i].fy = 0;
+                        if (i < (int)pts.size()) pts[i].fx = pts[i].fy = pts[i].flx = pts[i].fly = pts[i].frx = pts[i].fry = 0;
                 });
             }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Takes the selected points' feather off (feather point and tangents)");
+            ImGui::SameLine();
+            if (ImGui::SmallButton("reset tangents")) {
+                editSelectedPoints(app, ui, n, [](Pts& pts, const json&, const std::vector<int>& idx) {
+                    for (int i : idx)
+                        if (i < (int)pts.size()) pts[i].flx = pts[i].fly = pts[i].frx = pts[i].fry = 0;
+                });
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("The selected points' feather tangents follow the points' own tangents again");
             ImGui::SameLine();
             ImGui::TextDisabled("E / Shift+E in the viewer");
             row("invert");
@@ -4296,24 +4390,16 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
                                 double f = key[0].get<double>();
                                 planar::H3 rel = planar::mul(*planar::homographyAt(pk, f), hci);
                                 Pts out = cur;
-                                for (auto& p : out) {
-                                    auto map = [&](double x, double y, double& ox, double& oy) { planar::apply(rel, x, y, ox, oy); };
-                                    double px, py, lx, ly, rx, ry, fx, fy;
-                                    map(p.x, p.y, px, py);
-                                    map(p.x + p.lx, p.y + p.ly, lx, ly);
-                                    map(p.x + p.rx, p.y + p.ry, rx, ry);
-                                    map(p.x + p.fx, p.y + p.fy, fx, fy);
-                                    p = {px, py, lx - px, ly - py, rx - px, ry - py, p.fx || p.fy ? fx - px : 0, p.fx || p.fy ? fy - py : 0, p.dw, p.df};
-                                }
+                                for (auto& p : out)
+                                    p = roto::mapPt(p, [&](double x, double y) {
+                                        roto::V2 o;
+                                        planar::apply(rel, x, y, o.x, o.y);
+                                        return o;
+                                    });
                                 // back into the space of the layer the shape is in
                                 const roto::Xf pinv = roto::parentTransformAt(items, s, f).inverse();
                                 if (!pinv.identity())
-                                    for (auto& p : out) {
-                                        roto::V2 q = pinv.apply(p.x, p.y), l = pinv.apply(p.x + p.lx, p.y + p.ly),
-                                                 rr = pinv.apply(p.x + p.rx, p.y + p.ry), fq = pinv.apply(p.x + p.fx, p.y + p.fy);
-                                        p = {q.x, q.y, l.x - q.x, l.y - q.y, rr.x - q.x, rr.y - q.y,
-                                             p.fx || p.fy ? fq.x - q.x : 0, p.fx || p.fy ? fq.y - q.y : 0, p.dw, p.df};
-                                    }
+                                    for (auto& p : out) p = roto::mapPt(p, [&](double x, double y) { return pinv.apply(x, y); });
                                 bake.push_back({f, out});
                             }
                             app.checkpoint();
@@ -4457,7 +4543,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
             const std::string src = s.value("source", std::string(tool == "reveal" ? "bg1" : "bg"));
             ImGui::SetNextItemWidth(90);
             if (kit::beginComboFlat("##csource", src.c_str())) {
-                for (const char* o : {"bg", "bg1"})
+                for (const char* o : {"fg", "bg", "bg1"})
                     if (ImGui::Selectable(o, src == o)) {
                         app.checkpoint();
                         itemSet("source", o);

@@ -292,7 +292,7 @@ struct RotoState {
     bool pressureSize = true, pressureOpacity = false, pressureHardness = false;
     int cloneTimeOffset = 0;
     bool cloneTimeAbsolute = false;
-    std::string cloneSourceInput = "bg";              // clone: bg or bg1 (reveal: bg1 or bg)
+    std::string cloneSourceInput = "fg";              // clone: fg (the painted picture, #166), bg or bg1 (reveal: bg1 or bg)
     std::string revealSourceInput = "bg1";
     float cloneRotate = 0, cloneScale = 1;
     bool cloneAlignFlow = false;
@@ -304,7 +304,7 @@ struct RotoState {
     bool cloneSourceSet = false, cloneOffsetSet = false;
     ImVec2 cloneSource, cloneOffset;    // image space; offset = destination - source
     // Mouse drags
-    enum class Drag { None, Points, TanL, TanR, Feather, PointFeather, Marquee, Box, NewTangent, Jack, JackRotate, Paint, BrushSize, FeatherPts, LineWidth, LineFeather,
+    enum class Drag { None, Points, TanL, TanR, Feather, FeatherTanL, FeatherTanR, PointFeather, Marquee, Box, NewTangent, Jack, JackRotate, Paint, BrushSize, FeatherPts, LineWidth, LineFeather,
                       Freehand, Reshape, ReshapeSize } drag = Drag::None;
     int lineShape = -1, linePoint = -1;  // an open spline's width / feather handle being dragged
     ImVec2 dragStartImg, dragStartScreen;
@@ -572,6 +572,7 @@ struct UiState {
     double measuredFps = 0, lastAdvance = 0;
     float audioLaneH = 34;   // the timeline's audio lanes (drag a lane's bottom edge)
     bool audioMute = false;  // Project > audio > mute all
+    bool audioFullSpeedOnly = true;  // Project > audio: quiet while playback runs slower than the fps (#166)
     // Edit mode (Viewer > Edit Mode): the viewed shot cut between its neighbours; what to go back to
     bool editMode = false;
     std::string editPrevViewed, editPrevRange;

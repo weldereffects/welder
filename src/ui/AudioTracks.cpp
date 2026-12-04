@@ -5,12 +5,14 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <unordered_map>
 
 #include "App.h"
 #include "Panels.h"
 #include "core/Audio.h"
 #include "nodes/NodeUtils.h"
 #include "imgui.h"
+#include "imgui_internal.h"
 
 namespace strata::ui {
 
@@ -75,7 +77,19 @@ void tickAudio(App& app, UiState& ui) {
                 if (auto clip = clipFor(app, t)) src.push_back({clip, t.start / fps, (float)gainOf(t.gainDb)});
         p.setSources(std::move(src));
     }
-    const bool want = app.playing && app.playDir > 0 && !ui.audioMute && std::any_of(c.project.audio.begin(), c.project.audio.end(), [](auto& t) { return !t.mute; });
+    bool want = app.playing && app.playDir > 0 && !ui.audioMute && std::any_of(c.project.audio.begin(), c.project.audio.end(), [](auto& t) { return !t.mute; });
+    // Quiet while the picture can't keep up (the playback cache still filling, a heavy comp): the
+    // sound would only stutter as it keeps lining up with the frames. It comes in once playback
+    // runs at the fps, with a little slack each way so it doesn't flicker on and off (#166).
+    static bool fullSpeed = false;
+    if (!app.playing) fullSpeed = false;
+    else {
+        const double now = ImGui::GetTime();
+        const bool stalled = ui.lastAdvance > 0 && now - ui.lastAdvance > 2.5 / fps;
+        if (stalled || (ui.measuredFps > 0 && ui.measuredFps < fps * 0.85)) fullSpeed = false;
+        else if (ui.measuredFps >= fps * 0.95) fullSpeed = true;
+    }
+    if (ui.audioFullSpeedOnly && !fullSpeed) want = false;
     if (!want) {
         if (p.playing()) p.stop();
         return;
@@ -196,6 +210,24 @@ void drawAudioLanes(App& app, UiState& ui, ImVec2 labelPos, float labelW, float 
     }
 }
 
+// A drag field over a value that lives in the comp, which only changes once the drag ends. While
+// the field is being dragged it shows its own copy: re-reading the comp's value every frame threw
+// each frame's movement away, so the field looked draggable but never changed (#166).
+static std::unordered_map<ImGuiID, double> gHeldDrag;
+template <class T>
+static void heldValue(const char* label, T& v) {
+    const ImGuiID id = ImGui::GetID(label);
+    auto it = gHeldDrag.find(id);
+    if (it == gHeldDrag.end()) return;
+    if (ImGui::GetActiveID() == id) v = (T)it->second;
+    else gHeldDrag.erase(it);
+}
+template <class T>
+static void keepHeld(const char* label, T v) {
+    if (ImGui::IsItemActive()) gHeldDrag[ImGui::GetID(label)] = (double)v;
+    else gHeldDrag.erase(ImGui::GetID(label));
+}
+
 void drawAudioSection(App& app, UiState& ui) {
     Comp& c = *app.comp;
     for (size_t i = 0; i < c.project.audio.size(); ++i) {
@@ -209,7 +241,9 @@ void drawAudioSection(App& app, UiState& ui) {
         double st = t.start;
         ImGui::SetNextItemWidth(70);
         const double lo = -1e6, hi = 1e6;
+        heldValue("start##s", st);
         ImGui::DragScalar("start##s", ImGuiDataType_Double, &st, 0.25f, &lo, &hi, "%g");  // drag, or double-click to type
+        keepHeld("start##s", st);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("The frame the sound starts on. Drag, or double-click to type.");
         if (ImGui::IsItemDeactivatedAfterEdit()) {
             app.checkpoint();
@@ -218,7 +252,9 @@ void drawAudioSection(App& app, UiState& ui) {
         ImGui::SameLine();
         float g = (float)t.gainDb;
         ImGui::SetNextItemWidth(70);
+        heldValue("dB##g", g);
         ImGui::DragFloat("dB##g", &g, 0.1f, -60, 24, "%.1f");
+        keepHeld("dB##g", g);
         if (ImGui::IsItemDeactivatedAfterEdit()) {
             app.checkpoint();
             app.edit([i, g](Comp& cc) { if (i < cc.project.audio.size()) cc.project.audio[i].gainDb = g; });
@@ -240,6 +276,11 @@ void drawAudioSection(App& app, UiState& ui) {
         openFileDialog(ui, "Add audio", false, {".wav", ".flac", ".mp3"}, [&app](const std::string& p) { addAudioTrack(app, p); });
     ImGui::SameLine();
     ImGui::Checkbox("mute all", &ui.audioMute);
+    ImGui::SameLine();
+    ImGui::Checkbox("only at full speed", &ui.audioFullSpeedOnly);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Keep the sound off while playback runs slower than the fps, as when the playback cache is still\n"
+                          "filling, and bring it in once frames play at full speed");
     ImGui::TextDisabled("Plays while the viewer plays forwards. Dropping a sound file on the window adds it too.");
 }
 
@@ -302,7 +343,9 @@ void drawEditSection(App& app, UiState& ui) {
     // a frame count: drag it, double-click to type; set() gets the new value once the edit is done
     auto frames = [&](const char* id, int v, const char* tip, auto set) {
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 4);
+        heldValue(id, v);
         ImGui::DragInt(id, &v, 0.2f, 0, 100000, v == 0 ? "all" : "%d");
+        keepHeld(id, v);
         if (ImGui::IsItemHovered() && tip) ImGui::SetTooltip("%s", tip);
         if (ImGui::IsItemDeactivatedAfterEdit()) {
             v = std::max(0, v);
@@ -375,7 +418,9 @@ void drawEditSection(App& app, UiState& ui) {
     {
         int v = c.project.editOwnHandles;
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 4);
+        heldValue("##own", v);
         ImGui::DragInt("##own", &v, 0.2f, 0, 100000, "%d");
+        keepHeld("##own", v);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Frames of the viewed shot itself shown past each end of its play range (where it has them),\n"
                               "so the cut shows its handles too");

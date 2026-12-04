@@ -225,7 +225,8 @@ bool ImageGenNode::matchInput(Engine& e) {
     Node* in = input(0);
     if (!in) return false;
     Format f = in->format(e, runFrame);
-    setSize(f.width * f.pixelAspect, f.height);
+    const double s = e.scale();  // the input's full size, also with proxy on
+    setSize(std::round(f.width * f.pixelAspect / s), std::round(f.height / s));
     return true;
 }
 
@@ -303,7 +304,7 @@ ImageGenNode* branchTakeToNewNode(Comp& c, ImageGenNode& from, const std::string
 }
 
 // ================================================================= pixels
-Format ImageGenNode::format(Engine&, double) {
+Format ImageGenNode::format(Engine& e, double) {
     Format f;
     auto ts = takes();
     int t = takeIndex();
@@ -315,7 +316,7 @@ Format ImageGenNode::format(Engine&, double) {
         f.height = snapSize(params.num("height", 0, 1024));
     }
     f.pixelAspect = 1.0;
-    return f;
+    return scaledFormat(f, e.scale());  // at proxy scale, like every other node (#152: 2K takes showed oversize)
 }
 
 void ImageGenNode::render(RenderArgs& a, Image& out) {

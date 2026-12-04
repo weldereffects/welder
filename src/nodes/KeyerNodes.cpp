@@ -258,6 +258,8 @@ public:
 // output ("premultiplied" | "unpremultiplied" | "matte")
 class ChromaKeyerNode : public Node {
 public:
+    int maxInputs() const override { return 3; }
+    std::string inputLabel(int i) const override { return i == 0 ? "" : i == 1 ? "garbage" : "core"; }
     ChannelSet channels(Engine& e, double f) override { return withRGBA(e.channels(input(0), f)); }
     void render(RenderArgs& a, Image& out) override {
         const double f = a.frame;
@@ -274,6 +276,7 @@ public:
         const bool despill = keying && params.flag("despill", true);
         const std::string mode = params.str("output", "premultiplied");
         const Box& R = a.region;
+        const HoldMattes holds = HoldMattes::of(a, input(1), input(2), R);
         for (int y = R.y1; y < R.y2; ++y) {
             float* o = out.row(y);
             for (int x = 0; x < R.width(); ++x, o += out.nch()) {
@@ -287,6 +290,7 @@ public:
                         al = smooth01((float)((d - tol) / soft));
                     }
                 }
+                if (holds.any()) al = holds.apply(al, R.x1 + x, y);
                 if (despill) despillPixel(px, s, 0.5f, "average", 1.0f, false);
                 float rgb[3] = {px[0], px[1], px[2]};
                 if (mode == "matte") rgb[0] = rgb[1] = rgb[2] = al;
@@ -306,6 +310,8 @@ public:
 // Nuke, so a new Keyer's alpha follows the measured value (0 0 1 1 made it solid white, #31).
 class KeyerNode : public Node {
 public:
+    int maxInputs() const override { return 3; }
+    std::string inputLabel(int i) const override { return i == 0 ? "" : i == 1 ? "garbage" : "core"; }
     ChannelSet channels(Engine& e, double f) override { return withRGBA(e.channels(input(0), f)); }
     void render(RenderArgs& a, Image& out) override {
         const double f = a.frame;
@@ -316,6 +322,7 @@ public:
         const float A = (float)rg[0], B = (float)rg[1], C = (float)rg[2], D = (float)rg[3];
         const bool inv = params.flag("invert", false);
         const Box& R = a.region;
+        const HoldMattes holds = HoldMattes::of(a, input(1), input(2), R);
         for (int y = R.y1; y < R.y2; ++y) {
             float* o = out.row(y);
             for (int x = 0; x < R.width(); ++x, o += out.nch()) {
@@ -323,6 +330,7 @@ public:
                 oi.read(o, p);
                 float al = keyer::curve(keyer::measure(op, p), A, B, C, D);
                 if (inv) al = 1 - al;
+                if (holds.any()) al = holds.apply(al, R.x1 + x, y);
                 if (oi.a >= 0) o[oi.a] = al;
             }
         }
@@ -334,6 +342,8 @@ public:
 // (degrees of falloff), sat_threshold, invert. Selected hues get alpha 1.
 class HueKeyerNode : public Node {
 public:
+    int maxInputs() const override { return 3; }
+    std::string inputLabel(int i) const override { return i == 0 ? "" : i == 1 ? "garbage" : "core"; }
     ChannelSet channels(Engine& e, double f) override { return withRGBA(e.channels(input(0), f)); }
     void render(RenderArgs& a, Image& out) override {
         const double f = a.frame;
@@ -343,6 +353,7 @@ public:
         const double soft = std::max(1e-3, params.num("softness", f, 30)), st = std::max(1e-4, params.num("sat_threshold", f, 0.1));
         const bool inv = params.flag("invert", false);
         const Box& R = a.region;
+        const HoldMattes holds = HoldMattes::of(a, input(1), input(2), R);
         for (int y = R.y1; y < R.y2; ++y) {
             float* o = out.row(y);
             for (int x = 0; x < R.width(); ++x, o += out.nch()) {
@@ -361,6 +372,7 @@ public:
                 float al = (float)(d <= width / 2 ? 1.0 : smooth01((float)(1 - (d - width / 2) / soft)));
                 al *= smooth01(sat / (float)st);
                 if (inv) al = 1 - al;
+                if (holds.any()) al = holds.apply(al, R.x1 + x, y);
                 if (oi.a >= 0) o[oi.a] = al;
             }
         }
@@ -436,8 +448,8 @@ public:
 //         screen_color
 class IBKGimmeNode : public Node {
 public:
-    int maxInputs() const override { return 3; }
-    std::string inputLabel(int i) const override { return i == 0 ? "fg" : i == 1 ? "c" : "bg"; }
+    int maxInputs() const override { return 5; }
+    std::string inputLabel(int i) const override { return i == 0 ? "fg" : i == 1 ? "c" : i == 2 ? "bg" : i == 3 ? "garbage" : "core"; }
     ChannelSet channels(Engine& e, double f) override { return withRGBA(e.channels(input(0), f)); }
     void render(RenderArgs& a, Image& out) override {
         const double f = a.frame;
@@ -451,6 +463,11 @@ public:
         const bool sub = params.flag("screen_subtraction", true), bkl = params.flag("use_bkg_luminance", false);
         auto sc = params.vec<4>("screen_color", f, {blue ? 0.0 : 0.0, blue ? 0.0 : 1.0, blue ? 1.0 : 0.0, 1});
         const int s = blue ? 2 : 1, o2 = blue ? 1 : 2;  // other channels: red (weight rw) and o2 (weight gbw)
+        // HDR (#164): the difference grows with brightness, so a highlight brighter than the screen with a slight
+        // screen tint read as more screen than the screen and was keyed out. Pixels brighter than the screen
+        // (the clean plate there) are measured relative to their brightness; darker ones are unchanged.
+        const bool hdr = params.flag("hdr", false);
+        const HoldMattes holds = HoldMattes::of(a, input(3), input(4), R);
         for (int y = R.y1; y < R.y2; ++y) {
             float* o = out.row(y);
             for (int x = R.x1; x < R.x2; ++x, o += out.nch()) {
@@ -459,7 +476,12 @@ public:
                 if (C && C->bounds.contains(x, y)) RGBAIdx(*C).read(C->px(x, y), c);
                 float num = fg[s] - (fg[0] * rw + fg[o2] * gbw);
                 float den = c[s] - (c[0] * rw + c[o2] * gbw);
+                if (hdr) {
+                    const float L = lum(fg[0], fg[1], fg[2]), cL = std::max(1e-4f, lum(c[0], c[1], c[2]));
+                    if (L > cL) num *= cL / L;
+                }
                 float al = den > 1e-6f ? 1.0f - clamp01(num / den) : 1.0f;
+                if (holds.any()) al = holds.apply(al, x, y);
                 float rgb[3] = {fg[0], fg[1], fg[2]};
                 if (sub)
                     for (int k = 0; k < 3; ++k) rgb[k] = fg[k] - c[k] * (1 - al);

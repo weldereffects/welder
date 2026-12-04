@@ -28,8 +28,15 @@ namespace strata::devmode {
 
 inline constexpr const char* kRepo = "weldereffects/welder";
 inline constexpr const char* kWorkflow = ".github/workflows/build.yml";
-// A classic token with no scopes ticked is enough to download a public repository's builds.
-inline constexpr const char* kNewTokenPage = "https://github.com/settings/tokens/new?description=Welder%20dev%20mode";
+// Downloading a build needs a token with Actions access, even for a public repository (a classic
+// token with no scopes is refused: "You must have the actions scope to download artifacts").
+// The page opens GitHub's form for a fine-grained token with Actions: Read-only filled in.
+inline constexpr const char* kNewTokenPage =
+    "https://github.com/settings/personal-access-tokens/new?name=Welder%20dev%20mode&description=Download%20CI%20builds%20of%20weldereffects%2Fwelder&actions=read";
+inline constexpr const char* kTokenNeeds =
+    "a fine-grained token with Actions: Read-only on weldereffects/welder, or a classic token with the repo scope";
+// Why GitHub refused a download, put plainly: says which token is needed when it was the scope.
+std::string downloadRefusal(const std::string& githubMessage, bool authProblem);
 
 // What to install. Text the user types: "157", "#157", "pr 157", a PR's link, "main", a commit
 // (7-40 hex digits) or a commit's link.
