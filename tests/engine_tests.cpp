@@ -358,6 +358,11 @@ int main(int argc, char** argv) {
               "https://blob.example/x?sig=1");
         CHECK(devmode::redirectLocation("HTTP/2 200\r\nlocation: https://x\r\n\r\n").empty());
         CHECK(devmode::redirectLocation("HTTP/1.1 401 Unauthorized\r\n\r\n").empty());
+        // a classic token without scopes: say which token is needed
+        const std::string refusal = devmode::downloadRefusal("You must have the actions scope to download artifacts.", true);
+        CHECK(refusal.find("Actions: Read-only") != std::string::npos && refusal.find("repo scope") != std::string::npos);
+        CHECK(devmode::downloadRefusal("Not Found", false).find("Not Found") != std::string::npos);
+        CHECK(std::string(devmode::kNewTokenPage).find("actions=read") != std::string::npos);
     });
 
     test("dev mode: swapping files in, stacking dev builds, reverting", [] {
