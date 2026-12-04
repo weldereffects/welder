@@ -80,6 +80,7 @@ struct WorkerInfo {
     long long pid = 0;
     bool startedByWelder = false;  // launched by Welder (not by hand): Welder stops it when the last Welder quits
     double loopAge = -1;  // seconds since its main loop last went round (-1: an older worker that doesn't say)
+    std::string code;     // the ml folder it runs from ("": a worker from before Welder 0.3.2, which doesn't say)
 };
 WorkerInfo workerInfo();
 // Start the worker in the background (no console window). False + reason if it can't.
@@ -106,6 +107,7 @@ struct JobStatus {
     std::string state;  // "" (no such job), "queued", "running", "done", "error", "cancelled"
     double progress = 0;
     std::string message;
+    double time = 0;    // when the worker wrote it (seconds since the epoch; 0 if unknown)
     json detail;        // task-specific live facts (ImageGen: step, steps, batch_index, batch_size, takes_done, preview_seq)
 };
 std::string jobsDir();  // <cache folder>/ml-jobs

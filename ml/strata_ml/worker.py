@@ -155,7 +155,7 @@ class Worker:
             atomic_write_json(os.path.join(self.home, "worker.json"), {
                 "pid": os.getpid(), "time": time.time(), "started": self.started, "version": __version__,
                 "job": cur, "tasks": sorted(TASKS), "packages": self.packages, "loop": self.loop_time,
-                "started_by_welder": self.started_by_welder,
+                "started_by_welder": self.started_by_welder, "code": CODE_DIR,
             })
             for _ in range(20):
                 if self.quit:
@@ -283,6 +283,11 @@ class Worker:
             except OSError:
                 pass
 
+
+# The ml folder this worker runs from (the one with strata_ml_worker.py). Welder replaces an idle worker
+# whose folder isn't its own: one left running by an older Welder unzipped somewhere else keeps its old
+# code (its own folder never changes, so the code check in loop() never fires).
+CODE_DIR = os.path.realpath(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 _instance_lock = None  # held open for the worker's whole life; the OS lets go when the process ends
 

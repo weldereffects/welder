@@ -608,6 +608,7 @@ WorkerInfo workerInfo() {
     if (j.contains("loop") && j["loop"].is_number()) w.loopAge = nowSeconds() - j["loop"].get<double>();
     if (j.contains("job") && j["job"].is_string()) w.job = j["job"];
     w.startedByWelder = j.value("started_by_welder", false);
+    if (j.contains("code") && j["code"].is_string()) w.code = j["code"];
     if (j.contains("packages")) w.packages = j["packages"];
     if (j.contains("tasks"))
         for (auto& t : j["tasks"])
@@ -720,6 +721,7 @@ JobStatus jobStatus(const std::string& key) {
         s.state = j.value("state", "");
         s.progress = j.value("progress", 0.0);
         s.message = j.value("message", "");
+        if (j.contains("time") && j["time"].is_number()) s.time = j["time"].get<double>();
         if (j.contains("detail") && j["detail"].is_object()) s.detail = j["detail"];
         return s;
     }
@@ -751,6 +753,27 @@ static bool outdatedFor(const WorkerInfo& w, const std::string& key) {
     json j = readJson(S(P(jobDir(key)) / "job.json"));
     std::string task = j.is_object() ? j.value("task", std::string()) : "";
     return !task.empty() && std::find(w.tasks.begin(), w.tasks.end(), task) == w.tasks.end();
+}
+
+// An idle worker running another Welder's ml folder (or one too old to say which): a Welder unzipped into
+// a new folder found the old one's worker still running and gave it its jobs, so fixes in the new
+// Python code never ran (an hf_xet crash kept showing its old, unhandled message).
+static bool otherCode(const WorkerInfo& w) {
+    if (!w.online || !w.job.empty()) return false;
+    const std::string mine = packageDir();
+    if (mine.empty()) return false;
+    if (w.code.empty()) return true;
+    std::error_code ec;
+    if (fs::equivalent(P(w.code), P(mine), ec)) return false;
+    if (!ec) return true;  // both exist and differ
+    auto norm = [](const std::string& s) {
+        std::string t = S(fs::weakly_canonical(P(s)));
+#ifdef _WIN32
+        std::transform(t.begin(), t.end(), t.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+#endif
+        return t;
+    };
+    return norm(w.code) != norm(mine);
 }
 
 // End a worker process that has stopped answering (its heartbeat thread still runs, its main loop doesn't).
@@ -847,8 +870,18 @@ bool ensureWorkerFor(const std::string& key, std::string* err) {
         return launchWorker(err);
     }
     if (w.online) {
-        if (outdatedFor(w, key) && now - lastStop > 10) {
+        static long long stoppedPid = 0;
+        const bool replace = outdatedFor(w, key) || otherCode(w);
+        if (replace && w.pid > 0 && w.pid == stoppedPid && now - lastStop > 8) {
+            killWorkerProcess(w.pid);  // asked to stop and still here: a worker too old to read "stop"
+            stoppedPid = 0;
+            lastLaunch = now;
+            gLastLaunch = -1e9;
+            return launchWorker(err);
+        }
+        if (replace && now - lastStop > 10) {
             stopWorker();
+            stoppedPid = w.pid;
             lastStop = now;
             lastLaunch = -1e9;  // relaunch as soon as it has gone
             gLastLaunch = -1e9;
@@ -861,8 +894,9 @@ bool ensureWorkerFor(const std::string& key, std::string* err) {
 }
 
 void queueJob(const std::string& key) {
-    // stop an outdated worker before queueing, or it takes the job and fails it as an unknown task
-    if (outdatedFor(workerInfo(), key)) {
+    // stop an outdated worker before queueing, or it takes the job and fails it as an unknown task (or
+    // runs it with another Welder's old code)
+    if (const WorkerInfo w = workerInfo(); outdatedFor(w, key) || otherCode(w)) {
         stopWorker();
         for (int i = 0; i < 40 && workerInfo().online; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
