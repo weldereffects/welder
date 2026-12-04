@@ -60,12 +60,25 @@ else:
 """
 
 
-def _explain(err, m):
+def _explain(err, m, has_token=None):
+    """The message the ML panel shows for a failed download. `has_token`: whether an HF token was sent
+    (None: unknown), which tells apart "no token", "the token is wrong" and "the licence isn't accepted"."""
     url = m.get("license_url") or f"https://huggingface.co/{m['repo']}"
     low = err.lower()
     if _refused(err):
         if _no_space(err):
             return "Not enough disk space for the model."
+        if has_token is False:
+            return (f"{m['repo']} is gated: Hugging Face only gives it to a logged-in account that accepted its "
+                    f"licence. Accept it at {url} (Open licence page), then make a Read token (Get a token) and "
+                    f"paste it into HF token in Welder's ML panel.")
+        if has_token and "401 client error" in low:
+            return (f"{m['repo']} is gated, and Hugging Face didn't accept your HF token (401). Make a new Read "
+                    f"token (Get a token) and paste it into HF token in Welder's ML panel.")
+        if has_token:
+            return (f"{m['repo']} is gated, and the account your HF token belongs to hasn't accepted its licence. "
+                    f"Every LTX model and IC-LoRA has its own licence page: accept this one at {url} (Open licence "
+                    f"page), then click Download again.")
         return (f"Hugging Face refused the download: {m['repo']} is gated. Open {url} while logged in, accept the "
                 f"licence, then paste a Read token (huggingface.co/settings/tokens) into Welder's ML panel.")
     if "proxyerror" in low or "connecterror" in low or "connectionerror" in low or "name resolution" in low \
@@ -197,7 +210,7 @@ def download(ctx, params):
         returncode, err_text = _run_download(ctx, args, env, dest, total, err_path)
     if returncode != 0:
         ctx.log(err_text)
-        raise RuntimeError(_explain(err_text, m))
+        raise RuntimeError(_explain(err_text, m, has_token=bool(token)))
     with open(os.path.join(dest, ".complete"), "w", encoding="utf-8") as f:
         json.dump({"repo": m["repo"], "time": time.time()}, f)
     return {"message": f"downloaded {m['label']}"}

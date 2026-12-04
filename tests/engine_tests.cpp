@@ -1766,16 +1766,28 @@ int main(int argc, char** argv) {
         ml::setHome((root / "home").string());
         setCacheRoot((root / "cache").string());
         fs::create_directories(root / "home");
-        auto heartbeat = [&](json tasks) {
+        // a worker from this Welder's ml folder reports it ("code"); one from before 0.3.2 doesn't
+        auto heartbeat = [&](json tasks, std::string code = ml::packageDir()) {
             const double now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-            std::ofstream(root / "home" / "worker.json") << json{{"time", now}, {"job", nullptr}, {"tasks", tasks}}.dump();
+            json hb{{"time", now}, {"job", nullptr}, {"tasks", tasks}};
+            if (code != "-") hb["code"] = code;
+            std::ofstream(root / "home" / "worker.json") << hb.dump();
         };
         fs::create_directories(fs::path(ml::jobDir("ig1")));
         std::ofstream(fs::path(ml::jobDir("ig1")) / "job.json") << R"({"task": "imagegen", "params": {}})";
         heartbeat({"ltx", "imagegen"});
         CHECK(ml::workerInfo().online);
         CHECK(ml::ensureWorkerFor("ig1", nullptr));
-        CHECK(!fs::exists(root / "home" / "stop"));  // it knows the task: left alone
+        CHECK(!fs::exists(root / "home" / "stop"));  // it knows the task and runs this Welder's code: left alone
+        if (!ml::packageDir().empty()) {
+            // knows the task, but runs another Welder's ml folder (or doesn't say): stopped before a job is queued
+            for (std::string other : {(root / "old-welder" / "ml").string(), std::string("-")}) {
+                heartbeat({"ltx", "imagegen"}, other);
+                ml::queueJob("ig1");
+                CHECK(fs::exists(root / "home" / "stop"));
+                fs::remove(root / "home" / "stop");
+            }
+        }
         heartbeat({"ltx", "depth"});
         CHECK(ml::ensureWorkerFor("ig1", nullptr));
         CHECK(fs::exists(root / "home" / "stop"));  // 0.1.0's worker: asked to stop so the new one starts

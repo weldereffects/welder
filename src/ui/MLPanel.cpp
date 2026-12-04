@@ -2,6 +2,7 @@
 // needs (with Download buttons), and Run / Cancel with the job's progress.
 #include <chrono>
 #include <cstring>
+#include <ctime>
 #include <map>
 
 #include "App.h"
@@ -29,6 +30,10 @@ const ml::WorkerInfo& worker() {
     }
     return w;
 }
+
+// When this Welder started: a job error written before then is from an earlier session (maybe an older
+// Welder), and is shown as such rather than as what just happened.
+const double kSessionStart = (double)std::time(nullptr);
 
 ml::JobStatus jobStatusCached(const std::string& key) {
     static std::map<std::string, std::pair<double, ml::JobStatus>> c;
@@ -299,8 +304,28 @@ void modelRow(App& app, const std::string& id) {
             name();
             if (st.state == "error") {
                 ImGui::PushTextWrapPos(0);
-                ImGui::TextColored(kBad, "%s", st.message.c_str());
+                if (st.time > 0 && st.time < kSessionStart - 5) {
+                    // from before this Welder started (maybe an older Welder's worker): say so, dimmed
+                    char when[64] = "";
+                    std::time_t t = (std::time_t)st.time;
+                    if (std::tm* tm = std::localtime(&t)) std::strftime(when, sizeof(when), "%b %d %H:%M", tm);
+                    ImGui::TextDisabled("Last try (%s) failed: %s", when, st.message.c_str());
+                } else {
+                    ImGui::TextColored(kBad, "%s", st.message.c_str());
+                }
                 ImGui::PopTextWrapPos();
+                // a gated model: the two pages the message talks about, one click each
+                if (info.value("gated", false) && st.message.find("gated") != std::string::npos) {
+                    if (ImGui::SmallButton("Open licence page"))
+                        ml::openFolder(info.value("license_url", "https://huggingface.co/" + info.value("repo", std::string())));
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Log in to Hugging Face there and accept the licence for this model.");
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("Get a token")) ml::openFolder("https://huggingface.co/settings/tokens");
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Make a token with Read access and paste it into HF token above\n"
+                                          "(in the ML worker section). The same token works for every model.");
+                }
             }
         }
     }

@@ -300,6 +300,27 @@ class WorkerTests(unittest.TestCase):
                          "index out of bounds")
         self.assertEqual(_error_line("Traceback...\nValueError: bad\n"), "ValueError: bad")
 
+    def test_gated_messages(self):
+        """Gated downloads: no token, a token Hugging Face rejects, and a token whose account hasn't accepted."""
+        from strata_ml.models import _explain, _refused, registry
+        m = registry()["models"]["ltx-ic-upscaler"]
+        e401 = "huggingface_hub.errors.GatedRepoError: 401 Client Error. Cannot access gated repo"
+        e403 = "huggingface_hub.errors.GatedRepoError: 403 Client Error. Cannot access gated repo"
+        self.assertTrue(_refused(e401) and _refused(e403))
+        for err, tok, want in ((e401, False, "Get a token"), (e401, True, "didn't accept your HF token"),
+                               (e403, True, "hasn't accepted its licence")):
+            msg = _explain(err, m, has_token=tok)
+            self.assertIn("gated", msg)  # the panel shows the licence / token buttons on "gated"
+            self.assertIn(want, msg)
+            self.assertNotIn("Strata", msg)
+
+    def test_worker_reports_its_code_folder(self):
+        """The heartbeat names the ml folder, so Welder can replace a worker left running from another folder."""
+        from strata_ml import worker
+        ml_dir = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ml"))
+        self.assertEqual(worker.CODE_DIR, ml_dir)
+        self.assertTrue(os.path.exists(os.path.join(worker.CODE_DIR, "strata_ml_worker.py")))
+
     def _fake_download(self, outcomes):
         from strata_ml import models
         from strata_ml.util import JobContext
