@@ -625,22 +625,26 @@ bool contains(const std::string& hay, const char* needle) {
 void reopenLater(UiState* u) { u->showShortcuts = true; }
 }  // namespace
 
-void drawShortcutsWindow(App& app, UiState& ui) {
-    if (ui.showShortcuts) {
-        ImGui::OpenPopup("Keyboard shortcuts");
-        ui.showShortcuts = false;
-        gK.error.clear();
-    }
+// Help > Keyboard Shortcuts (and the menus' entries): Preferences, on its Keyboard and mouse page.
+void drawShortcutsWindow(App&, UiState& ui) {
+    if (!ui.showShortcuts) return;
+    ui.showShortcuts = false;
+    gK.error.clear();
+    ui.showPrefs = true;
+    ui.prefsTab = kPrefsKeysPage;
+}
+
+bool shortcutsTakingKeys() { return !gK.recId.empty() || gK.escFrame == ImGui::GetFrameCount(); }
+void shortcutsStopRecording() { stopRecording(); }
+
+// Preferences > Keyboard and mouse: presets, the mouse, and every key, changed by clicking it.
+void drawShortcutsEditor(App& app, UiState& ui) {
     const float em = ImGui::GetFontSize();
-    ImGui::SetNextWindowSize(ImVec2(em * 58, em * 46), ImGuiCond_Appearing);
-    if (!ImGui::BeginPopupModal("Keyboard shortcuts", nullptr)) {
-        if (!gK.recId.empty()) stopRecording();
-        return;
-    }
     pollRecording();
     UiState* u = &ui;
 
     // ---- presets and files
+    prefsBox("Shortcut presets");
     kit::rowLabel("preset", "A starting point for the keys and the mouse. Welder: the classic compositing keys (the default).\n"
                             "Blender style / Maya style: the 3D viewer's mouse and the keys those apps use for the same things.\n"
                             "Your own presets (Save as preset) are listed after them.");
@@ -708,6 +712,7 @@ void drawShortcutsWindow(App& app, UiState& ui) {
     ImGui::SameLine();
     if (ImGui::Button("Reset all")) ImGui::OpenPopup("Reset all keys?");
     if (!gK.error.empty()) ImGui::TextColored(ImVec4(1, 0.45f, 0.4f, 1), "%s", gK.error.c_str());
+    ImGui::TextDisabled("Saved as you go, in keymap.json in the settings folder.");
 
     if (ImGui::BeginPopup("Save keys as preset")) {
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
@@ -738,8 +743,10 @@ void drawShortcutsWindow(App& app, UiState& ui) {
         ImGui::EndPopup();
     }
 
+    prefsBoxEnd();
+
     // ---- mouse (the same settings as Preferences > Node Graph)
-    ImGui::SeparatorText("Mouse");
+    prefsBox("Mouse");
     {
         static const char* navs[] = {"Maya style", "Blender style"};
         int cur = app.nav3d == "blender" ? 1 : 0;
@@ -770,8 +777,10 @@ void drawShortcutsWindow(App& app, UiState& ui) {
             app.saveSettings();
     }
 
+    prefsBoxEnd();
+
     // ---- the table
-    ImGui::SeparatorText("Keys");
+    prefsBox("Keys");
     ImGui::SetNextItemWidth(em * 16);
     ImGui::InputTextWithHint("##keyfilter", "search actions or keys", gK.filter, sizeof gK.filter);
     ImGui::SameLine();
@@ -779,7 +788,8 @@ void drawShortcutsWindow(App& app, UiState& ui) {
     ImGui::SameLine();
     ImGui::TextDisabled(gK.recId.empty() ? "Click a key to change it, + to add one, right-click a key to remove it."
                                          : "Press the new key (with Ctrl, Alt or Shift if you like). Esc cancels.");
-    ImGui::BeginChild("##keys", ImVec2(0, -ImGui::GetFrameHeightWithSpacing() - 4));
+    ImGui::TextDisabled("Keys of a tool (Roto, Tracker, 3D) win over the Viewer's while it's open.");
+    ImGui::BeginChild("##keys", ImVec2(-8, std::max(em * 14, ImGui::GetContentRegionAvail().y - em * 1.2f)));
     std::string ctx;
     bool open = false;
     const ImVec4 warn(1.0f, 0.62f, 0.25f, 1);
@@ -855,13 +865,7 @@ void drawShortcutsWindow(App& app, UiState& ui) {
     }
     if (open) ImGui::EndTable();
     ImGui::EndChild();
-    if (ImGui::Button("Close") || (gK.recId.empty() && gK.escFrame != ImGui::GetFrameCount() && ImGui::IsKeyPressed(ImGuiKey_Escape) && !ImGui::IsAnyItemActive())) {
-        stopRecording();
-        ImGui::CloseCurrentPopup();
-    }
-    ImGui::SameLine();
-    ImGui::TextDisabled("Saved as you go, in keymap.json in the settings folder. Keys of a tool (Roto, Tracker, 3D) win over the Viewer's while it's open.");
-    ImGui::EndPopup();
+    prefsBoxEnd();
 }
 
 }  // namespace strata::ui
