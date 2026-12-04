@@ -610,6 +610,13 @@ int main(int argc, char** argv) {
         theme().small = io.Fonts->AddFontFromFileTTF(font.c_str(), 11.5f * scale, &cfg);
         mergeLanguageFonts(io, 11.5f * scale);
     }
+    {  // the pixel font some themes use (Hacker, Retro Desktop, Workstation): ImGui's own ProggyClean
+        ImFontConfig px;
+        px.SizePixels = std::round(13.0f * scale);
+        px.PixelSnapH = true;
+        theme().pixel = io.Fonts->AddFontDefaultBitmap(&px);
+        if (!theme().regular) io.FontDefault = nullptr;  // (no Roboto: the first font stays the default)
+    }
     theme().uiScale = scale;
     applyTheme(app.themeName);
 
@@ -1693,6 +1700,7 @@ int main(int argc, char** argv) {
                     } else if (what == "look") {  // a built-in theme's look ("linux"), as Preferences picks it
                         look() = builtinLook(arg);
                         if (arg == "linux") app.newNodeOnA = true;
+                        if (look().curvedPipes) app.curvedPipes = true;
                         ui.pendingLook = true;
                     } else if (what == "lookjson") {  // look values over the current ones ({"shape":"pill",...})
                         json j = lookToJson(look());

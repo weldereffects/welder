@@ -1,12 +1,13 @@
 // Themes: the ImGui style plus the colours Welder draws by hand (node graph canvas and tiles,
-// viewer surround, cards, toolbar icons). Five palettes; Graphite is the default.
+// viewer surround, cards, toolbar icons). Five palettes; Graphite is the default. The other themes
+// (Linux Dark, Studio Light, Mono ...) are looks over one of these palettes (kThemeLooks below).
 //   graphite  neutral greys, amber accent (the classic look, refined)
 //   forge     warm charcoal, molten orange accent
 //   midnight  cool blue-black, teal accent
 //   neutral   true mid grey, quiet blue accent (colour-critical work)
 //   linux     flat mid-dark grey, compact square panels, solid node tiles, black pipes (a classic
 //             workstation compositor feel)
-// Each one is a starting Look (Look.h): Preferences > Colours changes any of it.
+// Each one is a starting Look (Look.h): Preferences > Appearance changes any of it.
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -26,7 +27,9 @@ ThemeColors& theme() {
 }
 
 const std::vector<std::string>& themeNames() {
-    static const std::vector<std::string> n = {"graphite", "forge", "midnight", "neutral", "linux"};
+    static const std::vector<std::string> n = {"graphite",  "forge",  "midnight",      "neutral",    "linux",  "linux-dark",
+                                               "studio-light", "slate", "mono",         "outline",    "harbor", "pewter",
+                                               "retro-desktop", "soft-glass", "hacker", "workstation"};
     return n;
 }
 
@@ -36,6 +39,17 @@ std::string themeLabel(const std::string& name) {
     if (name == "midnight") return "Midnight (blue-black, teal)";
     if (name == "neutral") return "Neutral (mid grey, for grading)";
     if (name == "linux") return "Linux (flat grey, compact, solid nodes)";
+    if (name == "linux-dark") return "Linux Dark (Linux, darker)";
+    if (name == "studio-light") return "Studio Light (light grey, pastel nodes)";
+    if (name == "slate") return "Slate (blue-grey, teal, bevelled nodes)";
+    if (name == "mono") return "Mono (greyscale, square)";
+    if (name == "outline") return "Outline (black and white, coloured edges)";
+    if (name == "harbor") return "Harbor (blue-grey, underlined nodes)";
+    if (name == "pewter") return "Pewter (mid grey, pill nodes, curved pipes)";
+    if (name == "retro-desktop") return "Retro Desktop (90s desktop, raised 3D)";
+    if (name == "soft-glass") return "Soft Glass (light, soft blue)";
+    if (name == "hacker") return "Hacker (black and green, pixel font)";
+    if (name == "workstation") return "Workstation (old Unix, slate and tan)";
     return name;
 }
 
@@ -62,7 +76,36 @@ struct Palette {
     RGB icon;            // toolbar line icons
 };
 
-Palette palette(const std::string& name) {
+// The palette a theme's look starts from (the five palettes are themes of their own too).
+std::string paletteOf(const std::string& theme) {
+    if (theme == "linux-dark") return "linux";
+    if (theme == "slate" || theme == "harbor" || theme == "workstation") return "midnight";
+    if (theme == "studio-light" || theme == "mono" || theme == "outline" || theme == "pewter" || theme == "retro-desktop" ||
+        theme == "soft-glass" || theme == "hacker")
+        return "neutral";
+    return theme;
+}
+
+// The themes that are looks over a palette: the look's values (lookFromJson's keys) over the defaults.
+const std::map<std::string, const char*>& themeLooks() {
+    static const std::map<std::string, const char*> m = {
+        {"linux-dark", R"({"brightness":0.13,"contrast":1.1,"canvas":"#2E2E2E","viewer_bg":"#121212","pipe":"#000000","mask_pipe":"#1C1C1C","node_colors":{"Read":"#8C8C8C","Write":"#B8A23A","Image":"#8C8C8C","Merge":"#3D66A8","Filter":"#B86E2C","Draw":"#4A8F46","Color":"#7E67A8","Transform":"#97708A","Keyer":"#2F857D","Channel":"#8A674A","Time":"#6F9682","Viewer":"#555555"}})"},
+        {"studio-light", R"({"brightness":0.66,"contrast":0.9,"accent":"#2F6FD0","canvas":"#B4B4B4","viewer_bg":"#6E6E6E","compact":true,"square":false,"labels_right":true,"buttons_right":true,"grid_dots":false,"tiles":"solid","shape":"rounded","tint_pipes":false,"pipe":"#262626","mask_pipe":"#5A5A5A","node_text":"dark","fit_panels":true,"node_colors":{"Read":"#D6D6D6","Write":"#F0DC78","Image":"#D6D6D6","Merge":"#8DB0E8","Filter":"#F0AE72","Draw":"#94D08F","Color":"#C2B0E6","Transform":"#DDB3CB","Keyer":"#7FCFC6","Channel":"#D2B08E","Time":"#B5D6C4","Viewer":"#A0A0A0"}})"},
+        {"slate", R"({"brightness":0.19,"accent":"#4FD1C5","compact":true,"labels_right":true,"tiles":"solid","shape":"bevel","tint_pipes":false,"pipe":"#9AA8BC","mask_pipe":"#5E6B80","grid_dots":false,"node_text":"auto","fit_panels":true,"node_colors":{"Read":"#7D8898","Write":"#C9B86A","Image":"#7D8898","Merge":"#5B7FB8","Filter":"#C08A5A","Draw":"#6AA37A","Color":"#8E7FB8","Transform":"#A07F9E","Keyer":"#4F9E98","Channel":"#9C8466","Time":"#7FA39A","Viewer":"#56627A"}})"},
+        {"mono", R"({"brightness":0.18,"contrast":0.85,"accent":"#E0E0E0","canvas":"#262626","viewer_bg":"#2E2E2E","square":true,"compact":true,"tiles":"strip","shape":"square","tint_pipes":false,"pipe":"#8A8A8A","mask_pipe":"#555555","grid_dots":false,"node_colors":{"Image":"#9A9A9A","Read":"#9A9A9A","Write":"#C8C8C8","Merge":"#7A8AA0","Filter":"#A09080","Draw":"#88A088","Color":"#9C94A8","Transform":"#A0909A","Keyer":"#80A09C","Channel":"#A09888","Time":"#90A098","Viewer":"#707070"}})"},
+        {"outline", R"({"brightness":0.07,"contrast":1.4,"accent":"#FFFFFF","text":"#F2F2F2","canvas":"#000000","viewer_bg":"#000000","square":false,"compact":false,"tiles":"outline","shape":"rounded","node_text":"light","tint_pipes":false,"pipe":"#E6E6E6","mask_pipe":"#7A7A7A","grid_dots":true,"node_colors":{"Image":"#BDBDBD","Read":"#BDBDBD","Write":"#FFD23F","Merge":"#3FA0FF","Filter":"#FF8A2A","Draw":"#45D16B","Color":"#B57BFF","Transform":"#FF6FB5","Keyer":"#2FE0C8","Channel":"#E0A060","Time":"#9AE6B4","Viewer":"#8A8A8A"}})"},
+        {"harbor", R"({"brightness":0.16,"contrast":1.15,"accent":"#F05A3C","text":"#D8DCE2","canvas":"#262A31","viewer_bg":"#1B1E23","square":true,"compact":true,"tiles":"underline","shape":"square","node_text":"light","tint_pipes":false,"pipe":"#E8C547","mask_pipe":"#4AA8FF","grid_dots":true,"labels_right":true,"node_colors":{"Image":"#D0D0D0","Read":"#D0D0D0","Write":"#D0D0D0","Merge":"#B8B8B8","Filter":"#F0962E","Draw":"#E0E0E0","Color":"#C04AD8","Transform":"#4AA8FF","Keyer":"#3FCB6E","Channel":"#E8C547","Time":"#FFFFFF","Viewer":"#8A8A8A"}})"},
+        {"pewter", R"({"brightness":0.3,"contrast":0.8,"accent":"#C9C46A","text":"#E4E4E4","canvas":"#4C4C4C","viewer_bg":"#3E3E3E","square":false,"compact":true,"tiles":"solid","shape":"pill","node_text":"dark","tint_pipes":false,"pipe":"#EDEDED","mask_pipe":"#9A9A9A","grid_dots":false,"node_colors":{"Image":"#C8CBB8","Read":"#C8CBB8","Write":"#D9D58A","Merge":"#C9CEC0","Filter":"#C6CBBE","Draw":"#CFD4B0","Color":"#C3C8C8","Transform":"#BFC6D0","Keyer":"#BFD0C4","Channel":"#D0C8B8","Time":"#C8C8C8","Viewer":"#A8A8A8"},"curved_pipes":true})"},
+        {"retro-desktop", R"({"brightness":0.75,"contrast":1.5,"accent":"#000080","text":"#000000","canvas":"#008080","viewer_bg":"#000000","square":true,"compact":false,"tiles":"solid","shape":"bevel","node_text":"auto","tint_pipes":false,"pipe":"#FFFFFF","mask_pipe":"#C0C0C0","grid_dots":false,"buttons_right":true,"node_colors":{"Image":"#C0C0C0","Read":"#C0C0C0","Write":"#FFFF00","Merge":"#0000FF","Filter":"#FF8000","Draw":"#00C000","Color":"#C000C0","Transform":"#00C0C0","Keyer":"#008000","Channel":"#808000","Time":"#FFFFFF","Viewer":"#808080"},"raised":true,"font":"pixel"})"},
+        {"soft-glass", R"({"brightness":0.9,"contrast":0.7,"accent":"#2F7BF6","text":"#1D1D1F","canvas":"#E8E8EC","viewer_bg":"#2B2B2E","square":false,"compact":false,"tiles":"solid","shape":"rounded","node_text":"auto","tint_pipes":true,"grid_dots":true,"buttons_right":true,"labels_right":true,"fit_panels":true,"node_colors":{"Image":"#D1D1D6","Read":"#D1D1D6","Write":"#FFD60A","Merge":"#64A8FF","Filter":"#FF9F43","Draw":"#5FD178","Color":"#BF8CFF","Transform":"#FF7FAF","Keyer":"#40D0C8","Channel":"#D8B48A","Time":"#A0E0C0","Viewer":"#8E8E93"}})"},
+        {"hacker", R"({"brightness":0.02,"contrast":1.6,"accent":"#33FF66","text":"#33FF66","canvas":"#000000","viewer_bg":"#000000","square":true,"compact":true,"tiles":"outline","shape":"square","node_text":"light","tint_pipes":false,"pipe":"#1FAF46","mask_pipe":"#0B5F24","grid_dots":true,"labels_right":true,"node_colors":{"Image":"#33FF66","Read":"#33FF66","Write":"#33FF66","Merge":"#33FF66","Filter":"#33FF66","Draw":"#33FF66","Color":"#33FF66","Transform":"#33FF66","Keyer":"#33FF66","Channel":"#33FF66","Time":"#33FF66","Viewer":"#33FF66"},"font":"pixel"})"},
+        {"workstation", R"({"brightness":0.42,"contrast":1.35,"accent":"#E2C48E","text":"#F4F1EA","canvas":"#4F5E73","viewer_bg":"#2E3644","square":true,"compact":false,"tiles":"solid","shape":"bevel","node_text":"dark","tint_pipes":false,"pipe":"#F0E6D2","mask_pipe":"#9AA6B6","grid_dots":false,"buttons_right":false,"labels_right":true,"node_colors":{"Image":"#C9BFA9","Read":"#C9BFA9","Write":"#E2C48E","Merge":"#A9B8CC","Filter":"#D4A884","Draw":"#B5C49A","Color":"#BBA9C9","Transform":"#C9A9B5","Keyer":"#9EC4BE","Channel":"#CDB48E","Time":"#B8C8B8","Viewer":"#8E96A2"},"raised":true,"font":"pixel"})"},
+    };
+    return m;
+}
+
+Palette palette(const std::string& themeName) {
+    const std::string name = paletteOf(themeName);
     if (name == "linux")
         return {{47, 47, 47}, {59, 59, 59}, {59, 59, 59}, {38, 38, 38}, {48, 48, 48}, {74, 74, 74}, {90, 90, 90}, {24, 24, 24},
                 {214, 214, 214}, {158, 158, 158}, {240, 240, 240}, {240, 165, 58}, {72, 72, 72}, {42, 42, 42}, {84, 84, 84},
@@ -107,10 +150,12 @@ Palette lookPalette(const Look& l) {
         for (RGB* c : {&p.bg, &p.panel, &p.card, &p.frame, &p.frameHi, &p.button, &p.buttonHi, &p.border, &p.canvas, &p.viewerBg,
                        &p.grid, &p.tile})
             move(*c);
-        if (target > 150 && l.text < 0) {  // a light interface: dark text
-            p.text = {22, 22, 22};
-            p.muted = {70, 70, 70};
-            p.value = {0, 0, 0};
+        if (target > 150) {  // a light interface: dark text (unless the look has its own) and dark icons
+            if (l.text < 0) {
+                p.text = {22, 22, 22};
+                p.muted = {70, 70, 70};
+                p.value = {0, 0, 0};
+            }
             p.icon = {40, 40, 40};
         }
     }
@@ -135,6 +180,8 @@ Look& look() {
 
 bool Look::operator==(const Look& o) const { return lookToJson(*this) == lookToJson(o); }
 
+static void applyLookJson(Look& l, const json& j);
+
 Look builtinLook(const std::string& name) {
     Look l;
     bool known = false;
@@ -153,6 +200,7 @@ Look builtinLook(const std::string& name) {
                         {"Draw", 0x5FAE5A},  {"Color", 0x9B82C9}, {"Transform", 0xB88AA6}, {"Keyer", 0x3FA39A},
                         {"Channel", 0xA67F5C}, {"Time", 0x8FB8A0}, {"Viewer", 0x6D6D6D}};
     }
+    if (auto it = themeLooks().find(l.base); it != themeLooks().end()) applyLookJson(l, json::parse(it->second));
     return l;
 }
 
@@ -162,7 +210,8 @@ json lookToJson(const Look& l) {
               {"square", l.square},   {"labels_right", l.labelsRight}, {"buttons_right", l.buttonsRight},
               {"grid_dots", l.gridDots}, {"tiles", l.tiles},        {"shape", l.shape},         {"node_text", l.nodeText},
               {"tint_pipes", l.tintPipes}, {"pipe", l.pipe},        {"mask_pipe", l.maskPipe},
-              {"viewer_rows", l.viewerRows}, {"fit_panels", l.fitPanels}};
+              {"viewer_rows", l.viewerRows}, {"fit_panels", l.fitPanels}, {"raised", l.raised}, {"font", l.font},
+              {"curved_pipes", l.curvedPipes}};
     json nc = json::object();
     for (auto& [k, v] : l.nodeColors) nc[k] = colorHex(v);
     j["node_colors"] = nc;
@@ -185,9 +234,9 @@ int hexValue(const json& v, int def) {  // 0xRRGGBB from "#RRGGBB", a number, or
 }
 }  // namespace
 
-Look lookFromJson(const json& j) {
-    Look l = builtinLook(j.is_object() ? j.value("base", std::string("graphite")) : std::string("graphite"));
-    if (!j.is_object()) return l;
+// j's values over l (missing ones keep l's)
+static void applyLookJson(Look& l, const json& j) {
+    if (!j.is_object()) return;
     auto num = [&](const char* k, float& v) {
         if (j.contains(k) && j[k].is_number()) v = j[k].get<float>();
     };
@@ -222,6 +271,9 @@ Look lookFromJson(const json& j) {
     hex("mask_pipe", l.maskPipe);
     flag("viewer_rows", l.viewerRows);
     flag("fit_panels", l.fitPanels);
+    flag("raised", l.raised);
+    str("font", l.font, {"default", "pixel"});
+    flag("curved_pipes", l.curvedPipes);
     if (j.contains("node_colors") && j["node_colors"].is_object()) {
         l.nodeColors.clear();
         for (auto& [k, v] : j["node_colors"].items()) {
@@ -229,6 +281,11 @@ Look lookFromJson(const json& j) {
             if (c >= 0) l.nodeColors[k] = c;
         }
     }
+}
+
+Look lookFromJson(const json& j) {
+    Look l = builtinLook(j.is_object() ? j.value("base", std::string("graphite")) : std::string("graphite"));
+    applyLookJson(l, j);
     return l;
 }
 
@@ -349,6 +406,12 @@ void applyLook() {
     c[ImGuiCol_NavHighlight] = accent;
     c[ImGuiCol_PlotHistogram] = accent;
     c[ImGuiCol_ModalWindowDimBg] = ImVec4(0, 0, 0, 0.45f);
+    if (l.raised) {  // old-desktop 3D: fields and buttons with a light edge and a dark shadow below and right
+        s.FrameBorderSize = 1;
+        const RGB pn = p.panel;
+        c[ImGuiCol_Border] = v4({clamp255(pn.r + (255 - pn.r) * 0.6f), clamp255(pn.g + (255 - pn.g) * 0.6f), clamp255(pn.b + (255 - pn.b) * 0.6f)});
+        c[ImGuiCol_BorderShadow] = v4({clamp255(pn.r * 0.3f), clamp255(pn.g * 0.3f), clamp255(pn.b * 0.3f)});
+    }
 
     ThemeColors& t = theme();
     t.canvas = u32(p.canvas);
@@ -369,6 +432,13 @@ void applyLook() {
     t.segmentOn = u32(p.button);
     t.bg = u32(p.bg);
     t.rounding = rnd;
+    // the font: the pixel one in place of all three (main.cpp loads it beside Roboto)
+    if (!t.regular0 && !t.medium0 && !t.small0) t.regular0 = t.regular, t.medium0 = t.medium, t.small0 = t.small;
+    const bool px = l.font == "pixel" && t.pixel;
+    t.regular = px ? t.pixel : t.regular0;
+    t.medium = px ? t.pixel : t.medium0;
+    t.small = px ? t.pixel : t.small0;
+    if (ImGui::GetCurrentContext() && t.regular) ImGui::GetIO().FontDefault = t.regular;
 }
 
 // ------------------------------------------------------------------ presets

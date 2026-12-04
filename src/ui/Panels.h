@@ -45,6 +45,8 @@ struct ThemeColors {
     ImFont* regular = nullptr;  // labels, menus (the default font)
     ImFont* medium = nullptr;   // values, names, headers
     ImFont* small = nullptr;    // uppercase section headers, captions
+    ImFont* pixel = nullptr;    // the blocky bitmap font (Look::font "pixel" puts it in place of the three above)
+    ImFont *regular0 = nullptr, *medium0 = nullptr, *small0 = nullptr;  // the three as loaded
 };
 ThemeColors& theme();
 // the theme's accent at an alpha (0-255)

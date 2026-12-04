@@ -1264,6 +1264,7 @@ static void drawLookPrefs(App& app, UiState& ui) {
                 if (ImGui::Selectable(themeLabel(t).c_str(), current.empty() && t == l.base && asBuilt)) {
                     l = builtinLook(t);
                     if (t == "linux") app.newNodeOnA = true;  // (its feel: the selected node into A)
+                    if (l.curvedPipes) app.curvedPipes = true;  // (Pewter: curved pipes)
                     current.clear();
                     changed = true;
                 }
@@ -1342,7 +1343,7 @@ static void drawLookPrefs(App& app, UiState& ui) {
         std::string built = "Built in: ";
         for (size_t i = 0; i < themeNames().size(); ++i) {
             const std::string t = themeLabel(themeNames()[i]);
-            built += (i ? " \xC2\xB7 " : "") + t.substr(0, t.find(' '));
+            built += (i ? " \xC2\xB7 " : "") + t.substr(0, t.find(" ("));
         }
         built += ".";
         const auto names = lookPresetNames();
@@ -1452,6 +1453,14 @@ static void drawLookPrefs(App& app, UiState& ui) {
     radioB("OK / Cancel on the right", l.buttonsRight, true);
     next();
     radioB("on the left##btn", l.buttonsRight, false);
+    kit::rowLabel("frames", "Raised: fields and buttons with a light edge and a dark shadow, like an old desktop");
+    radioB("flat", l.raised, false);
+    next();
+    radioB("raised 3D", l.raised, true);
+    also("font");
+    radioS("smooth##font", l.font, "default");
+    next();
+    radioS("pixel", l.font, "pixel");
     kit::rowLabel("viewer toolbar",
                   "Two rows: channels, display and what's viewed on the left, resolution, proxy and pause on the right;\n"
                   "then gain, gamma and saturation sliders and the view buttons.");
@@ -1513,6 +1522,10 @@ static void drawLookPrefs(App& app, UiState& ui) {
     if (kit::checkbox("tint by source node", &l.tintPipes)) changed = true;
     also("mask pipes");
     colorEdit("##maskpipe", l.maskPipe, IM_COL32(150, 150, 150, 255));
+    kit::rowLabel("pipe shape", "The same as Node Graph > Curved pipes (Pewter turns it on)");
+    if (ImGui::RadioButton("straight##pipes", !app.curvedPipes)) app.curvedPipes = false, app.saveSettings();
+    next();
+    if (ImGui::RadioButton("curved##pipes", app.curvedPipes)) app.curvedPipes = true, app.saveSettings();
     kit::rowLabel("node text", "The names' colour on solid tiles");
     radioS("auto (dark on light tiles)", l.nodeText, "auto");
     next();
