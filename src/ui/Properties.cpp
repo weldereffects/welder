@@ -4044,6 +4044,15 @@ void setParamComp(json& v, int n, int k, double val, double frame, const std::ve
 void drawFloatPanels(App& app, UiState& ui);
 
 void drawProperties(App& app, UiState& ui) {
+    if (app.panelClosed("Properties")) {  // closed from its tab (#105): nodes float instead
+        for (auto& name : std::vector<std::string>(app.panels.begin(), app.panels.end()))
+            if (name != App::kProjectPanel && app.node(name)) app.panelsToFloat.push_back(name);  // (the bin's panels float)
+        app.panels.clear();
+        app.panelsToExpand.clear();
+        drawExprEditor(app);
+        drawFloatPanels(app, ui);
+        return;
+    }
     ImGui::Begin(ui.win("Properties").c_str());
     if (!app.panelsToExpand.empty()) {  // a node was just opened: the bin's tab to the front (focus stays where it is)
         ImGuiWindow* w = ImGui::GetCurrentWindow();

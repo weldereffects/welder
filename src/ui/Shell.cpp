@@ -548,9 +548,11 @@ void drawMenuBar(App& app, UiState& ui) {
             ui.showScriptEditor = true;
             ImGui::SetWindowFocus("Script Editor");
         }
+        // (a panel closed from its tab's right-click menu shows unticked: picking it opens it again, #105)
         for (const char* w : {"Viewer", "Node Graph", "Properties", "Curve Editor", "Dope Sheet", "Scopes", "Messages", "Timeline", "Nodes"})
-            if (ImGui::MenuItem(w)) {
+            if (ImGui::MenuItem(w, nullptr, !app.panelClosed(w))) {
                 if (!ui.maximized.empty() && ui.maximized != w) ui.maximized.clear();
+                app.setPanelClosed(w, false);
                 ImGui::SetWindowFocus(w);
             }
         ImGui::EndMenu();
@@ -1555,8 +1557,8 @@ static void drawPreferences(App& app, UiState& ui) {
         app.saveSettings();
     if (kit::checkbox("Node properties float", &app.floatNewPanels,
                       "Nodes you open get floating properties windows of their own, just above the mouse,\n"
-                      "instead of panels in the Properties bin. With this on you can close the Properties panel\n"
-                      "for good (save the workspace). The same as the bin's \"float new panels\" lock."))
+                      "instead of panels in the Properties bin. The same as the bin's \"float new panels\" lock.\n"
+                      "Right-click the Properties tab > Close panel does this too and hides the bin (Window > Properties brings it back)."))
         app.saveSettings();
     {
         static std::vector<std::string> blocked;
