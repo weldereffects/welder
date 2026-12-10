@@ -184,11 +184,7 @@ std::string channelSummary(const std::vector<std::string>& chans) {
 bool hexagonal(const Node* n) { return n->type == "FrameHold" || n->type == "TimeOffset"; }
 
 // the classic postage stamp: Reads show a thumbnail above their name (Node tab: postage stamp).
-// Any other node shows one when asked (Alt+T, or the Node tab), off by default.
-bool hasStamp(const Node* n) {
-    if (n->type == "Dot" || n->type == "Viewer" || isAnnotation(n)) return false;
-    return n->ui.value("postage_stamp", n->type == "Read");
-}
+bool hasStamp(const Node* n) { return n->type == "Read" && n->ui.value("postage_stamp", true); }
 constexpr float kStampW = 88;  // 16:9 inside, about the usual stamp height
 float stampHeight(const Node* n) { return hasStamp(n) ? std::round(kStampW * 9.0f / 16.0f) : 0.0f; }
 
@@ -360,9 +356,6 @@ ImVec2 precompInnerPort(const Node* n) { return ImVec2(pos(n).x + size(n).x / 2,
 // deadzone either side of the node's centre keeps the side it had (no flicker while it's dragged
 // over / under the node). The sides are display state only: nothing is saved.
 bool gSidePorts = true;
-// Preferences > Node Graph > flow: false = top to bottom (the classic), true = left to right (inputs
-// on the left edge, the output on the right, A and masks on the top / bottom edges).
-bool gHorizontal = false;
 constexpr float kSideDeadzone = 24;  // graph px either side of the node's centre
 std::map<std::pair<const Node*, int>, bool> gPortLeft;  // the side each port was last on
 
@@ -388,9 +381,7 @@ bool portLeft(const Node* n, int i) {
         gPortLeft.erase(key);
         return !mask;
     }
-    // (left to right: "left" is the top edge, and the source's height decides)
-    const float cx = gHorizontal ? pos(n).y + size(n).y / 2 : pos(n).x + size(n).x / 2;
-    const float sx = gHorizontal ? pos(src).y + size(src).y / 2 : pos(src).x + size(src).x / 2;
+    const float cx = pos(n).x + size(n).x / 2, sx = pos(src).x + size(src).x / 2;
     bool left;
     if (sx < cx - kSideDeadzone) left = true;
     else if (sx > cx + kSideDeadzone) left = false;
@@ -416,47 +407,8 @@ ImVec2 inputPoint(const Node* n, int i, ImVec2* dir) {
         return ImVec2(p.x + s.x * (i + 0.5f) / 10, p.y);
     }
     if (n->type == "Dot") {  // pipes run through a Dot's centre, so a corner made with Dots is square
-        *dir = gHorizontal ? ImVec2(-1, 0) : ImVec2(0, -1);
+        *dir = ImVec2(0, -1);
         return ImVec2(p.x + s.x / 2, p.y + s.y / 2);
-    }
-    if (gHorizontal) {
-        // Left to right: main inputs down the left edge; side ports (A on a B node, masks, exposed
-        // knobs) along the top or bottom edge, the top for A / knobs, the bottom for masks (with side
-        // ports on, whichever faces the source).
-        const bool knob = Node::isKnobIndex(i);
-        auto onSide = [&](int k) { return Node::isKnobIndex(k) || sidePort(n, k) || (!gSidePorts && n->inputLabel(k) == "mask"); };
-        auto topOf = [&](int k) {
-            if (Node::isKnobIndex(k)) return true;
-            if (gSidePorts && sidePort(n, k)) return portLeft(n, k);
-            return n->inputLabel(k) != "mask";
-        };
-        if (onSide(i)) {
-            const bool top = topOf(i);
-            int at = 0, count = 0;
-            for (int k = 0; k < n->maxInputs(); ++k)
-                if (onSide(k) && topOf(k) == top) {
-                    if (k == i) at = count;
-                    ++count;
-                }
-            if (top) {
-                if (knob) at = count + (i - Node::kKnobBase);
-                count += (int)n->knobInputs.size();
-            }
-            const float gap = count <= 1 ? 0.0f : std::clamp((s.x - 12) / (count - 1), 12.0f, 22.0f);
-            const float x0 = std::max(p.x + 6, p.x + s.x / 2 - gap * (count - 1) / 2);
-            *dir = ImVec2(0, top ? -1.0f : 1.0f);
-            return ImVec2(std::round(x0 + gap * at), top ? p.y : p.y + s.y);
-        }
-        int at = 0, count = 0;
-        for (int k = 0; k < std::max(n->maxInputs(), i + 1); ++k)
-            if (!onSide(k)) {
-                if (k == i) at = count;
-                if (k < n->maxInputs() || k == i) ++count;
-            }
-        const float gap = count <= 1 ? 0.0f : std::clamp((s.y - 6) / (count - 1), 6.0f, 12.0f);
-        const float y0 = std::max(p.y + 3, p.y + s.y / 2 - gap * (count - 1) / 2);
-        *dir = ImVec2(-1, 0);
-        return ImVec2(p.x, std::round(count <= 1 ? p.y + s.y / 2 : y0 + gap * at));
     }
     if (gSidePorts) {
         // Side ports, one under the other on each side in input order (A, mask, A2, ...; exposed
@@ -535,8 +487,7 @@ std::vector<ImVec2> pipeRouteDown(ImVec2 a, ImVec2 b, ImVec2 dir, bool square, f
     return {a, ImVec2(a.x, ya), ImVec2(ex, ya), ImVec2(ex, b.y), b};
 }
 
-// The pipe's path for either flow, as a polyline (hit tests and the Alt+drag cut use the points).
-// Left to right is the top-to-bottom layout transposed (x <-> y), so the square routing is shared.
+// The pipe's path as a polyline (hit tests and the Alt+drag cut use the points).
 // Curved (Preferences): a smooth S from the output (leaving along outDir) into the input (along -dir).
 std::vector<ImVec2> pipeRoute(ImVec2 a, ImVec2 b, ImVec2 dir, bool square, float stub, ImVec2 outDir = ImVec2(0, 1),
                               bool curved = false) {
@@ -554,22 +505,15 @@ std::vector<ImVec2> pipeRoute(ImVec2 a, ImVec2 b, ImVec2 dir, bool square, float
         }
         return pts;
     }
-    if (outDir.x == 0) return pipeRouteDown(a, b, dir, square, stub);
-    auto T = [](ImVec2 v) { return ImVec2(v.y, v.x); };
-    std::vector<ImVec2> pts = pipeRouteDown(T(a), T(b), T(dir), square, stub);
-    for (auto& q : pts) q = T(q);
-    return pts;
+    return pipeRouteDown(a, b, dir, square, stub);
 }
 
 ImVec2 outputPoint(const Node* n) {
     ImVec2 p = pos(n), s = size(n);
     if (precompOpen(n)) return ImVec2(p.x + s.x / 2, p.y + s.y + kTabH);
     if (n->type == "Dot") return ImVec2(p.x + s.x / 2, p.y + s.y / 2);
-    if (gHorizontal && !isPrecomp(n)) return ImVec2(p.x + s.x, p.y + s.y / 2);
     return ImVec2(p.x + s.x / 2, p.y + s.y);
 }
-// The way a pipe leaves a node's output.
-ImVec2 outputDir(const Node* n) { return gHorizontal && !isPrecomp(n) ? ImVec2(1, 0) : ImVec2(0, 1); }
 
 void autoLayout(Comp& c) {
     // Place nodes without a position under their first input (or in a new column).
@@ -596,7 +540,7 @@ void autoLayout(Comp& c) {
         Node* in = nullptr;
         for (Node* i : n->inputs)
             if (i) { in = i; break; }
-        ImVec2 p = in ? (gHorizontal ? ImVec2(pos(in).x + size(in).x + 60, pos(in).y) : ImVec2(pos(in).x, pos(in).y + 70))
+        ImVec2 p = in ? ImVec2(pos(in).x, pos(in).y + 70)
                       : ImVec2(nextCol, 0);
         if (!in) nextCol += 160;
         // Nudge right until free.
@@ -607,8 +551,7 @@ void autoLayout(Comp& c) {
                     std::fabs(pos(o.get()).x - p.x) < 110 && std::fabs(pos(o.get()).y - p.y) < 40)
                     clash = true;
             if (!clash) break;
-            if (gHorizontal) p.y += 50;
-            else p.x += 130;
+            p.x += 130;
         }
         setPos(n, p);
     }
@@ -673,9 +616,7 @@ void createNode(App& app, UiState& ui, const std::string& type, const json& para
     std::string sel = wire ? "" : app.selection.size() == 1 ? *app.selection.begin() : "";
     Node* s = app.node(sel);
     ImVec2 at;
-    if (gHorizontal && s && branch) at = ImVec2(pos(s).x + size(s).x + 60, pos(s).y + size(s).y + 30);
-    else if (gHorizontal && s) at = ImVec2(pos(s).x + size(s).x + 60, pos(s).y);
-    else if (s && branch) at = ImVec2(pos(s).x + size(s).x + 40, pos(s).y + size(s).y + 45);
+    if (s && branch) at = ImVec2(pos(s).x + size(s).x + 40, pos(s).y + size(s).y + 45);
     else if (s) at = ImVec2(pos(s).x, pos(s).y + size(s).y + 45);
     else if (ui.graph.createAtValid) at = ui.graph.createAt;
     else at = ImVec2(ui.graph.pan.x + 200 / ui.graph.zoom, ui.graph.pan.y + 150 / ui.graph.zoom);
@@ -755,10 +696,6 @@ void createNode(App& app, UiState& ui, const std::string& type, const json& para
         if (type == "Read") app.viewed = n->name;  // applying the edits asks for the view
     });
     ui.graph.createAtValid = false;
-    if (type == "Backdrop") {  // title, size and colour straight away (the popup finds the new, selected backdrop)
-        ui.graph.openBackdropStyle = true;
-        ui.graph.styleBackdrop.clear();
-    }
 }
 
 // ------------------------------------------------------------------ files dropped on the window
@@ -769,7 +706,6 @@ std::string graphPortsText(App& app, const std::string& name) {
     const Node* n = app.node(name);
     if (!n) return "(none)";
     gSidePorts = app.sidePorts;
-    gHorizontal = app.graphHorizontal;
     std::string r;
     for (int i = 0; i < n->maxInputs(); ++i) {
         ImVec2 dir;
@@ -1280,14 +1216,9 @@ struct Laid {
         l = std::min(l, o.l + dx), r = std::max(r, o.r + dx), t = std::min(t, o.t + dy), b = std::max(b, o.b + dy);
     }
 };
-// Left to right, the tree is laid out top to bottom in transposed space (x <-> y) and turned back.
-ImVec2 flowSize(const Node* n) {
-    const ImVec2 s = size(n);
-    return gHorizontal ? ImVec2(s.y, s.x) : s;
-}
 Laid layTree(Node* n, const std::set<Node*>& sel, std::set<Node*>& done) {
     Laid L;
-    const ImVec2 s = flowSize(n);
+    const ImVec2 s = size(n);
     L.at[n] = ImVec2(-s.x / 2, 0);
     L.l = -s.x / 2, L.r = s.x / 2, L.t = 0, L.b = s.y;
     done.insert(n);
@@ -1296,8 +1227,8 @@ Laid layTree(Node* n, const std::set<Node*>& sel, std::set<Node*>& done) {
         Laid M = layTree(m, sel, done);
         ImVec2 dir;
         const ImVec2 ip = inputPoint(n, 0, &dir);
-        const float dx = gHorizontal ? ip.y - (pos(n).y + size(n).y / 2) : ip.x - (pos(n).x + s.x / 2);
-        L.add(M, dx, -(gHorizontal ? kAlignGapX * 1.5f : kAlignGapY) - flowSize(m).y);
+        const float dx = ip.x - (pos(n).x + s.x / 2);
+        L.add(M, dx, -kAlignGapY - size(m).y);
     }
     // A (and A2...) and masks: up to the right, where their ports are; with side ports on, A
     // up to the left (its port's side when nothing pulls it over) and masks to the right
@@ -1314,12 +1245,12 @@ Laid layTree(Node* n, const std::set<Node*>& sel, std::set<Node*>& done) {
     for (Node* in : left) {
         if (done.count(in)) continue;
         Laid B = layTree(in, sel, done);
-        L.add(B, L.l - kAlignGapX - B.r, -kAlignGapY - flowSize(in).y);
+        L.add(B, L.l - kAlignGapX - B.r, -kAlignGapY - size(in).y);
     }
     for (Node* in : right) {
         if (done.count(in)) continue;
         Laid B = layTree(in, sel, done);
-        L.add(B, L.r + kAlignGapX - B.l, -kAlignGapY - flowSize(in).y);
+        L.add(B, L.r + kAlignGapX - B.l, -kAlignGapY - size(in).y);
     }
     // exposed knobs come in on the left side, level with the node
     for (Node* in : knobs) {
@@ -1334,7 +1265,6 @@ Laid layTree(Node* n, const std::set<Node*>& sel, std::set<Node*>& done) {
 void graphAutoAlign(App& app, UiState& ui) {
     Comp& comp = *app.comp;
     gSidePorts = app.sidePorts;
-    gHorizontal = app.graphHorizontal;
     const std::string level = ui.graph.level;
     std::set<Node*> sel;
     for (auto& up : comp.nodes) {
@@ -1350,7 +1280,7 @@ void graphAutoAlign(App& app, UiState& ui) {
         for (Node* o : comp.outputsOf(n)) feeds = feeds || sel.count(o);
         if (!feeds) roots.push_back(n);
     }
-    std::sort(roots.begin(), roots.end(), [](Node* a, Node* b) { return gHorizontal ? pos(a).y < pos(b).y : pos(a).x < pos(b).x; });
+    std::sort(roots.begin(), roots.end(), [](Node* a, Node* b) { return pos(a).x < pos(b).x; });
     if (roots.empty()) roots.push_back(*sel.begin());  // (a loop can't happen, but be safe)
     std::set<Node*> done;
     Laid all;
@@ -1366,12 +1296,9 @@ void graphAutoAlign(App& app, UiState& ui) {
             Laid T = layTree(n, sel, done);
             all.add(T, all.r + kAlignGapX * 2 - T.l, 0);
         }
-    if (gHorizontal) {  // turned back: (u, v) top-left in transposed space -> (v, u)
-        for (auto& [n, p] : all.at) p = ImVec2(p.y, p.x);
-    }
-    // anchored on the first root: its top-centre (left to right: its left-middle) stays put
+    // anchored on the first root: its top-centre stays put
     const ImVec2 rp = pos(roots[0]), rs = size(roots[0]);
-    ImVec2 o = gHorizontal ? ImVec2(rp.x, rp.y + rs.y / 2) : ImVec2(rp.x + rs.x / 2, rp.y);
+    ImVec2 o(rp.x + rs.x / 2, rp.y);
     // never on top of the nodes that aren't being aligned: move right until clear
     auto clashes = [&](ImVec2 off) {
         for (auto& up : comp.nodes) {
@@ -1386,35 +1313,10 @@ void graphAutoAlign(App& app, UiState& ui) {
         }
         return false;
     };
-    for (int i = 0; i < 400 && clashes(o); ++i) (gHorizontal ? o.y : o.x) += 20;
+    for (int i = 0; i < 400 && clashes(o); ++i) o.x += 20;
     app.checkpoint();
     for (auto& [n, p] : all.at) setPos(n, ImVec2(std::round(p.x + o.x), std::round(p.y + o.y)));
     app.message("aligned " + std::to_string(all.at.size()) + " node(s)");
-}
-
-bool graphStampTexture(App& app, const Node* n, unsigned* tex, int* w, int* h) {
-    if (!n || !hasStamp(n)) return false;
-    const Stamp* st = stampFor(app, n);
-    if (!st || !st->tex) return false;
-    *tex = st->tex;
-    *w = st->w;
-    *h = st->h;
-    return true;
-}
-
-// ---- Alt+T: a postage stamp on any node (the selected ones: all on, or all off if they all had one)
-void graphToggleStamps(App& app) {
-    std::vector<Node*> sel;
-    bool allOn = true;
-    for (auto& nm : app.selection)
-        if (Node* n = app.node(nm); n && n->type != "Dot" && n->type != "Viewer" && !isAnnotation(n)) {
-            sel.push_back(n);
-            allOn = allOn && hasStamp(n);
-        }
-    if (sel.empty()) return;
-    app.checkpoint();
-    for (Node* n : sel) n->ui["postage_stamp"] = !allOn;
-    app.message(std::string(allOn ? "thumbnails off: " : "thumbnails on: ") + std::to_string(sel.size()) + " node(s)");
 }
 
 // ---- backdrops: collapse to a node's size (the nodes on it hidden, moving with it) and back
@@ -1786,8 +1688,6 @@ void graphBackdrop(App& app, UiState& ui) {
         app.selection = {b->name};
         app.openPanel(b->name);
     });
-    ui.graph.openBackdropStyle = true;  // title, size and colour straight away
-    ui.graph.styleBackdrop.clear();
 }
 
 void graphUngroup(App& app, UiState& ui) {
@@ -1991,7 +1891,6 @@ void drawNodeGraph(App& app, UiState& ui) {
     ui.noteHover("Node Graph");
     Comp& comp = *app.comp;
     gSidePorts = app.sidePorts;
-    gHorizontal = app.graphHorizontal;
     autoLayout(comp);
     if (!g.level.empty()) {  // the group shown was deleted, renamed or isn't a group any more
         Node* lg = comp.find(g.level);
@@ -2079,16 +1978,6 @@ void drawNodeGraph(App& app, UiState& ui) {
         }
         return nullptr;
     };
-    // the topmost open (not collapsed) Backdrop whose body is under a graph point
-    auto openBackdropAt = [&](ImVec2 gp) -> Node* {
-        for (auto it = comp.nodes.rbegin(); it != comp.nodes.rend(); ++it) {
-            Node* b = it->get();
-            if (!vis(b) || b->type != "Backdrop" || b->ui.value("collapsed", false)) continue;
-            const ImVec2 p = pos(b), sb = size(b);
-            if (gp.x >= p.x && gp.y >= p.y && gp.x <= p.x + sb.x && gp.y <= p.y + sb.y) return b;
-        }
-        return nullptr;
-    };
     // the resize corner of a backdrop under the mouse
     auto cornerAt = [&](ImVec2 gp) -> Node* {
         for (auto it = comp.nodes.rbegin(); it != comp.nodes.rend(); ++it) {
@@ -2154,16 +2043,13 @@ void drawNodeGraph(App& app, UiState& ui) {
     // Output port: a small circle just under each node (screen space).
     auto outPort = [&](const Node* n) {
         ImVec2 o = S(outputPoint(n));
-        const ImVec2 od = outputDir(n);
-        const float off = n->type == "Dot" ? 0.0f : 5.0f * g.zoom;
-        return ImVec2(o.x + od.x * off, o.y + od.y * off);
+        return ImVec2(o.x, o.y + (n->type == "Dot" ? 0.0f : 5.0f * g.zoom));
     };
     auto outPortAt = [&](ImVec2 sp) -> Node* {
         // Over a node's body the node wins: its output is only grabbed from its bottom edge or
         // below (zoomed out, the port's pick radius would otherwise cover the whole node).
         if (Node* body = nodeAt(G(sp)); body && body->type != "Dot" && !isAnnotation(body) &&
-                                        (gHorizontal && !isPrecomp(body) ? sp.x < S(pos(body)).x + size(body).x * g.zoom - 3.0f
-                                                                        : sp.y < S(pos(body)).y + size(body).y * g.zoom - 3.0f))
+                                        sp.y < S(pos(body)).y + size(body).y * g.zoom - 3.0f)
             return nullptr;
         Node* best = nullptr;
         float bestD = grabR;
@@ -2300,12 +2186,6 @@ void drawNodeGraph(App& app, UiState& ui) {
                     if (!o->isPlaceholder() && brokenBy.emplace(o, up->name).second) todo.push_back(o);
             }
         }
-    // Per-node render times (Preferences: on the nodes), from the viewer's last render.
-    std::map<std::string, double> nodeMs;
-    if (app.nodeTimes) {
-        if (!app.profiling()) app.setProfiling(true);
-        for (auto& t : app.perfSnapshot().nodes) nodeMs[t.node] += t.ms;
-    }
     // Channels down each pipe (Preferences), worked out again only after an edit.
     static std::map<std::string, std::string> chanText;
     static uint64_t chanGen = ~0ull;
@@ -2373,7 +2253,7 @@ void drawNodeGraph(App& app, UiState& ui) {
             }
             if (src) {
                 ImVec2 a = S(via ? precompInnerPort(via) : outputPoint(from)), b = S(ip);
-                std::vector<ImVec2> pts = pipeRoute(a, b, dir, app.rightAnglePipes, kStub * g.zoom, via ? ImVec2(0, 1) : outputDir(from),
+                std::vector<ImVec2> pts = pipeRoute(a, b, dir, app.rightAnglePipes, kStub * g.zoom, ImVec2(0, 1),
                                                     app.curvedPipes);
                 pipes.push_back({src, n, i, a, b, pts});
                 dl->AddPolyline(pts.data(), (int)pts.size(), col, 0, 1.5f);
@@ -2538,26 +2418,6 @@ void drawNodeGraph(App& app, UiState& ui) {
             const ImVec2 p0 = S(pos(n)), sz = size(n);
             const float w = sz.x * g.zoom, h = sz.y * g.zoom;
             if (h < 14.0f) continue;
-            if (gHorizontal && !isPrecomp(n)) {  // left to right: the left edge for the main input, the right for the output
-                const float band = std::clamp(w * 0.12f, 5.0f, 12.0f), out = 8.0f, side = 4.0f;
-                if (sp.y < p0.y - side || sp.y > p0.y + h + side) continue;
-                if (sp.x >= p0.x - out && sp.x <= p0.x + band && n->maxInputs() > 0) {
-                    int bi = -1;
-                    float by = 1e9f;
-                    for (int i = 0; i < n->maxInputs(); ++i) {
-                        ImVec2 dir;
-                        const float iy = S(inputPoint(n, i, &dir)).y;
-                        if (dir.x >= 0) continue;
-                        if (std::fabs(iy - sp.y) < by) { by = std::fabs(iy - sp.y); bi = i; }
-                    }
-                    const float d = std::fabs(sp.x - p0.x);
-                    if (bi >= 0 && d < bestD) { bestD = d; best = {n, bi, false}; }
-                } else if (sp.x >= p0.x + w - band && sp.x <= p0.x + w + out) {
-                    const float d = std::fabs(sp.x - (p0.x + w));
-                    if (d < bestD) { bestD = d; best = {n, -1, true}; }
-                }
-                continue;
-            }
             const float band = std::clamp(h * 0.3f, 5.0f, 12.0f), out = 8.0f, side = 6.0f;
             if (sp.x < p0.x - side || sp.x > p0.x + w + side) continue;
             const float top = p0.y, bot = p0.y + h;
@@ -2832,35 +2692,13 @@ void drawNodeGraph(App& app, UiState& ui) {
             bool hot = n == hoverOut || (g.drag == GraphState::Drag::FromOutput && g.dragNode == n->name);
             const float t = (hot ? 6.5f : 4.5f) * std::max(0.6f, g.zoom);
             const ImU32 oc = hot ? theme().accent : edge;
-            if (outputDir(n).x > 0) {  // left to right: a notch pointing right off the right edge
-                const float lx = p1.x + 1.5f * g.zoom, cy = (p0.y + p1.y) * 0.5f;
-                dl->AddTriangleFilled(ImVec2(lx, cy + t), ImVec2(lx, cy - t), ImVec2(lx + t * 1.1f, cy), oc);
-            } else {
-                const float top = p1.y + 1.5f * g.zoom;
-                dl->AddTriangleFilled(ImVec2(o.x - t, top), ImVec2(o.x + t, top), ImVec2(o.x, top + t * 1.1f), oc);
-            }
+            const float top = p1.y + 1.5f * g.zoom;
+            dl->AddTriangleFilled(ImVec2(o.x - t, top), ImVec2(o.x + t, top), ImVec2(o.x, top + t * 1.1f), oc);
         }
-        // The viewed marker (the active viewer's A pipe comes from here); left to right, under the
-        // node (its right edge has the output).
+        // The viewed marker (the active viewer's A pipe comes from here).
         if (app.viewed == n->name) {
-            if (gHorizontal) {
-                const float ty = p1.y + 4 * g.zoom;
-                dl->AddRectFilled(ImVec2(p0.x, ty), ImVec2(p1.x, ty + 4 * g.zoom), theme().accent, 1);
-            } else {
-                const float tx = p1.x + 4 * g.zoom;
-                dl->AddRectFilled(ImVec2(tx, p0.y), ImVec2(tx + 5 * g.zoom, p1.y), theme().accent, 1);
-            }
-        }
-        // Its own render time in the last viewer render (Preferences: render times on nodes).
-        if (auto it = nodeMs.find(n->name); it != nodeMs.end() && drawText) {
-            char tb[32];
-            std::snprintf(tb, sizeof tb, it->second >= 100 ? "%.0f ms" : "%.1f ms", it->second);
-            const float tfs = fs * 0.78f;
-            const ImVec2 ts = font->CalcTextSizeA(tfs, FLT_MAX, 0, tb);
-            const ImU32 tc = it->second >= 200 ? IM_COL32(240, 90, 70, 255) : it->second >= 50 ? IM_COL32(240, 170, 60, 255) : IM_COL32(150, 200, 150, 235);
-            const ImVec2 t0(p1.x - ts.x - 2, p0.y - ts.y - 3 * g.zoom);
-            dl->AddRectFilled(ImVec2(t0.x - 3, t0.y - 1), ImVec2(t0.x + ts.x + 3, t0.y + ts.y + 1), IM_COL32(20, 20, 22, 210), 3.0f);
-            dl->AddText(font, tfs, t0, tc, tb);
+            const float tx = p1.x + 4 * g.zoom;
+            dl->AddRectFilled(ImVec2(tx, p0.y), ImVec2(tx + 5 * g.zoom, p1.y), theme().accent, 1);
         }
         // Animated (keyframes, shape keys, baked tracks or transforms): a little curve-and-key badge
         // on the node's top-left corner.
@@ -2939,26 +2777,7 @@ void drawNodeGraph(App& app, UiState& ui) {
             Node* exact = nodeAt(mouseG);
             Node* hit = exact ? exact : nearTiny;  // (zoomed far out: a node just next to the mouse)
             Node* corner = hit ? nullptr : cornerAt(mouseG);
-            // Ctrl+click near a node's output: its layers. Checked before the Ctrl+click Dot, with a
-            // wider reach than the port, since the pipes leaving the port are right there (#166).
-            Node* layerOut = nullptr;
-            if (io.KeyCtrl && !io.KeyShift) {
-                if (hoverOut) layerOut = hoverOut;
-                else if (!exact || exact->type == "Dot" || isAnnotation(exact) ||
-                         (gHorizontal ? mouseG.x > pos(exact).x + size(exact).x - 8 : mouseG.y > pos(exact).y + size(exact).y - 8)) {
-                    float bestD = std::max(grabR * 2.0f, 16.0f);
-                    for (auto& up : comp.nodes) {
-                        if (up->type == "Dot" || up->type == "Viewer" || !vis(up.get()) || isAnnotation(up.get())) continue;
-                        const ImVec2 o = outPort(up.get());
-                        const float d = std::hypot(o.x - io.MousePos.x, o.y - io.MousePos.y);
-                        if (d < bestD) { bestD = d; layerOut = up.get(); }
-                    }
-                }
-            }
-            if (layerOut) {
-                g.layerPick = layerOut->name;
-                ImGui::OpenPopup("layer_pick");
-            } else if (dotPipe && !hit) {  // a Dot into the pipe, then carry it
+            if (dotPipe && !hit) {  // a Dot into the pipe, then carry it
                 std::string name;
                 for (int k = 1;; ++k)
                     if (!app.node(name = "Dot" + std::to_string(k))) break;
@@ -2990,10 +2809,6 @@ void drawNodeGraph(App& app, UiState& ui) {
                 g.drag = GraphState::Drag::FromInput;
                 g.dragNode = hoverHandle->node->name;
                 g.dragInput = hoverHandle->input;
-            } else if (io.KeyCtrl && !io.KeyShift && hoverOut) {
-                // Ctrl+click an output port: its layers, to view one or take it out as RGBA
-                g.layerPick = hoverOut->name;
-                ImGui::OpenPopup("layer_pick");
             } else if (EdgeHit e = edgeAt(io.MousePos); e.node && !(e.bottom && e.node == hoverOut) && !io.KeyCtrl && !io.KeyShift &&
                                                          !ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
                 g.drag = e.bottom ? GraphState::Drag::FromOutput : GraphState::Drag::FromInput;
@@ -3002,7 +2817,7 @@ void drawNodeGraph(App& app, UiState& ui) {
                 g.edgeNode = e.node->name;
                 g.edgeArmed = true;
             } else if (hoverOut || (exact && exact->type != "Dot" && exact->type != "Viewer" && !isAnnotation(exact) &&
-                                    (gHorizontal ? mouseG.x > pos(exact).x + size(exact).x - 4 : mouseG.y > pos(exact).y + size(exact).y - 4))) {
+                                    mouseG.y > pos(exact).y + size(exact).y - 4)) {
                 g.drag = GraphState::Drag::FromOutput;
                 g.dragNode = hoverOut ? hoverOut->name : exact->name;
             } else if (hit) {
@@ -3043,31 +2858,14 @@ void drawNodeGraph(App& app, UiState& ui) {
                     if (isBackdrop(hit) && hit->ui.value("collapsed", false)) {
                         graphToggleBackdrop(app, hit);
                         g.drag = GraphState::Drag::None;
-                    } else if (hit->type == "Backdrop") {  // its title bar: the title, size and colour
-                        g.styleBackdrop = hit->name;
-                        g.openBackdropStyle = true;
-                        g.drag = GraphState::Drag::None;
                     } else if (hit->type == "Group" && io.KeyCtrl) graphEnter(app, ui);
                     else app.openPanel(hit->name);
                 }
-            } else if (Node* bd = ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) ? openBackdropAt(mouseG) : nullptr) {
-                graphToggleBackdrop(app, bd);  // double-click a backdrop's body: collapse it
             } else {
                 // 4) marquee
                 if (!io.KeyShift && !io.KeyCtrl) app.selection.clear();
                 g.drag = GraphState::Drag::Marquee;
             }
-        } else if (ImGui::IsMouseClicked(ImGuiMouseButton_Right) && io.KeyCtrl && !nodeAt(mouseG) &&
-                   pipeAt(io.MousePos, 8.0f, nullptr, nullptr)) {
-            // Ctrl+right-click a pipe: disconnect it
-            const Pipe* pp = pipeAt(io.MousePos, 8.0f, nullptr, nullptr);
-            const std::string dst = pp->dst->name, srcN = pp->src->name;
-            const int in = pp->input;
-            app.checkpoint(pp->dst->type == "Viewer");
-            app.edit([dst, in](Comp& c) {
-                if (Node* d = c.find(dst)) c.setInput(d, in, nullptr);
-            });
-            app.message("disconnected " + srcN + " -> " + dst);
         } else if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
             Node* hit = nodeAt(mouseG);
             if (hit && !app.selection.count(hit->name)) app.selection = {hit->name};
@@ -3334,28 +3132,6 @@ void drawNodeGraph(App& app, UiState& ui) {
                 if (!g.moved && !io.KeyShift && !io.KeyCtrl) {
                     if (Node* hit = nodeAt(mouseG)) app.selection = {hit->name};
                 }
-                // Dropped part-way onto a backdrop (its centre on it): the backdrop grows round it.
-                // Shift+Ctrl held: no growing (to take nodes off a backdrop).
-                if (g.moved && !into && !(io.KeyShift && io.KeyCtrl)) {
-                    for (auto& [name, p0] : g.moveOrig) {
-                        Node* m = app.node(name);
-                        if (!m || isAnnotation(m) || !vis(m)) continue;
-                        const ImVec2 mp = pos(m), ms = size(m), mc(mp.x + ms.x / 2, mp.y + ms.y / 2);
-                        for (auto& up : comp.nodes) {
-                            Node* b = up.get();
-                            if (b->type != "Backdrop" || !vis(b) || g.moveOrig.count(b->name) || b->ui.value("collapsed", false)) continue;
-                            const ImVec2 bp = pos(b), bs = size(b);
-                            if (mc.x < bp.x || mc.y < bp.y + bdTitle || mc.x > bp.x + bs.x || mc.y > bp.y + bs.y) continue;
-                            const float pad = 12;
-                            const float x0 = std::min(bp.x, mp.x - pad), y0 = std::min(bp.y, mp.y - pad - bdTitle);
-                            const float x1 = std::max(bp.x + bs.x, mp.x + ms.x + pad), y1 = std::max(bp.y + bs.y, mp.y + ms.y + pad);
-                            if (x0 == bp.x && y0 == bp.y && x1 == bp.x + bs.x && y1 == bp.y + bs.y) continue;
-                            setPos(b, ImVec2(x0, y0));
-                            b->ui["w"] = std::round(x1 - x0);
-                            b->ui["h"] = std::round(y1 - y0);
-                        }
-                    }
-                }
                 g.drag = GraphState::Drag::None;
             }
             break;
@@ -3443,22 +3219,8 @@ void drawNodeGraph(App& app, UiState& ui) {
                 ImVec2 tp = S(pos(target)), ts = size(target);
                 dl->AddRect(tp, ImVec2(tp.x + ts.x * g.zoom, tp.y + ts.y * g.zoom), theme().accent, 2.0f, 0, 2.0f);
             }
-            // A port clicked, not dragged: the pipe stays on the mouse until the next click (on a node:
-            // connect; in empty space: the node search; right-click or Esc: cancel). Far-apart nodes.
             const float movedPx = std::hypot(io.MousePos.x - g.dragStartScreen.x, io.MousePos.y - g.dragStartScreen.y);
-            if (g.clickLink && (ImGui::IsMouseClicked(ImGuiMouseButton_Right) || ImGui::IsKeyPressed(ImGuiKey_Escape))) {
-                g.clickLink = false;
-                g.drag = GraphState::Drag::None;
-                break;
-            }
-            if (g.clickLink) ImGui::SetTooltip("click a node to connect  (empty space: create one, Esc: cancel)");
-            const bool released = g.clickLink ? ImGui::IsMouseClicked(ImGuiMouseButton_Left) : !ImGui::IsMouseDown(ImGuiMouseButton_Left);
-            if (released && !g.clickLink && movedPx < 4.0f && (!target || target == n)) {
-                g.clickLink = true;
-                break;
-            }
-            if (released) {
-                g.clickLink = false;
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
                 std::string nn = n->name, tn = target && target != n ? target->name : "";
                 int idx = g.dragInput;
                 bool fromInput = g.drag == GraphState::Drag::FromInput;
@@ -3471,13 +3233,13 @@ void drawNodeGraph(App& app, UiState& ui) {
                         if (dst && isPrecomp(dst) && idx == 1) return setPrecompSource(c, dst, c.find(tn));  // the nodes inside follow
                         if (!c.setInput(dst, idx, c.find(tn), &err)) app.message(err);
                     });
-                } else if (tn.empty() && !Node::isKnobIndex(idx) && !(fromInput && isPrecomp(n))) {
+                } else if (tn.empty() && movedPx >= 4.0f && !Node::isKnobIndex(idx) && !(fromInput && isPrecomp(n))) {
                     // let go in empty space: the node search, and the new node wired to this pipe
                     g.wirePending = true;
                     g.wireFrom = fromInput ? "" : nn;
                     g.wireTo = fromInput ? nn : "";
                     g.wireToInput = idx;
-                    g.createAt = ImVec2(mouseG.x - kNodeW / 2, mouseG.y - (fromInput && !gHorizontal ? kNodeH + 10 : 0));
+                    g.createAt = ImVec2(mouseG.x - kNodeW / 2, mouseG.y - (fromInput ? kNodeH + 10 : 0));
                     g.createAtValid = true;
                     g.search[0] = 0;
                     g.searchSel = 0;
@@ -3538,64 +3300,6 @@ void drawNodeGraph(App& app, UiState& ui) {
     }
     g.openRename = g.openInfo = false;
 
-    // ---- a backdrop's title, label size and colour: on create, or double-click its title bar
-    if (g.openBackdropStyle) {
-        static int waited = 0;
-        Node* b = !g.styleBackdrop.empty() ? app.node(g.styleBackdrop)
-                  : app.selection.size() == 1 ? app.node(*app.selection.begin()) : nullptr;
-        if (b && b->type == "Backdrop") {
-            g.styleBackdrop = b->name;
-            g.openBackdropStyle = false;
-            waited = 0;
-            ImGui::OpenPopup("backdrop_style");
-        } else if (++waited > 30) {  // (the new backdrop never showed up)
-            g.openBackdropStyle = false;
-            waited = 0;
-        }
-    }
-    if (ImGui::BeginPopup("backdrop_style")) {
-        Node* b = app.node(g.styleBackdrop);
-        static char title[256];
-        static bool edited = false;
-        if (!b) ImGui::CloseCurrentPopup();
-        else {
-            if (ImGui::IsWindowAppearing()) {
-                std::snprintf(title, sizeof title, "%s", b->params.str("label", "").c_str());
-                edited = false;
-                ImGui::SetKeyboardFocusHere();
-            }
-            auto set = [&](const std::string& k, json v) {
-                if (!edited) app.checkpoint(), edited = true;  // one undo step for the popup
-                const std::string name = b->name;
-                app.edit([name, k, v](Comp& c) {
-                    if (Node* n = c.find(name)) n->params.data[k] = v;
-                });
-            };
-            ImGui::TextDisabled("Backdrop %s", b->name.c_str());
-            ImGui::SetNextItemWidth(260);
-            if (ImGui::InputTextWithHint("##title", "title", title, sizeof title)) set("label", std::string(title));
-            if (ImGui::IsItemDeactivated() && ImGui::IsKeyPressed(ImGuiKey_Enter)) ImGui::CloseCurrentPopup();
-            float fsz = (float)b->params.num("note_font_size", 0, 20);
-            ImGui::SetNextItemWidth(260);
-            if (ImGui::SliderFloat("label size", &fsz, 8, 80, "%.0f")) set("note_font_size", std::round(fsz));
-            auto c = b->params.vec<4>("color", 0, {0.33, 0.33, 0.42, 1});
-            float col[3] = {(float)c[0], (float)c[1], (float)c[2]};
-            if (ImGui::ColorEdit3("colour", col, ImGuiColorEditFlags_NoInputs)) set("color", json::array({col[0], col[1], col[2], 1.0}));
-            ImGui::SameLine();
-            static const float kSw[][3] = {{0.33f, 0.33f, 0.42f}, {0.45f, 0.30f, 0.30f}, {0.30f, 0.42f, 0.30f}, {0.28f, 0.36f, 0.50f},
-                                           {0.50f, 0.44f, 0.26f}, {0.42f, 0.30f, 0.46f}, {0.25f, 0.42f, 0.44f}};
-            for (int k = 0; k < 7; ++k) {  // quick swatches
-                ImGui::PushID(k);
-                ImGui::SameLine(0, 3);
-                if (ImGui::ColorButton("##sw", ImVec4(kSw[k][0], kSw[k][1], kSw[k][2], 1), ImGuiColorEditFlags_NoTooltip, ImVec2(16, 16)))
-                    set("color", json::array({kSw[k][0], kSw[k][1], kSw[k][2], 1.0}));
-                ImGui::PopID();
-            }
-            if (ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
-        }
-        ImGui::EndPopup();
-    }
-
     // ---- right-click menu
     if (ImGui::BeginPopup("graph_ctx")) {
         g.createAtValid = true;
@@ -3627,10 +3331,6 @@ void drawNodeGraph(App& app, UiState& ui) {
         }
         ImGui::Separator();
         if (ImGui::MenuItem("View selected", "1", false, app.selection.size() == 1)) app.viewPipe(1, *app.selection.begin());
-        if (ImGui::MenuItem("Layers...", "Ctrl+click output", false, app.selection.size() == 1)) {
-            g.layerPick = *app.selection.begin();
-            g.openLayerPick = true;  // (opened next frame, outside this menu)
-        }
         if (ImGui::MenuItem("Properties", keymap::label("graph.properties"), false, !app.selection.empty()))
             for (auto& s : app.selection) app.openPanel(s);
         if (ImGui::MenuItem("Properties in a floating window", nullptr, false, !app.selection.empty()))
@@ -3663,83 +3363,11 @@ void drawNodeGraph(App& app, UiState& ui) {
         if (one && one->type == "Backdrop" && ImGui::MenuItem("Convert backdrop to Precomp")) graphConvertBox(app, one);
         if (one && isPrecomp(one) && ImGui::MenuItem("Convert Precomp to backdrop")) graphConvertBox(app, one);
         if (ImGui::MenuItem("Find node...", keymap::label("graph.find"))) g.openFind = true;
-        if (ImGui::MenuItem("Auto-align", keymap::label("graph.tidy"))) graphAutoAlign(app, ui);
+        if (ImGui::MenuItem("Auto-align", keymap::label("graph.auto_align"))) graphAutoAlign(app, ui);
         if (ImGui::MenuItem("Sticky note")) createNode(app, ui, "StickyNote", {{"label", "note"}});
         if (ImGui::MenuItem("Frame all", keymap::label("graph.fit"))) {
             app.selection.clear();
             frameNodes(app, ui, sz);
-        }
-        ImGui::EndPopup();
-    }
-
-    // ---- Ctrl+click on an output (or the right-click menu's Layers...): the node's layers
-    if (g.openLayerPick) {
-        g.openLayerPick = false;
-        ImGui::OpenPopup("layer_pick");
-    }
-    if (ImGui::BeginPopup("layer_pick")) {
-        Node* ln = app.node(g.layerPick);
-        if (!ln) ImGui::CloseCurrentPopup();
-        else {
-            ImGui::TextDisabled("%s: layers", ln->name.c_str());
-            std::vector<std::string> layers;
-            ChannelSet cs;
-            try { cs = app.uiEngine().channels(ln, app.frame); } catch (...) {}
-            for (auto& c : cs) {
-                const size_t dot = c.rfind('.');
-                const std::string l = dot == std::string::npos ? "rgba" : c.substr(0, dot);
-                if (std::find(layers.begin(), layers.end(), l) == layers.end()) layers.push_back(l);
-            }
-            for (auto& l : layers) {
-                ImGui::PushID(l.c_str());
-                if (ImGui::Selectable(l.c_str(), false, 0, ImVec2(160, 0))) {  // view it, no Shuffle
-                    app.viewPipe(1, ln->name);
-                    ui.viewer.layer = l;
-                    ui.viewer.dirtyTexture = true;
-                }
-                if (ImGui::IsItemHovered()) ImGui::SetTooltip("View this layer");
-                if (l != "rgba") {
-                    ImGui::SameLine();
-                    if (ImGui::SmallButton("as RGBA")) {  // a ChannelOps after the node: this layer into R G B A
-                        const std::string src = ln->name, layer = l;
-                        std::vector<std::string> lc;
-                        for (auto& c : cs)
-                            if (c.rfind(layer + ".", 0) == 0) lc.push_back(c);
-                        std::string nm;
-                        for (int k = 1;; ++k)
-                            if (!app.node(nm = "ChannelOps" + std::to_string(k))) break;
-                        const ImVec2 p = pos(ln), sz = size(ln);
-                        const ImVec2 at = gHorizontal ? ImVec2(p.x + sz.x + 60, p.y) : ImVec2(p.x, p.y + sz.y + 60);
-                        app.checkpoint();
-                        app.edit([src, nm, lc, at](Comp& c) {
-                            Node* s = c.find(src);
-                            if (!s) return;
-                            json params = json::object();
-                            static const char* dst[] = {"R", "G", "B", "A"};
-                            int row = 1;
-                            for (const std::string& ch : lc) {
-                                std::string d = ch.substr(ch.rfind('.') + 1);
-                                for (auto& k : d) k = (char)std::toupper((unsigned char)k);
-                                if (d == "X" || d == "U" || d == "RED") d = "R";
-                                else if (d == "Y" || d == "V" || d == "GREEN") d = "G";
-                                else if (d == "Z" || d == "W" || d == "BLUE") d = "B";
-                                else if (d == "ALPHA") d = "A";
-                                if (std::find(std::begin(dst), std::end(dst), d) == std::end(dst) || row > 4) continue;
-                                const std::string k = std::to_string(row++);
-                                params["op" + k] = "copy";
-                                params["from" + k] = ch;
-                                params["to" + k] = d;
-                            }
-                            Node* added = c.addNode("ChannelOps", nm, params, {{"x", at.x}, {"y", at.y}});
-                            if (added) c.setInput(added, 0, s, nullptr);
-                        });
-                        app.selection = {nm};
-                        ImGui::CloseCurrentPopup();
-                    }
-                    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add a ChannelOps after this node that puts %s into R G B A", l.c_str());
-                }
-                ImGui::PopID();
-            }
         }
         ImGui::EndPopup();
     }

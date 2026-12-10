@@ -42,15 +42,8 @@ A comp is a JSON file (`.strata`, the older extension, is the same format and st
   working, the ACES 2.0 SDR view). A comp without `color` keeps the meaning it
   had before colour management: working "Linear Rec.709 (sRGB)", sRGB files,
   view "Un-tone-mapped".
-* `project.context` maps names to values for `${name}` in file paths (`${shot}/plate.####.exr`).
-  A path's `${name}` is, in order: the environment variable `WELDER_<NAME>`, `project.context`,
-  the built-ins (`comp`, the comp file's name; `version`, its `v###` number; `user`; `date`,
-  YYYY-MM-DD; `project`, the project name), then the environment variable `NAME`. Unknown names
-  stay as written.
 * `project.audio` lists the timeline's audio tracks: `path` (WAV, FLAC or MP3), `start` (the
   frame the sound's first sample lines up with), `gain_db`, `mute`.
-* `project.edit` is edit mode's setup: `before` and `after` (the shots cut around this one, as
-  sequence patterns or movies) and `handles` (how many of their frames to show; 0 = all).
 * A node with `"disable": true` in its params passes input 0 through (sources output black).
 * `inputs` lists node names in input order; `null` leaves an input unconnected.
 * `group` (optional) names the Group node a node is inside (see Groups below).
@@ -242,7 +235,9 @@ The OCIO nodes also take `unpremult` and `mix`.
 |---|---|
 | Transform | `translate`, `rotate` (degrees, CCW), `scale` (one value or [w, h]), `skewX`, `skewY`, `skew_order` (`XY`, `YX`; older `skew` [x, y] still reads), `center` (default: format centre), `invert`, `filter` (the classic: `impulse`, `cubic`, `keys`, `simon`, `rifman`, `mitchell`, `parzen`, `notch`, `lanczos4`, `lanczos6`, `sinc4`; plus `bilinear`; the kernel widens when shrinking so downscales don't alias), `clamp` (no overshoot from sharpening filters), `black_outside` (default on), `motionblur` (0 = off; quality), `shutter` (frames), `shutteroffset` (`start`, `centred`, `end`, `custom` with `shuttercustomoffset`) |
 | Position | `translate` |
+| Empty | `position` [x, y] (a 2D null to link other nodes to; the image passes through), `follows` (the Tracker / track it was placed on, as text). Tracker > empty places one on a track's point with a key on every tracked frame |
 | Reformat | `type` (`to format` with `format` [w, h]; `to box` with `box_width`, `box_height`, `box_fixed`; `scale` with `scale`), `resize` (`none`, `width`, `height`, `fit`, `fill`, `distort`), `center`, `flip`, `flop`, `turn` (rotate 90°), `black_outside`, `pbb` (preserve bounding box), `filter`, `clamp` |
+| MatchSize | inputs: 0 source (the image resized), 1 target (only its size is read). `resize`, `center`, `flip`, `flop`, `turn`, `black_outside`, `pbb`, `filter`, `clamp` as Reformat. A Reformat saved with `type` `to input` loads as a MatchSize |
 | Crop | `box` [x, y, r, t], `reformat`, `softness` |
 | CornerPin2D | `to1`..`to4`, `from1`..`from4` (default: the format corners, bottom-left first, counter-clockwise), `invert`, `filter` |
 | LensDistortion | inputs: src, lens (a solved CameraTracker: use its lens). `mode` (`undistort`, `redistort`), `output` (`image`, `stmap`: the mapping as an ST map, red = u, green = v), `k1`, `k2`, `k3` (radial, radius normalised by half the image diagonal; negative = barrel), `center` [x, y] (offset in the same units), `squeeze` (anamorphic), `filter` |

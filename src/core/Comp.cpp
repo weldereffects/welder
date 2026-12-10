@@ -4,8 +4,6 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
-#include <cstdlib>
-#include <ctime>
 #include <fstream>
 #include <functional>
 #include <set>
@@ -85,21 +83,6 @@ std::unique_ptr<Comp> Comp::fromJson(const json& j, const std::filesystem::path&
         c->project.proxyMode = p.value("proxy_mode", false);
         c->project.proxyScale = p.value("proxy_scale", 0.5);
         c->project.projectDir = p.value("project_directory", "");
-        if (p.contains("context") && p["context"].is_object())
-            for (auto& [k, v] : p["context"].items())
-                if (v.is_string()) c->project.vars[k] = v.get<std::string>();
-        if (p.contains("edit") && p["edit"].is_object()) {
-            const json& e = p["edit"];
-            for (const char* k : {"before", "after"})
-                if (e.contains(k) && e[k].is_array())
-                    for (const json& f : e[k])
-                        if (f.is_string()) (k[0] == 'b' ? c->project.editBefore : c->project.editAfter).push_back(f.get<std::string>());
-            c->project.editHandles = e.value("handles", -1);
-            c->project.editOwnHandles = std::max(0, e.value("own_handles", 0));
-            if (e.contains("shot_handles") && e["shot_handles"].is_object())
-                for (auto& [k, v] : e["shot_handles"].items())
-                    if (v.is_number_integer()) c->project.editShotHandles[k] = std::max(0, v.get<int>());
-        }
         if (p.contains("audio") && p["audio"].is_array())
             for (const json& a : p["audio"]) {
                 if (!a.is_object() || !a.contains("path")) continue;
@@ -151,6 +134,9 @@ std::unique_ptr<Comp> Comp::fromJson(const json& j, const std::filesystem::path&
         // DeepWrite (0.2.6) is now Write with deep on
         const bool wasDeepWrite = type == "DeepWrite";
         if (wasDeepWrite) type = "Write";
+        // a Reformat sized from a second input (0.2.9 - 0.3.2) is now a MatchSize (same inputs: source, target)
+        if (type == "Reformat" && jn.contains("params") && jn["params"].is_object() && jn["params"].value("type", "") == "to input")
+            type = "MatchSize";
         bool unknown = false;
         std::unique_ptr<Node> n = createNode(type, &unknown);
         if (unknown)
@@ -242,12 +228,6 @@ json Comp::toJson() const {
     if (project.proxyMode) p["proxy_mode"] = true;
     if (project.proxyScale != 0.5) p["proxy_scale"] = project.proxyScale;
     if (!project.projectDir.empty()) p["project_directory"] = project.projectDir;
-    if (!project.vars.empty()) p["context"] = project.vars;
-    if (!project.editBefore.empty() || !project.editAfter.empty() || project.editHandles != -1) {
-        p["edit"] = {{"before", project.editBefore}, {"after", project.editAfter}, {"handles", project.editHandles}};
-        if (!project.editShotHandles.empty()) p["edit"]["shot_handles"] = project.editShotHandles;
-        if (project.editOwnHandles > 0) p["edit"]["own_handles"] = project.editOwnHandles;
-    }
     if (!project.audio.empty()) {
         json a = json::array();
         for (const auto& t : project.audio) {
@@ -460,57 +440,7 @@ std::string absolutePath(const std::string& p) {
     return ec ? p : a.string();
 }
 
-std::string Comp::expandVars(const std::string& in) const {
-    if (in.find("${") == std::string::npos) return in;
-    auto lookup = [&](const std::string& name, std::string& out) {
-        std::string up = name;
-        for (auto& ch : up) ch = (char)std::toupper((unsigned char)ch);
-        if (const char* e = std::getenv(("WELDER_" + up).c_str()); e && *e) return out = e, true;
-        if (auto it = project.vars.find(name); it != project.vars.end()) return out = it->second, true;
-        const std::string stem = scriptPath.empty() ? "" : std::filesystem::path(scriptPath).stem().string();
-        if (name == "comp") return out = stem, !stem.empty();
-        if (name == "version") {  // the last v<digits> in the comp's name, as written (v003 -> 003)
-            for (size_t i = stem.size(); i-- > 0;)
-                if ((stem[i] == 'v' || stem[i] == 'V') && i + 1 < stem.size() && std::isdigit((unsigned char)stem[i + 1])) {
-                    size_t j = i + 1;
-                    while (j < stem.size() && std::isdigit((unsigned char)stem[j])) ++j;
-                    return out = stem.substr(i + 1, j - i - 1), true;
-                }
-            return false;
-        }
-        if (name == "user") {
-            const char* u = std::getenv("USER");
-            if (!u || !*u) u = std::getenv("USERNAME");
-            return u && *u ? (out = u, true) : false;
-        }
-        if (name == "date") {
-            std::time_t t = std::time(nullptr);
-            char b[16];
-            std::strftime(b, sizeof b, "%Y%m%d", std::localtime(&t));
-            return out = b, true;
-        }
-        if (name == "project" && !project.name.empty()) return out = project.name, true;
-        if (const char* e = std::getenv(name.c_str()); e && *e) return out = e, true;
-        return false;
-    };
-    std::string r;
-    for (size_t i = 0; i < in.size();) {
-        if (in.compare(i, 2, "${") == 0) {
-            const size_t e = in.find('}', i + 2);
-            std::string v;
-            if (e != std::string::npos && lookup(in.substr(i + 2, e - i - 2), v)) {
-                r += v;
-                i = e + 1;
-                continue;
-            }
-        }
-        r += in[i++];
-    }
-    return r;
-}
-
-std::string Comp::resolvePath(const std::string& p0) const {
-    const std::string p = expandVars(p0);
+std::string Comp::resolvePath(const std::string& p) const {
     if (p.empty() || isAbsolutePath(p)) return p;
     std::filesystem::path fp(p);
     std::filesystem::path base = baseDir;

@@ -20,7 +20,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <sstream>
 #include <atomic>
 #include <thread>
@@ -229,6 +228,7 @@ void buildLayout(ImGuiID dock, ImVec2 size) {
     ImGui::DockBuilderDockWindow("Messages", bottom);
     ImGui::DockBuilderDockWindow("Curve Editor", bottom);
     ImGui::DockBuilderDockWindow("Dope Sheet", bottom);
+    ImGui::DockBuilderDockWindow("Scopes", bottom);
     ImGui::DockBuilderDockWindow("Node Graph", bottom);
     ImGui::DockBuilderDockWindow("Properties", right);
     for (ImGuiID id : {left, timeline}) {  // no tab bars; every edge can still be dragged
@@ -237,7 +237,7 @@ void buildLayout(ImGuiID dock, ImVec2 size) {
     ImGui::DockBuilderFinish(dock);
 }
 
-const char* const kPanelNames[] = {"Nodes", "Viewer", "Timeline", "Node Graph", "Properties", "Messages", "Curve Editor", "Dope Sheet"};
+const char* const kPanelNames[] = {"Nodes", "Viewer", "Timeline", "Node Graph", "Properties", "Messages", "Curve Editor", "Dope Sheet", "Scopes"};
 
 // Reset Workspace: forget every dock node (floating ones too) and where each panel was, then
 // build the default layout.
@@ -326,46 +326,6 @@ bool savePng(const std::string& path, int w, int h) {
     glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
     for (int y = 0; y < h; ++y) std::memcpy(&flipped[(size_t)y * w * 4], &px[(size_t)(h - 1 - y) * w * 4], (size_t)w * 4);
     return stbi_write_png(path.c_str(), w, h, 4, flipped.data(), w * 4) != 0;
-}
-
-// Node names, labels, notes and text in any language the OS can write: the system's own fonts
-// for scripts Roboto lacks (CJK, Korean, Arabic, Hebrew, Thai, Indic ...), merged behind it.
-// Glyphs load on demand (ImGui's dynamic atlas), so only the characters used cost anything.
-// Each file is read once and shared by the three UI fonts. WELDER_NO_LANG_FONTS=1 turns it off.
-static void mergeLanguageFonts(ImGuiIO& io, float size) {
-    if (const char* e = std::getenv("WELDER_NO_LANG_FONTS"); e && *e == '1') return;
-    static std::vector<std::vector<char>> files;
-    static bool loaded = false;
-    if (!loaded) {
-        loaded = true;
-        const char* candidates[] = {
-#if defined(_WIN32)
-            "C:/Windows/Fonts/segoeui.ttf",  "C:/Windows/Fonts/msyh.ttc",   "C:/Windows/Fonts/YuGothM.ttc",
-            "C:/Windows/Fonts/malgun.ttf",   "C:/Windows/Fonts/Nirmala.ttf", "C:/Windows/Fonts/LeelawUI.ttf",
-            "C:/Windows/Fonts/seguisym.ttf",
-#elif defined(__APPLE__)
-            "/System/Library/Fonts/Supplemental/Arial Unicode.ttf", "/System/Library/Fonts/Hiragino Sans GB.ttc",
-            "/System/Library/Fonts/AppleSDGothicNeo.ttc", "/System/Library/Fonts/Supplemental/Arial.ttf",
-#else
-            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
-            "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf", "/usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-#endif
-        };
-        for (const char* c : candidates) {
-            std::ifstream f(c, std::ios::binary);
-            if (!f) continue;
-            std::vector<char> d((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-            if (d.size() > 1024) files.push_back(std::move(d));
-        }
-    }
-    for (auto& d : files) {
-        ImFontConfig m;
-        m.MergeMode = true;
-        m.FontDataOwnedByAtlas = false;  // (shared by the three fonts; lives as long as the program)
-        io.Fonts->AddFontFromMemoryTTF(d.data(), (int)d.size(), size, &m);
-    }
 }
 
 std::string findFont(const std::string& exeDir) {
@@ -604,11 +564,8 @@ int main(int argc, char** argv) {
         ImFontConfig cfg;
         cfg.OversampleH = 2;
         theme().regular = io.Fonts->AddFontFromFileTTF(haveRegular ? regular.c_str() : font.c_str(), 14.5f * scale, &cfg);
-        mergeLanguageFonts(io, 14.5f * scale);
         theme().medium = io.Fonts->AddFontFromFileTTF(font.c_str(), 14.5f * scale, &cfg);
-        mergeLanguageFonts(io, 14.5f * scale);
         theme().small = io.Fonts->AddFontFromFileTTF(font.c_str(), 11.5f * scale, &cfg);
-        mergeLanguageFonts(io, 11.5f * scale);
     }
     theme().uiScale = scale;
     applyTheme(app.themeName);
@@ -792,7 +749,8 @@ int main(int argc, char** argv) {
             static const PanelFn kPanels[] = {{"Nodes", drawToolbar},       {"Viewer", drawViewer},
                                               {"Timeline", drawTimeline},   {"Node Graph", drawNodeGraph},
                                               {"Properties", drawProperties}, {"Messages", drawMessages},
-                                              {"Curve Editor", drawCurveEditor}, {"Dope Sheet", drawDopeSheet}};
+                                              {"Curve Editor", drawCurveEditor}, {"Dope Sheet", drawDopeSheet},
+                                              {"Scopes", drawScopesPanel}};
             static std::string lastMax;
             static std::vector<std::string> shownTabs;  // the tab each dock area showed before maximizing
             static std::string focusedPanel;            // and the panel that had keyboard focus
@@ -1645,8 +1603,6 @@ int main(int argc, char** argv) {
                         app.rightAnglePipes = arg == "1";
                     } else if (what == "sideports") {  // Preferences: A and mask inputs on the side on (1) / off (0)
                         app.sidePorts = arg == "1";
-                    } else if (what == "horizontal") {  // Preferences: the graph flows left to right (1) / top to bottom (0)
-                        app.graphHorizontal = arg == "1";
                     } else if (what == "curved") {  // Preferences: curved pipes on (1) / off (0)
                         app.curvedPipes = arg == "1";
                     } else if (what == "gat") {  // gat=x,y: the mouse to that node graph point (then click / dclick / rclick)

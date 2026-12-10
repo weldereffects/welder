@@ -486,8 +486,6 @@ void drawMenuBar(App& app, UiState& ui) {
         ImGui::MenuItem("Overlays", keymap::label("viewer.overlays"), &ui.viewer.overlays);
         bool paused = app.viewPaused;
         if (ImGui::MenuItem("Pause", keymap::label("viewer.pause"), paused)) app.viewPaused = !paused;
-        if (ImGui::MenuItem("Edit Mode", nullptr, ui.editMode)) toggleEditMode(app, ui);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Play the viewed shot with the shots before and after it (Project > edit mode)");
         ImGui::Separator();
         if (ImGui::BeginMenu("Compare (A / B)")) {
             Node* vn = app.viewerNode();
@@ -550,7 +548,7 @@ void drawMenuBar(App& app, UiState& ui) {
             ui.showScriptEditor = true;
             ImGui::SetWindowFocus("Script Editor");
         }
-        for (const char* w : {"Viewer", "Node Graph", "Properties", "Curve Editor", "Dope Sheet", "Messages", "Timeline", "Nodes"})
+        for (const char* w : {"Viewer", "Node Graph", "Properties", "Curve Editor", "Dope Sheet", "Scopes", "Messages", "Timeline", "Nodes"})
             if (ImGui::MenuItem(w)) {
                 if (!ui.maximized.empty() && ui.maximized != w) ui.maximized.clear();
                 ImGui::SetWindowFocus(w);
@@ -1494,38 +1492,11 @@ static void drawPreferences(App& app, UiState& ui) {
             app.saveSettings();
         }
     }
-    ImGui::SeparatorText("Edit mode");
-    {
-        kit::rowLabel("handles", "How many frames of the shots before and after this one play next to the cuts in edit mode\n"
-                                 "(0 = all of them). Project > edit mode can change it for a comp, or for one shot.");
-        ImGui::SetNextItemWidth(90);
-        ImGui::DragInt("##edithandles", &app.editHandlesDefault, 0.2f, 0, 100000, app.editHandlesDefault == 0 ? "all" : "%d frames");
-        if (ImGui::IsItemDeactivatedAfterEdit()) {
-            app.editHandlesDefault = std::max(0, app.editHandlesDefault);
-            app.saveSettings();
-        }
-    }
     ImGui::SeparatorText("Node Graph");
-    {
-        int flow = app.graphHorizontal ? 1 : 0;
-        ImGui::SetNextItemWidth(160);
-        if (ImGui::Combo("Flow", &flow, "Top to bottom\0Left to right\0")) {
-            app.graphHorizontal = flow == 1;
-            app.saveSettings();
-        }
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Which way the graph runs. Left to right: inputs come in on a node's left edge and the output\n"
-                              "leaves on the right; A inputs and masks use the top and bottom edges. Press L in the graph\n"
-                              "to tidy the selected nodes (or all) into the chosen flow.");
-    }
     if (kit::checkbox("Curved pipes", &app.curvedPipes, "Pipes drawn as smooth curves (over right-angle pipes, when both are on)"))
         app.saveSettings();
     if (kit::checkbox("Channels on pipes", &app.pipeChannels,
                       "Each pipe names the channels flowing down it (rgba, rgb + depth, rgba + N + P ...), close up"))
-        app.saveSettings();
-    if (kit::checkbox("Render times on nodes", &app.nodeTimes,
-                      "Each node shows its own time in the viewer's last render (slow ones in orange and red).\n"
-                      "Turns on timing in the renderer, which costs a little."))
         app.saveSettings();
     if (kit::checkbox("Right-angle pipes", &app.rightAnglePipes,
                       "Pipes run straight down and across with square corners, instead of in straight lines from node to node"))
@@ -2130,7 +2101,7 @@ static void drawMatchProject(App& app, UiState& ui) {
     if (app.matchArmed && app.comp) {
         Node* first = nullptr;
         for (auto& n : app.comp->nodes)
-            if (n->type == "Read" && !n->params.str("file", "").empty() && !n->ui.value("edit_mode", false)) {  // (not edit mode's)
+            if (n->type == "Read" && !n->params.str("file", "").empty()) {
                 first = n.get();
                 break;
             }

@@ -207,9 +207,6 @@ std::vector<NodeDef> build() {
                  {File("file", "File"),
                   InfoRow("read_format", "Format"),
                   File("proxy", "Proxy"),
-                  [] { KnobDef k = Width(C("proxy_use", "Use proxy", "in proxy mode", {"in proxy mode", "never"}), 120); k.tip =
-                    "in proxy mode: the proxy file stands in while the project is in proxy mode (Ctrl+P). "
-                    "never: this Read always decodes its full file, so you can check it at full quality while the rest stays on proxies"; return k; }(),
                   InfoRow("proxy_format", "Proxy Format"),
                   Field(I("first", "Frame Range", 1, -100000, 100000), 64),
                   Same(Width(C("before", "", "hold", {"hold", "loop", "bounce", "black", "error"}), 74), true),
@@ -233,10 +230,6 @@ std::vector<NodeDef> build() {
                   Width(C("file_type", "file type", "exr", {"exr", "dpx", "tiff", "png", "jpeg", "targa", "bmp", "hdr", "mov", "mxf", "mkv", "avi", "mp4"}), 90),
                   Width(CS("colorspace", "Output Transform", "default", {"default", "working"}), 200),
                   Same(B("raw", "raw data", false)),
-                  [] { KnobDef k = File("also_write", "also write"); k.tip =
-                    "A second output from the same render (an EXR sequence and a QuickTime, say). Its type comes from its extension, "
-                    "and its options show under the main file's"; return k; }(),
-                  Width(CS("also_colorspace", "its Output Transform", "default", {"default", "working"}), 200),
                   Div("@ext Options"),
                   When(B("deep", "deep", false,
                          "Writes the input's deep samples (DeepRead, DeepMerge, ScanlineRender ...) as a deep scanline EXR: "
@@ -274,17 +267,6 @@ std::vector<NodeDef> build() {
                        "@ext=mov|mkv|mp4 & codec=h.264|h.265"),
                   When(Tip(I("keyframes", "keyframe every", 0, 0, 600), "frames from one keyframe to the next; 0: about two seconds. "
                          "Smaller scrubs faster in editors, larger is smaller"), "@ext=mov|mkv|mp4 & codec=h.264|h.265"),
-                  // the also-write file's own options (#166); H.264 / H.265 encoder settings are shared with the main file's
-                  When(Div("also write: @ext2 Options"), "@ext2=exr|dpx|tif|tiff|png|mov|mxf|mkv|avi|mp4"),
-                  When(Width(C("also_datatype", "datatype", "half", {"half", "float"}), 90), "@ext2=exr"),
-                  When(Width(C("also_compression", "compression", "zip", {"none", "rle", "zips", "zip", "piz", "pxr24", "b44", "b44a", "dwaa", "dwab"}), 90), "@ext2=exr"),
-                  When(F("also_dwa_level", "dw compression level", 45, 0, 200), "@ext2=exr"),
-                  When(Width(C("also_bit_depth", "datatype", "default", {"default", "8", "10", "12", "16", "32 float"}), 90), "@ext2=dpx|tif|tiff|png"),
-                  When(Width(C("also_tiff_compression", "compression", "zip", {"none", "lzw", "zip", "packbits"}), 90), "@ext2=tif|tiff"),
-                  When(Width(C("also_codec", "codec", "prores 422 hq", {"prores 4444", "prores 4444 xq", "prores 422 hq", "prores 422",
-                    "prores 422 lt", "prores 422 proxy", "dnxhr 444", "dnxhr hqx", "dnxhr hq", "dnxhr sq", "dnxhr lb",
-                    "mjpeg", "mpeg4", "ffv1", "png", "h.264", "h.265"}), 160), "@ext2=mov|mxf|mkv|avi|mp4"),
-                  When(I("also_quality", "quality", 90, 1, 100), "@ext2=mov|mxf|mkv|avi|mp4"),
                   Div(""),
                   B("use_limit", "limit to range", false),
                   Same(EnableIf(Field(I("first", "", 1, -100000, 100000), 64), "use_limit=true"), true),
@@ -960,28 +942,6 @@ std::vector<NodeDef> build() {
                  {F("hue", "hue", 120, 0, 360), F("width", "width", 40, 0, 180), F("softness", "softness", 30, 0, 180),
                   F("sat_threshold", "saturation threshold", 0.1, 0, 1), B("invert", "invert", false)},
                  "Alpha from hue: 1 within width/2 degrees of the hue, falling off over the softness."});
-    d.push_back({"Qualifier", "Keyer",
-                 {Div("hue"), B("use_hue", "use hue", true), F("hue_center", "centre", 120, 0, 360, "Degrees: red 0, yellow 60, green 120, cyan 180, blue 240, magenta 300"),
-                  F("hue_width", "width", 60, 0, 360), F("hue_soft", "softness", 30, 0, 180),
-                  Div("saturation"), B("use_sat", "use saturation", true), XY("sat_range", "range", json::array({0.2, 1}), 0, 1),
-                  F("sat_soft", "softness", 0.1, 0, 1),
-                  Div("luma"), B("use_luma", "use luma", true), XY("luma_range", "range", json::array({0, 1}), 0, 4),
-                  F("luma_soft", "softness", 0.1, 0, 2),
-                  Div("output"), B("invert", "invert", false),
-                  [] { KnobDef k = C("output", "output", "alpha", {"alpha", "matte", "highlight"}); k.tip =
-                    "alpha: the picture with the matte in alpha; matte: the matte in grey; highlight: the selection in colour over a dim grey, to judge it"; return k; }()},
-                 "Selects by hue, saturation and luma ranges, each with a soft edge (a grading-style qualifier). The matte goes to alpha."});
-    d.push_back({"CurveKeyer", "Keyer",
-                 {{"hue_key", "hue", Knob::Curves,
-                   json::object({{"hue", json::array({json::array({0, 0}), json::array({1, 0}), json::array({2, 1}), json::array({3, 0}),
-                                                      json::array({4, 0}), json::array({5, 0})})}}),
-                   0, 6, {"hue"}, "Along the bottom: the hue (red 0, yellow 1, green 2, cyan 3, blue 4, magenta 5). Up: selected"},
-                  {"range_key", "saturation / luma", Knob::Curves,
-                   json::object({{"sat", json::array({json::array({0, 0}), json::array({0.15, 0}), json::array({0.3, 1}), json::array({1, 1})})},
-                                 {"luma", json::array({json::array({0, 1}), json::array({1, 1})})}}),
-                   0, 1, {"sat", "luma"}, "Along the bottom: saturation or luma, 0 to 1. Up: selected"},
-                  B("invert", "invert", false), C("output", "output", "alpha", {"alpha", "matte", "highlight"})},
-                 "A matte drawn as curves: how much of each hue, saturation and luma is selected (the three multiply)."});
     d.push_back({"Difference", "Keyer", {F("offset", "offset", 0, 0, 1), F("gain", "gain", 1, 0, 10)},
                  "Alpha = (|A - B| - offset) * gain. Inputs: B (clean plate or reference), A."});
     d.push_back({"Viewer", "Other",
@@ -1563,28 +1523,6 @@ std::vector<NodeDef> build() {
                                                                   "divide", "out", "stencil", "max", "min", "xor", "screen", "average"}),
                            S("B", "B channel", "A"), S("output", "output", "A")}),
                  "Combines one channel of A with one of B (union, intersect, stencil...) into the output channel."});
-    d.push_back({"ChannelOps", "Channel",
-                 [] {
-                     // the rows are drawn by the "chops_rows" info row (pickers, up / down); the params stay
-                     // knobs, hidden, for scripts, expressions and saved comps
-                     std::vector<KnobDef> k = {InfoRow("chops_rows", "")};
-                     for (int i = 1; i <= 6; ++i) {
-                         const std::string n = std::to_string(i);
-                         KnobDef op = C("op", "op", "none", {"none", "copy", "swap", "fill", "add", "multiply", "remove"});
-                         op.name = "op" + n;
-                         KnobDef fr = S("from", "from", "");
-                         fr.name = "from" + n;
-                         KnobDef to = S("to", "to", "");
-                         to.name = "to" + n;
-                         KnobDef am = F("amount", "amount", 1, 0, 1);
-                         am.name = "amount" + n;
-                         for (KnobDef* d : {&op, &fr, &to, &am}) k.push_back(When(*d, "@hidden"));
-                     }
-                     return k;
-                 }(),
-                 "Channel operations in one node, done top to bottom: copy (to = from), swap, fill (to = amount; made if missing), "
-                 "add (to += from x amount), multiply, remove (a channel, or a whole layer). From: R G B A, layer.channel, "
-                 "or A:<channel> for the A input (alpha from another image: copy A:A to A)."});
     d.push_back({"Remove", "Channel", {C("operation", "operation", "remove", {"remove", "keep"}), Ch("channels", "channels", "none")}, ""});
     // ---------------------------------------------------------------- Color
     d.push_back({"Grade", "Color",
@@ -2420,7 +2358,7 @@ std::vector<NodeDef> build() {
                  "Maps the four 'from' corners onto the four 'to' corners (bottom-left first, counter-clockwise)."});
     d.push_back({"Position", "Transform", {XY("translate", "translate", json::array({0, 0}), -1000, 1000)}, ""});
     d.push_back({"Reformat", "Transform",
-                 {Width(C("type", "type", "to format", {"to format", "to box", "scale", "to input"}), 110),
+                 {Width(C("type", "type", "to format", {"to format", "to box", "scale"}), 110),
                   When(Fmt("format", "output format"), "type=to format"),
                   When(Field(F("box_width", "width/height", 1920, 1, 16384), 70), "type=to box"),
                   When(Same(Field(F("box_height", "", 1080, 1, 16384), 70), true), "type=to box"),
@@ -2433,7 +2371,17 @@ std::vector<NodeDef> build() {
                   Width(C("filter", "filter", "cubic", {"impulse", "cubic", "keys", "simon", "rifman", "mitchell", "parzen", "notch",
                                                          "lanczos4", "lanczos6", "sinc4", "bilinear"}), 110),
                   Same(B("clamp", "clamp", false))},
-                 "Changes the image's format: to a format, a box, a scale, or (to input) the format of the image on the ref input."});
+                 ""});
+    d.push_back({"MatchSize", "Transform",
+                 {Width(C("resize", "resize type", "width", {"none", "width", "height", "fit", "fill", "distort"}), 90),
+                  B("center", "center", true), B("flip", "flip", false), Same(B("flop", "flop", false)),
+                  Same(B("turn", "turn", false)), B("black_outside", "black outside", false),
+                  B("pbb", "preserve bounding box", false),
+                  Width(C("filter", "filter", "cubic", {"impulse", "cubic", "keys", "simon", "rifman", "mitchell", "parzen", "notch",
+                                                         "lanczos4", "lanczos6", "sinc4", "bilinear"}), 110),
+                  Same(B("clamp", "clamp", false))},
+                 "Resizes the Source input to the size of the Target input: the Target sets the format, the Source is "
+                 "scaled to match it, fitted by the resize type (as Reformat). Only the Target's size is used, not its picture."});
     d.push_back({"LensDistortion", "Transform",
                  {C("mode", "mode", "undistort", {"undistort", "redistort"}), C("output", "output", "image", {"image", "stmap"}),
                   F("k1", "k1", 0, -0.5, 0.5, "radial: negative = barrel, positive = pincushion"), F("k2", "k2", 0, -0.5, 0.5),
@@ -2760,6 +2708,10 @@ std::vector<NodeDef> build() {
                  "(right-click > Convert backdrop to Precomp)."});
     d.push_back({"StickyNote", "Other", {Txt("label", "text", "the note")}, "A note in the node graph."});
     d.push_back({"NoOp", "Other", {}, ""});
+    d.push_back({"Empty", "Transform",
+                 {PickXY(XY("position", "position", "$center", 0, 4096)), Tip(S("follows", "follows", ""), "The track it was placed on")},
+                 "A 2D null: a point to link other nodes to (Empty1.position). The image passes through unchanged. "
+                 "A Tracker's \"empty\" button places one on a track point, following it."});
     d.push_back({"OFX", "OFX", {S("plugin", "plugin id", ""), J("values", "values", json::object(), "{\"param\": value, ...}")}, ""});
     return d;
 }

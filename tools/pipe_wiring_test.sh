@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Node graph flow and wiring: left-to-right flow (inputs on the left edge), a pipe let go in empty
-# space opening the node search and wiring the new node, click-click connecting, and Ctrl+right-click
-# on a pipe disconnecting it. welder_ui driven with STRATA_TEST_KEYS (src/ui/main.cpp).
+# Pipe wiring in the node graph: a pipe let go in empty space opens the node search and the new node
+# is wired to it; a plain click on a port (no drag) connects nothing. welder_ui driven with
+# STRATA_TEST_KEYS (src/ui/main.cpp).
 #
 #   tools/pipe_wiring_test.sh [build dir]
 #
@@ -41,21 +41,12 @@ run() {  # <keys> <shot name>: prints the KEYS lines
 fail=0
 ok() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; echo "$out" | sed 's/^/     /'; fail=1; fi; }
 
-# Left to right: G's input on its left edge, half way down (G is 100 x 22 at 0,150)
-out=$(run "ports=G;horizontal=1;ports=G;horizontal=0" flow)
-ok "top to bottom: input along the top" 'echo "$out" | grep "ports G" | head -1 | grep -q ":T@50,150"'
-ok "left to right: input on the left edge" 'echo "$out" | grep "ports G" | tail -1 | grep -q ":L@0,161"'
-
 # A pipe dragged out of C's output and let go in empty space: the search, then the new node wired to C
 out=$(run "gdrag=50,22,420,300;type=Invert;key=enter;pos=Invert1;inputs=Invert1" drop)
 ok "the new node is made" 'echo "$out" | grep -q "pos Invert1 [-0-9]"'
 ok "and takes its input from C" 'echo "$out" | grep "inputs Invert1" | grep -q "=C"'
 
-# Click H's output (no drag), then K far below: K takes H
+# Click H's output without dragging, then click K far below: nothing is connected
 out=$(run "gclick=350,21;gclick=650,211;inputs=K" clicklink)
-ok "click, click connects" 'echo "$out" | grep "inputs K" | grep -q "=H"'
-
-# Ctrl+right-click on the C -> G pipe disconnects it
-out=$(run "inputs=G;ctrl=1;grclick=50,90;ctrl=0;inputs=G" cut)
-ok "Ctrl+right-click on a pipe disconnects it" '[ "$(echo "$out" | grep "inputs G" | tail -1)" = "KEYS inputs G:" ]'
+ok "a click on a port connects nothing" '[ "$(echo "$out" | grep "inputs K" | tail -1)" = "KEYS inputs K:" ]'
 exit $fail

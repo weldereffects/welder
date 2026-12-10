@@ -727,82 +727,38 @@ int main(int argc, char** argv) {
         CHECK(threw);
         std::filesystem::remove(path);
     });
-    test("Qualifier and CurveKeyer select by hue, saturation and luma", [] {
+    test("MatchSize: the source resized to the target's size; old Reformat 'to input' loads as one", [] {
         auto c = comp(json::array({
-            {{"name", "Gr"}, {"type", "Constant"}, {"params", {{"color", {0.1, 0.8, 0.1, 1}}}}},
-            {{"name", "Rd"}, {"type", "Constant"}, {"params", {{"color", {0.8, 0.1, 0.1, 1}}}}},
-            {{"name", "Gy"}, {"type", "Constant"}, {"params", {{"color", {0.5, 0.5, 0.5, 1}}}}},
-            {{"name", "QG"}, {"type", "Qualifier"}, {"inputs", {"Gr"}}},
-            {{"name", "QR"}, {"type", "Qualifier"}, {"inputs", {"Rd"}}},
-            {{"name", "QY"}, {"type", "Qualifier"}, {"inputs", {"Gy"}}},
-            {{"name", "QI"}, {"type", "Qualifier"}, {"inputs", {"Gr"}}, {"params", {{"invert", true}, {"output", "matte"}}}},
-            {{"name", "QL"}, {"type", "Qualifier"}, {"inputs", {"Gr"}}, {"params", {{"use_hue", false}, {"use_sat", false}, {"luma_range", {0.8, 1}}, {"luma_soft", 0}}}},
-            {{"name", "KG"}, {"type", "CurveKeyer"}, {"inputs", {"Gr"}}},
-            {{"name", "KR"}, {"type", "CurveKeyer"}, {"inputs", {"Rd"}}},
-        }));
-        CHECK_NEAR(px(render(*c, "QG"), 5, 5, "A"), 1.0, 1e-4);   // green, saturated: in
-        CHECK_NEAR(px(render(*c, "QR"), 5, 5, "A"), 0.0, 1e-4);   // red: out of the hue window
-        CHECK_NEAR(px(render(*c, "QY"), 5, 5, "A"), 0.0, 1e-4);   // grey: no hue
-        auto qi = render(*c, "QI");
-        CHECK_NEAR(px(qi, 5, 5, "A"), 0.0, 1e-4);
-        CHECK_NEAR(px(qi, 5, 5, "G"), 0.0, 1e-4);                 // matte view: grey = the matte
-        CHECK_NEAR(px(render(*c, "QL"), 5, 5, "A"), 0.0, 1e-4);   // luma 0.6: under the 0.8 range
-        CHECK_NEAR(px(render(*c, "KG"), 5, 5, "A"), 1.0, 1e-3);   // the default curve selects green
-        CHECK_NEAR(px(render(*c, "KR"), 5, 5, "A"), 0.0, 1e-3);
-    });
-    test("ChannelOps: copy from A, swap, fill, multiply, remove", [] {
-        auto c = comp(json::array({
-            {{"name", "B"}, {"type", "Constant"}, {"params", {{"color", {0.2, 0.4, 0.6, 1}}}}},
-            {{"name", "A"}, {"type", "Constant"}, {"params", {{"color", {0, 0, 0, 0.25}}}}},
-            {{"name", "O"}, {"type", "ChannelOps"}, {"inputs", {"B", "A"}},
-             {"params", {{"op1", "copy"}, {"from1", "A:A"}, {"to1", "alpha"},
-                         {"op2", "swap"}, {"from2", "r"}, {"to2", "b"},
-                         {"op3", "fill"}, {"to3", "mask.A"}, {"amount3", 0.75},
-                         {"op4", "multiply"}, {"from4", "mask.A"}, {"to4", "G"},
-                         {"op5", "copy"}, {"from5", "G"}, {"to5", "extra.X"}, {"amount5", 0.5},
-                         {"op6", "remove"}, {"from6", "mask"}}}},
-        }));
-        auto img = render(*c, "O");
-        CHECK_NEAR(px(img, 5, 5, "A"), 0.25, 1e-6);
-        CHECK_NEAR(px(img, 5, 5, "R"), 0.6, 1e-6);
-        CHECK_NEAR(px(img, 5, 5, "B"), 0.2, 1e-6);
-        CHECK_NEAR(px(img, 5, 5, "G"), 0.3, 1e-6);
-        CHECK_NEAR(px(img, 5, 5, "extra.X"), 0.15, 1e-6);
-        CHECK(img->ch("mask.A") < 0);
-    });
-
-    test("Reformat to input: the ref input's format", [] {
-        auto c = comp(json::array({
-            {{"name", "C"}, {"type", "Constant"}, {"params", {{"color", {1, 1, 1, 1}}}}},
-            {{"name", "Ref"}, {"type", "Constant"}, {"params", {{"color", {0, 0, 0, 1}}, {"format", {320, 180}}}}},
-            {{"name", "R"}, {"type", "Reformat"}, {"inputs", {"C", "Ref"}}, {"params", {{"type", "to input"}}}},
+            {{"name", "Src"}, {"type", "Constant"}, {"params", {{"color", {1, 0.5, 0.25, 1}}, {"format", {640, 360}}}}},
+            {{"name", "Tgt"}, {"type", "Constant"}, {"params", {{"color", {0, 0, 0, 1}}, {"format", {320, 180}}}}},
+            {{"name", "M"}, {"type", "MatchSize"}, {"inputs", {"Src", "Tgt"}}},
+            {{"name", "Alone"}, {"type", "MatchSize"}, {"inputs", {"Src"}}},
+            {{"name", "Old"}, {"type", "Reformat"}, {"inputs", {"Src", "Tgt"}}, {"params", {{"type", "to input"}}}},
+            {{"name", "Fit"}, {"type", "MatchSize"}, {"inputs", {"Src", "Tgt"}}, {"params", {{"resize", "none"}, {"center", false}}}},
         }));
         Engine e;
-        Format f = c->find("R")->format(e, 1);
+        Format f = c->find("M")->format(e, 1);
         CHECK(f.width == 320 && f.height == 180);
+        Format a = c->find("Alone")->format(e, 1);  // no target: the source's own size
+        CHECK(a.width == 640 && a.height == 360);
+        CHECK(c->find("Old")->type == "MatchSize");
+        Format o = c->find("Old")->format(e, 1);
+        CHECK(o.width == 320 && o.height == 180);
+        auto im = render(*c, "M");
+        CHECK_NEAR(px(im, 160, 90, "G"), 0.5, 1e-3);  // the source's picture, not the target's
+        CHECK(im->bounds.x2 <= 320 && im->bounds.y2 <= 180);
+        auto fit = render(*c, "Fit");  // resize none: not scaled, cut to the target's box
+        CHECK_NEAR(px(fit, 10, 10, "R"), 1, 1e-3);
     });
-    test("curves: loop / ping-pong repeat counts, then hold", [] {
-        json cv = {{"keys", json::array({json::array({0, 0}), json::array({10, 1})})}, {"interp", "linear"}, {"post", "loop"}, {"post_count", 2}};
-        CHECK_NEAR(params::evalCurve(cv, 15), 0.5, 1e-9);   // first repeat
-        CHECK_NEAR(params::evalCurve(cv, 25), 0.5, 1e-9);   // second
-        CHECK_NEAR(params::evalCurve(cv, 40), 1.0, 1e-6);   // after: holds where the last repeat ended
-        cv["post"] = "pingpong";
-        CHECK_NEAR(params::evalCurve(cv, 15), 0.5, 1e-9);
-        CHECK_NEAR(params::evalCurve(cv, 40), 1.0, 1e-6);   // two repeats: back, then forth again
-        cv["pre"] = "loop";
-        cv["pre_count"] = 1;
-        CHECK_NEAR(params::evalCurve(cv, -5), 0.5, 1e-9);
-        CHECK_NEAR(params::evalCurve(cv, -30), 0.0, 1e-9);
-        cv.erase("post_count");
-        CHECK_NEAR(params::evalCurve(cv, 95), 0.5, 1e-9);   // no count: forever
-    });
-    test("context variables expand in paths", [] {
-        auto c = comp(json::array({{{"name", "C"}, {"type", "Constant"}}}));
-        c->project.vars["shot"] = "sh010";
-        c->scriptPath = "/tmp/sh010_comp_v007.weld";
-        CHECK(c->expandVars("/x/${shot}/${comp}_v${version}.exr") == "/x/sh010/sh010_comp_v007_v007.exr");
-        CHECK(c->expandVars("${nope}/a") == "${nope}/a");
-        CHECK(c->resolvePath("/r/${shot}.exr") == "/r/sh010.exr");
+    test("Empty: a 2D null that passes the image through and keeps its position", [] {
+        auto c = comp(json::array({
+            {{"name", "C"}, {"type", "Constant"}, {"params", {{"color", {0.2, 0.4, 0.6, 1}}}}},
+            {{"name", "E"}, {"type", "Empty"}, {"inputs", {"C"}},
+             {"params", {{"position", {{{"keys", {{1, 10}, {5, 50}}}, {"interp", "linear"}}, {{"keys", {{1, 20}, {5, 20}}}, {"interp", "linear"}}}}}}},
+        }), 64, 64);
+        auto im = render(*c, "E");
+        CHECK_NEAR(px(im, 5, 5, "B"), 0.6, 1e-5);
+        CHECK_NEAR((c->find("E")->params.vec<2>("position", 3, {0, 0})[0]), 30, 1e-9);
     });
     test("camera solve: linked tracks, custom tracks after the solve, guides for orientation and focal", [] {
         using namespace strata;
@@ -885,35 +841,6 @@ int main(int argc, char** argv) {
         CHECK(camsolve::guidesFromJson(camsolve::guidesToJson(vg)).size() == 4);
         CHECK(camsolve::linksFromJson(json::array({json::array({1, 2}), json::array({3})})).size() == 1);
     });
-    test("Tracker: the input placed on the track (placement gizmo)", [] {
-        json t1 = track::newTrack(json::array(), 1, 100, 100), t2 = track::newTrack(json::array({t1}), 1, 200, 100);
-        for (int f = 2; f <= 5; ++f) {
-            track::Key a, b;
-            a.frame = b.frame = f;
-            a.x = 100 + 10 * (f - 1), a.y = 100;
-            b.x = 200 + 10 * (f - 1), b.y = 100;
-            track::setKey(t1, a);
-            track::setKey(t2, b);
-        }
-        // the 200x100 input's corners onto a 50x50 square at (20, 30) on the reference frame
-        json place = {{"from", {0, 0, 200, 0, 200, 100, 0, 100}}, {"to", {20, 30, 70, 30, 70, 80, 20, 80}}};
-        json p = {{"tracks", {t1, t2}}, {"reference_frame", 1}, {"transform", "match-move"}, {"place", place}};
-        double x, y;
-        track::placementMatrix(p).apply(200, 100, x, y);
-        CHECK_NEAR(x, 70, 1e-6);
-        CHECK_NEAR(y, 80, 1e-6);
-        p["transform"] = "stabilize";  // (only match-moves are placed)
-        track::placementMatrix(p).apply(200, 100, x, y);
-        CHECK_NEAR(x, 200, 1e-9);
-        p["transform"] = "match-move";
-        auto c = comp(json::array({{{"name", "C"}, {"type", "Constant"}, {"params", {{"color", {1, 0, 0, 1}}}}},
-                                   {{"name", "T"}, {"type", "Tracker"}, {"inputs", {"C"}}, {"params", p}}}),
-                      200, 100);
-        auto im = render(*c, "T", 3);  // the track moved 20 px right by frame 3
-        CHECK_NEAR(px(im, 65, 55, "R"), 1, 1e-3);   // inside the placed square, carried along
-        CHECK_NEAR(px(im, 30, 55, "R"), 0, 1e-3);   // where it was on the reference frame, left behind
-        CHECK_NEAR(px(im, 150, 55, "A"), 0, 1e-3);  // the rest of the input isn't there
-    });
     test("audio: a WAV decodes, its peaks and the mix line up with time, tracks save", [] {
         auto dir = std::filesystem::temp_directory_path() / "welder_tests" / "audio";
         std::filesystem::create_directories(dir);
@@ -961,61 +888,6 @@ int main(int argc, char** argv) {
             CHECK(!c2->project.audio[0].mute);
         }
         CHECK(audio::isAudioFile("a/B.WAV") && audio::isAudioFile("x.mp3") && !audio::isAudioFile("x.exr"));
-        std::filesystem::remove_all(dir);
-    });
-    test("edit mode: the shot cut between the shots before and after it", [] {
-        auto dir = std::filesystem::temp_directory_path() / "welder_tests" / "editcut";
-        std::filesystem::create_directories(dir);
-        auto shotFiles = [&](const std::string& stem, int a, int b, std::vector<double> col) {
-            auto src = comp(json::array({{{"name", "K"}, {"type", "Constant"}, {"params", {{"color", col}}}}}));
-            ImagePtr im = render(*src, "K");
-            for (int f = a; f <= b; ++f) {
-                char nm[64];
-                std::snprintf(nm, sizeof nm, "%s.%04d.exr", stem.c_str(), f);
-                writeImage((dir / nm).string(), *im, src->format);
-            }
-            return (dir / (stem + ".####.exr")).string();
-        };
-        const std::string before = shotFiles("before", 1, 30, {1, 0, 0, 1}), after = shotFiles("after", 101, 130, {0, 0, 1, 1});
-        auto c = comp(json::array({{{"name", "C"}, {"type", "Constant"}, {"params", {{"color", {0, 1, 0, 1}}}}}}));
-        c->project.editBefore = {before};
-        c->project.editAfter = {after};
-        c->project.editHandles = 10;
-        const std::string cut = buildEditCut(*c, "C", 5, 24, 0, 0, "EditCut1");
-        CHECK(cut == "EditCut1");
-        auto r = nodeFrameRange(c->find(cut));
-        CHECK(r && r->first == 1 && r->second == 40);  // 10 before + 20 of the shot + 10 after
-        CHECK_NEAR(px(render(*c, cut, 3), 2, 2, "R"), 1, 1e-4);   // the end of the shot before
-        CHECK_NEAR(px(render(*c, cut, 15), 2, 2, "G"), 1, 1e-4);  // this shot
-        CHECK_NEAR(px(render(*c, cut, 35), 2, 2, "B"), 1, 1e-4);  // the start of the shot after
-        // the cut's nodes are marked, and go again
-        size_t marked = 0;
-        for (auto& n : c->nodes) marked += n->ui.value("edit_mode", false) ? 1 : 0;
-        CHECK(marked == 6);  // 2 Reads, 2 trims, the shot's range, the AppendClip
-        removeEditCut(*c);
-        CHECK(c->nodes.size() == 1 && c->find("C"));
-        // edit settings save with the comp
-        auto c2 = Comp::fromJson(c->toJson(), dir);
-        CHECK(c2->project.editBefore.size() == 1 && c2->project.editAfter.size() == 1 && c2->project.editHandles == 10);
-        std::filesystem::remove_all(dir);
-    });
-    test("Write: also write a second file from the same render", [] {
-        auto dir = std::filesystem::temp_directory_path() / "welder_tests" / "also_write";
-        std::filesystem::create_directories(dir);
-        const std::string a = (dir / "a.####.exr").string(), b = (dir / "b.####.png").string();
-        auto c = comp(json::array({
-            {{"name", "C"}, {"type", "Constant"}, {"params", {{"color", {0.5, 0.25, 0.125, 1}}}}},
-            {{"name", "W"}, {"type", "Write"}, {"inputs", {"C"}}, {"params", {{"file", a}, {"also_write", b}}}},
-        }));
-        Engine e;
-        c->find("W")->execute(e, 3);
-        ExrFile ea = readImage((dir / "a.0003.exr").string());
-        ExrFile eb = readImage((dir / "b.0003.png").string());
-        CHECK(ea.image && eb.image);
-        if (ea.image && eb.image) {
-            CHECK_NEAR(px(ea.image, 5, 5, "R"), 0.5, 1e-3);
-            CHECK_NEAR(px(eb.image, 5, 5, "R"), 0.5, 0.01);  // (8-bit, sRGB encoded and read back to linear)
-        }
         std::filesystem::remove_all(dir);
     });
     test("merge over (premultiplied)", [] {
@@ -4452,15 +4324,13 @@ int main(int argc, char** argv) {
             {{"name", "Co"}, {"type", "Roto"}, {"params", {{"shapes", json::array({right})}}}},
             {{"name", "K"}, {"type", "Keyer"}, {"inputs", {"Scr", "G", "Co"}}, {"params", {{"range", {0, 0.1, 1, 1}}}}},
             {{"name", "CK"}, {"type", "ChromaKeyer"}, {"inputs", {"Scr", "G", "Co"}}, {"params", {{"screen_color", {0.1, 0.7, 0.1, 1}}}}},
-            {{"name", "Q"}, {"type", "Qualifier"}, {"inputs", {"Scr", "G", "Co"}}, {"params", {{"use_hue", false}, {"use_sat", false}, {"use_luma", false}}}},
             {{"name", "I0"}, {"type", "IBKGimme"}, {"inputs", {"Hi", "Scr"}}},
             {{"name", "I1"}, {"type", "IBKGimme"}, {"inputs", {"Hi", "Scr"}}, {"params", {{"hdr", true}}}},
             {{"name", "IG"}, {"type", "IBKGimme"}, {"inputs", {"Scr", "Scr", nullptr, "G", "Co"}}},
         }), 32, 32);
-        auto k = render(*c, "K"), ck = render(*c, "CK"), q = render(*c, "Q"), ig = render(*c, "IG");
+        auto k = render(*c, "K"), ck = render(*c, "CK"), ig = render(*c, "IG");
         CHECK_NEAR(px(k, 8, 16, "A"), 0, 1e-6);   // garbage: out
         CHECK_NEAR(px(ck, 24, 16, "A"), 1, 1e-6); // core: in (the screen itself keys to 0 without it)
-        CHECK_NEAR(px(q, 8, 16, "A"), 0, 1e-6);
         CHECK_NEAR(px(ig, 8, 16, "A"), 0, 1e-6);
         CHECK_NEAR(px(ig, 24, 16, "A"), 1, 1e-6);
         const float a0 = px(render(*c, "I0"), 8, 8, "A"), a1 = px(render(*c, "I1"), 8, 8, "A");

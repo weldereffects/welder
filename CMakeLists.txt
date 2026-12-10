@@ -132,7 +132,6 @@ add_library(strata_core STATIC
   src/nodes/ToolkitNodes.cpp
   src/nodes/ViewerNode.cpp
   src/nodes/ColorExtraNodes.cpp
-  src/nodes/ChannelKeyNodes.cpp
   src/nodes/FilterExtraNodes.cpp
   src/nodes/TimeExtraNodes.cpp
   src/nodes/DrawExtraNodes.cpp
