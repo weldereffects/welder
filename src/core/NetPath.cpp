@@ -2,6 +2,7 @@
 
 #include <cctype>
 #include <chrono>
+#include <filesystem>
 #include <mutex>
 
 #include "Comp.h"
@@ -62,6 +63,97 @@ bool driveLetterPath(const std::string& p) {
 }
 
 }  // namespace
+
+namespace {
+bool sep(char c) { return c == '\\' || c == '/'; }
+// Splits "\\a\b\c" into {"a", "b", "c"}; empty for a path that doesn't start with two slashes.
+std::vector<std::string> uncParts(const std::string& p) {
+    std::vector<std::string> parts;
+    if (p.size() < 3 || !sep(p[0]) || !sep(p[1]) || sep(p[2])) return parts;
+    std::string cur;
+    for (size_t i = 2; i < p.size(); ++i) {
+        if (sep(p[i])) {
+            if (!cur.empty()) parts.push_back(cur);
+            cur.clear();
+        } else {
+            cur += p[i];
+        }
+    }
+    if (!cur.empty()) parts.push_back(cur);
+    return parts;
+}
+#ifdef _WIN32
+std::wstring wide(const std::string& s) {
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
+    std::wstring w(n > 0 ? (size_t)n - 1 : 0, L'\0');
+    if (n > 1) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, w.data(), n);
+    return w;
+}
+std::string narrow(const wchar_t* w) {
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
+    std::string s(n > 0 ? (size_t)n - 1 : 0, '\0');
+    if (n > 1) WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), n, nullptr, nullptr);
+    return s;
+}
+#endif
+}  // namespace
+
+std::string uncServer(const std::string& path) {
+    auto parts = uncParts(path);
+    return parts.size() == 1 ? parts[0] : std::string();
+}
+
+bool isUncShareRoot(const std::string& path) { return uncParts(path).size() == 2; }
+
+std::vector<std::string> listShares(const std::string& server) {
+    std::vector<std::string> out;
+#ifdef _WIN32
+    std::wstring remote = L"\\\\" + wide(server);
+    NETRESOURCEW nr{};
+    nr.dwScope = RESOURCE_GLOBALNET;
+    nr.dwType = RESOURCETYPE_DISK;
+    nr.dwUsage = RESOURCEUSAGE_CONTAINER;
+    nr.lpRemoteName = remote.data();
+    HANDLE h = nullptr;
+    if (WNetOpenEnumW(RESOURCE_GLOBALNET, RESOURCETYPE_DISK, 0, &nr, &h) != NO_ERROR) return out;
+    std::vector<unsigned char> buf(64 * 1024);
+    for (;;) {
+        DWORD count = (DWORD)-1, size = (DWORD)buf.size();
+        const DWORD r = WNetEnumResourceW(h, &count, buf.data(), &size);
+        if (r == ERROR_MORE_DATA) {
+            buf.resize((size_t)size * 2);
+            continue;
+        }
+        if (r != NO_ERROR) break;
+        auto* res = (NETRESOURCEW*)buf.data();
+        for (DWORD i = 0; i < count; ++i) {
+            if (!res[i].lpRemoteName) continue;
+            std::string name = narrow(res[i].lpRemoteName);
+            if (!name.empty() && name.back() == '$') continue;  // hidden / admin shares
+            out.push_back(name);
+        }
+    }
+    WNetCloseEnum(h);
+#else
+    (void)server;
+#endif
+    return out;
+}
+
+bool isDirectory(const std::string& path) {
+    if (path.empty()) return false;
+    const auto parts = uncParts(path);
+    if (parts.size() == 1) return !listShares(parts[0]).empty();
+#ifdef _WIN32
+    std::wstring w = wide(path);
+    if (parts.size() == 2 && !w.empty() && w.back() != L'\\' && w.back() != L'/') w += L'\\';  // a share root needs it
+    const DWORD a = GetFileAttributesW(w.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+#else
+    std::error_code ec;
+    return std::filesystem::is_directory(std::filesystem::path((const char8_t*)path.c_str()), ec);
+#endif
+}
 
 bool& enabled() {
     static bool on = true;

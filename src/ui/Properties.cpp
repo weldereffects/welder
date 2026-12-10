@@ -302,7 +302,7 @@ void drawExprEditor(App& app) {
         ImGui::OpenPopup("Expression##edit");
         gExpr.request = false;
     }
-    ImGui::SetNextWindowSize(ImVec2(520, 0), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(520 * theme().uiScale, 0), ImGuiCond_Appearing);
     if (!ImGui::BeginPopupModal("Expression##edit", nullptr, ImGuiWindowFlags_NoSavedSettings)) return;
     ImGui::Text("%s.%s", gExpr.node.c_str(), gExpr.knob.c_str());
     ImGui::TextDisabled("frame, Node.knob, Node.knob.x, parent.knob, sin(), random(), [value Node.knob] ... (empty: no expression)");
@@ -592,7 +592,7 @@ void label(const KnobDef& k) {
         const bool numeric = k.type == Knob::Float || k.type == Knob::Int;
         float need = k.type == Knob::Bool ? ImGui::GetFrameHeight() + lw
                      : numeric && !k.noSlider ? lw + std::round(ImGui::GetFontSize() * 5.6f) + 70 + ImGui::GetFrameHeight()
-                                              : lw + (k.width > 0 ? k.width : 90);
+                                              : lw + (k.width > 0 ? k.width * theme().uiScale : 90 * theme().uiScale);
         if (ImGui::GetContentRegionAvail().x < need) {
             ImGui::NewLine();
             ImGui::AlignTextToFramePadding();
@@ -666,7 +666,7 @@ void numericKnob(Ctx& c, const KnobDef& k) {
     const double dragSpeed = k.type == Knob::Int ? 0.2 : std::max(0.001, (k.hi - k.lo) / 400.0);
     // a value field (drag it, or click to type), then (unless noSlider) a slider with ticks filling the row
     auto scalarRow = [&](int comp, bool isInt, float sliderRoom) {
-        const float fw = k.width > 0 ? k.width : std::round(ImGui::GetFontSize() * 5.6f);
+        const float fw = k.width > 0 ? k.width * theme().uiScale : std::round(ImGui::GetFontSize() * 5.6f);
         double fv = cur[std::max(0, comp)];
         if (kit::valueField("##v", &fv, k.noSlider ? fw : fw, nullptr, isInt, dragSpeed)) commit(comp, fv);
         const char* tk = std::getenv("STRATA_TEST_ALTKEY");
@@ -1076,7 +1076,7 @@ void gradientKnob(Ctx& c, const KnobDef& k, float avail) {
     if (stt.sel >= 0 && stt.sel < (int)st.size()) {
         auto& s = st[stt.sel];
         float col[4] = {s[1], s[2], s[3], s[4]};
-        ImGui::SetNextItemWidth(std::min(avail, 220.0f));
+        ImGui::SetNextItemWidth(std::min(avail, 220.0f * theme().uiScale));
         if (ImGui::ColorEdit4("##stopcol", col, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR)) {
             if (ImGui::IsItemActivated()) c.app.checkpoint();
             Stops ns = st;
@@ -1085,7 +1085,7 @@ void gradientKnob(Ctx& c, const KnobDef& k, float avail) {
         }
         ImGui::SameLine();
         float pos = s[0];
-        ImGui::SetNextItemWidth(70);
+        ImGui::SetNextItemWidth(70.0f * theme().uiScale);
         if (ImGui::DragFloat("##stoppos", &pos, 0.002f, 0.0f, 1.0f, "%.3f")) {
             Stops ns = st;
             ns[stt.sel][0] = std::clamp(pos, 0.0f, 1.0f);
@@ -1094,7 +1094,7 @@ void gradientKnob(Ctx& c, const KnobDef& k, float avail) {
         if (ImGui::IsItemActivated()) c.app.checkpoint();
     }
     // presets, reverse
-    ImGui::SetNextItemWidth(160);
+    ImGui::SetNextItemWidth(160.0f * theme().uiScale);
     if (kit::beginComboFlat("##preset", "presets...")) {
         for (auto& [name, stops] : gradientPresets())
             if (ImGui::Selectable(name)) {
@@ -1128,7 +1128,7 @@ void ocioKnob(Ctx& c, const KnobDef& k, float avail) {
     else if (k.type == Knob::ColorSpace && (cur.empty() || cur == "working"))
         shown = "working (" + color::workingOf(c.node->comp) + ")";
     else if (cur.empty()) shown = "(default)";
-    ImGui::SetNextItemWidth(k.width > 0 ? k.width : std::min(avail, 260.0f));
+    ImGui::SetNextItemWidth(k.width > 0 ? k.width * theme().uiScale : std::min(avail, 260.0f * theme().uiScale));
     if (!kit::beginComboFlat("##ocio", shown.c_str(), ImGuiComboFlags_HeightLarge)) {
         if (k.type == Knob::ColorSpace && !cur.empty() && cur != "default" && cur != "working" &&
             color::canonical(cfg, cur).empty() && ImGui::IsItemHovered())
@@ -1840,7 +1840,7 @@ void knobBody(Ctx& c, const KnobDef& k) {
                 }
             if (!cur.empty() && std::find(opts.begin(), opts.end(), cur) == opts.end()) opts.push_back(cur);
         }
-        if (kit::beginCombo("##c", cur.c_str(), k.width > 0 ? k.width : std::min(avail, 220.0f))) {
+        if (kit::beginCombo("##c", cur.c_str(), k.width > 0 ? k.width * theme().uiScale : std::min(avail, 220.0f * theme().uiScale))) {
             for (auto& o : opts)
                 if (ImGui::Selectable(o.c_str(), o == cur)) {
                     c.app.checkpoint();
@@ -1891,7 +1891,7 @@ void knobBody(Ctx& c, const KnobDef& k) {
         // and the size itself, to type a custom one
         ImGui::SameLine();
         int wh[2] = {w, h};
-        ImGui::SetNextItemWidth(130);
+        ImGui::SetNextItemWidth(130.0f * theme().uiScale);
         if (ImGui::DragInt2("##wh", wh, 1, 1, 16384)) {
             int nw = std::max(1, wh[0]), nh = std::max(1, wh[1]);
             change(c, k.name, [nw, nh](json& j) { j = json::array({nw, nh}); });
@@ -1917,7 +1917,7 @@ void knobBody(Ctx& c, const KnobDef& k) {
         const bool isAuto = lc == "auto" || lc.empty();
         std::string preview = isAuto ? (mk && !res.name.empty() ? "auto (" + (res.luma ? std::string("luma") : res.name) + ")" : "auto") : cur;
         if (!isAuto && mk && !res.luma && res.ch < 0) preview += " (missing)";
-        const float w = k.width > 0 ? k.width : std::min(avail, 220.0f);
+        const float w = k.width > 0 ? k.width * theme().uiScale : std::min(avail, 220.0f * theme().uiScale);
         if (kit::beginCombo("##maskch", preview.c_str(), w)) {
             std::vector<std::string> opts = {"auto", "A", "luminance", "R", "G", "B"};
             for (auto& ch : chans)
@@ -1937,7 +1937,7 @@ void knobBody(Ctx& c, const KnobDef& k) {
         if (ImGui::IsItemHovered() && !ImGui::IsPopupOpen("##maskch"))
             ImGui::SetTooltip(isAuto ? "Mask channel: auto picks alpha, else luminance, else red" : "Mask channel (auto: alpha, else luminance, else red)");
     } else if (k.type == Knob::String) {
-        stringEdit(c, k, getString(c.node, k.name, k.def.is_string() ? k.def.get<std::string>() : ""), k.width > 0 ? k.width : avail);
+        stringEdit(c, k, getString(c.node, k.name, k.def.is_string() ? k.def.get<std::string>() : ""), k.width > 0 ? k.width * theme().uiScale : avail);
     } else if (k.type == Knob::File && k.name == "font") {
         // a font: pick one installed on this machine by name (#108), or browse for a font file
         const std::string cur = p.str(k.name, k.def.is_string() ? k.def.get<std::string>() : "");
@@ -1947,7 +1947,7 @@ void knobBody(Ctx& c, const KnobDef& k) {
         ImGui::SameLine();
         if (ImGui::ArrowButton("##fonts", ImGuiDir_Down)) ImGui::OpenPopup("##fontlist");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Fonts installed on this computer");
-        ImGui::SetNextWindowSizeConstraints(ImVec2(260, 0), ImVec2(420, 420));
+        ImGui::SetNextWindowSizeConstraints(ImVec2(260 * theme().uiScale, 0), ImVec2(420, 420));
         if (ImGui::BeginPopup("##fontlist")) {
             static char filter[96] = "";
             if (ImGui::IsWindowAppearing()) {
@@ -2803,7 +2803,7 @@ void infoKnob(Ctx& c, const KnobDef& k) {
                 first = false;
                 char b[48];
                 std::snprintf(b, sizeof(b), fmt, v);
-                ImGui::SetNextItemWidth(90);
+                ImGui::SetNextItemWidth(90.0f * theme().uiScale);
                 ImGui::BeginDisabled();
                 ImGui::InputText((std::string("##") + label + std::to_string((long long)&v)).c_str(), b, sizeof(b), ImGuiInputTextFlags_ReadOnly);
                 ImGui::EndDisabled();
@@ -2873,7 +2873,7 @@ void infoKnob(Ctx& c, const KnobDef& k) {
             if (renaming == cd.name + "@" + n->name) {
                 char buf[128];
                 std::snprintf(buf, sizeof buf, "%s", renameBuf.c_str());
-                ImGui::SetNextItemWidth(160);
+                ImGui::SetNextItemWidth(160.0f * theme().uiScale);
                 if (ImGui::IsWindowAppearing() || !ImGui::IsAnyItemActive()) ImGui::SetKeyboardFocusHere();
                 bool done = ImGui::InputText("##rn", buf, sizeof buf, ImGuiInputTextFlags_EnterReturnsTrue);
                 renameBuf = buf;
@@ -2897,7 +2897,7 @@ void infoKnob(Ctx& c, const KnobDef& k) {
                 } else if (ImGui::IsKeyPressed(ImGuiKey_Escape)) {
                     renaming.clear();
                 }
-            } else if (ImGui::Selectable(cd.name.c_str(), on, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(160, 0))) {
+            } else if (ImGui::Selectable(cd.name.c_str(), on, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(160 * theme().uiScale, 0))) {
                 n->ui["card"] = on && !ImGui::IsMouseDoubleClicked(0) ? json("") : json(cd.name);
                 c.app.selection = {n->name};
                 if (ImGui::IsMouseDoubleClicked(0)) {
@@ -2992,7 +2992,7 @@ void infoKnob(Ctx& c, const KnobDef& k) {
                                 (here && here->keyframe ? "   [key here]" : here ? "   [anchor here]" : "") + (o.text.empty() ? "" : "   text: " + o.text) +
                                 (o.channels != "A" ? "   -> " + o.channels : "");
             if (renaming == o.id) {
-                ImGui::SetNextItemWidth(160);
+                ImGui::SetNextItemWidth(160.0f * theme().uiScale);
                 if (ImGui::InputText("##rename", renameBuf, sizeof renameBuf, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll)) {
                     trackMaskRename(c.app, c.node, o.id, renameBuf);
                     renaming = 0;
@@ -3122,7 +3122,7 @@ void infoKnob(Ctx& c, const KnobDef& k) {
     if (k.info == "metadata") {  // the Metadata tab: a key / value table
         json md = in.is_object() ? in.value("metadata", json::object()) : json::object();
         static char filter[64] = "";
-        ImGui::SetNextItemWidth(220);
+        ImGui::SetNextItemWidth(220.0f * theme().uiScale);
         ImGui::InputTextWithHint("##mdsearch", "search metadata", filter, sizeof filter);
         if (md.empty()) {
             ImGui::TextDisabled("%s", ni.valid ? "no metadata" : (ni.error.empty() ? "reading..." : ni.error.c_str()));
@@ -3164,7 +3164,7 @@ void infoKnob(Ctx& c, const KnobDef& k) {
             ImGui::TextUnformatted(r == 0 ? "Copy channel" : "");
             ImGui::SameLine(kit::labelWidth());
             auto combo = [&](const char* id, std::string cur, const ChannelSet& opts, bool isFrom) {
-                ImGui::SetNextItemWidth(130);
+                ImGui::SetNextItemWidth(130.0f * theme().uiScale);
                 if (kit::beginComboFlat(id, cur.empty() ? "none" : cur.c_str())) {
                     std::vector<std::string> all = {""};
                     for (auto& o : opts) all.push_back(o);
@@ -3566,7 +3566,7 @@ void nodeTab(Ctx& c) {
         ImGui::TextUnformatted("font size");
         ImGui::SameLine(kit::labelWidth());
         int fs = (int)n->ui.value("note_font_size", 14.0);
-        ImGui::SetNextItemWidth(70);
+        ImGui::SetNextItemWidth(70.0f * theme().uiScale);
         if (ImGui::InputInt("##fs", &fs, 0, 0)) setUi("note_font_size", std::clamp(fs, 6, 80));
     }
     {
@@ -3905,7 +3905,7 @@ static void nodePanelBody(App& app, UiState& ui, Node* n, bool* keepOpen) {
             // names from the manifests read so far
             auto names = crypto::knownNames(n->params.str("layer", "cryptoobject"));
             if (!names.empty()) {
-                ImGui::SetNextItemWidth(220);
+                ImGui::SetNextItemWidth(220.0f * theme().uiScale);
                 if (kit::beginComboFlat("##addname", "add by name...")) {
                     for (auto& [nm, id] : names)
                         if (ImGui::Selectable(nm.c_str())) {
@@ -4055,7 +4055,9 @@ void drawProperties(App& app, UiState& ui) {
         ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled("max panels");
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(80);
+        // the number plus InputInt's - and + buttons, whatever the UI scale (#188)
+        ImGui::SetNextItemWidth(ImGui::CalcTextSize("00").x + ImGui::GetStyle().FramePadding.x * 2 +
+                                2 * (ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x) + 4 * theme().uiScale);
         int mp = app.maxPanels;
         if (ImGui::InputInt("##maxpanels", &mp, 1, 1)) {
             app.maxPanels = std::clamp(mp, 1, 50);

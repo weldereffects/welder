@@ -152,7 +152,7 @@ void drawTrackMaskHud(App& app, UiState&, ImVec2 p0, ImVec2 p1) {
                 ImGui::SameLine();
             }
             if (gH.renaming == id) {
-                ImGui::SetNextItemWidth(110);
+                ImGui::SetNextItemWidth(110.0f * theme().uiScale);
                 if (ImGui::IsWindowAppearing() || !ImGui::IsAnyItemActive()) ImGui::SetKeyboardFocusHere();
                 const bool done = ImGui::InputText("##name", gH.buf, sizeof gH.buf, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
                 if (done) {
@@ -164,7 +164,7 @@ void drawTrackMaskHud(App& app, UiState&, ImVec2 p0, ImVec2 p1) {
             } else {
                 const bool act = id == sc.active;
                 ImGui::PushStyleColor(ImGuiCol_Text, act ? ImVec4(1, 1, 1, 1) : ImVec4(0.7f, 0.7f, 0.7f, 1));
-                if (ImGui::Selectable((o.name + "##sel").c_str(), act, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(110, 0))) {
+                if (ImGui::Selectable((o.name + "##sel").c_str(), act, ImGuiSelectableFlags_AllowDoubleClick, ImVec2(110 * theme().uiScale, 0))) {
                     if (ImGui::IsMouseDoubleClicked(0)) {
                         gH.renaming = id;
                         std::snprintf(gH.buf, sizeof gH.buf, "%s", o.name.c_str());

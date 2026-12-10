@@ -9,6 +9,7 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace strata {
 class Comp;
@@ -32,5 +33,17 @@ inline std::string maybeUnc(const std::string& path) { return enabled() ? toUnc(
 // Rewrites every drive-letter path in the comp's node knobs (and the project directory)
 // that's on a mapped drive. Returns how many it changed.
 int convertComp(Comp& c);
+
+// UNC browsing (#184). "\\server" or "\\server\" (either slash) names a server, not a folder:
+// returns the server's name, or "" for any other path.
+std::string uncServer(const std::string& path);
+// "\\server\share" or "\\server\share\" (either slash): a share's root.
+bool isUncShareRoot(const std::string& path);
+// The disk shares a server offers, as "\\server\share" paths (hidden $ shares left out).
+// Windows: WNetEnumResource. Elsewhere: none.
+std::vector<std::string> listShares(const std::string& server);
+// Is `path` a folder? Unlike std::filesystem with the MinGW runtime, this is true for a
+// share's root ("\\NAS\d\", which stat() refuses) and for a server ("\\NAS", which has shares).
+bool isDirectory(const std::string& path);
 
 }  // namespace strata::netpath

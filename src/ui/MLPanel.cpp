@@ -259,7 +259,7 @@ void modelRow(App& app, const std::string& id) {
     } else {
         ml::JobStatus st = jobStatusCached(key);
         if (st.state == "running" || st.state == "queued") {
-            ImGui::ProgressBar((float)st.progress, ImVec2(160, 0),
+            ImGui::ProgressBar((float)st.progress, ImVec2(160 * theme().uiScale, 0),
                                st.state == "queued" ? "queued" : st.message.c_str());
             ImGui::SameLine();
             if (ImGui::SmallButton("cancel")) ml::cancelJob(key);
@@ -406,7 +406,7 @@ void drawMLPanel(App& app, UiState& ui, Node* n) {
         bool stale = st.state == "running" && !worker().online;  // the worker died mid-job
         bool busy = exporting || st.state == "queued" || (st.state == "running" && !stale);
         ImGui::BeginDisabled(busy || !s.error.empty() || !missing.empty() || ex.running);
-        if (ImGui::Button(m->slotLabel(slot).c_str(), ImVec2(120, 0))) {
+        if (ImGui::Button(m->slotLabel(slot).c_str(), ImVec2(120 * theme().uiScale, 0))) {
             app.startMLJob(n->name, slot);
         }
         ImGui::EndDisabled();

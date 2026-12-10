@@ -1374,7 +1374,7 @@ bool viewer3DActive(App& app, UiState& ui) {
 
 void drawViewer3DToolbar(App& app, UiState& ui) {
     View3DState& s = ui.v3d;
-    ImGui::SetNextItemWidth(130);
+    ImGui::SetNextItemWidth(130.0f * theme().uiScale);
     if (ImGui::BeginCombo("##view3d", s.view.c_str())) {
         for (const char* o : {"persp", "top", "front", "side"})
             if (ImGui::Selectable(o, s.view == o)) s.view = o;

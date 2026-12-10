@@ -47,6 +47,10 @@ struct ThemeColors {
     ImFont* small = nullptr;    // uppercase section headers, captions
 };
 ThemeColors& theme();
+// Put the next popup window centred on the mouse when it opens (the main window's centre when
+// the mouse isn't over Welder), clamped so it stays on that monitor (#152: the quit prompt
+// used to appear wherever ImGui last left it).
+void nextPopupAtMouse();
 // the theme's accent at an alpha (0-255)
 inline unsigned int themeAccent(int alpha = 255) { return (theme().accent & 0x00FFFFFFu) | ((unsigned int)alpha << 24); }
 const std::vector<std::string>& themeNames();
@@ -266,8 +270,10 @@ struct RotoState {
     roto::Pts drawPts;
     // Paint stroke being drawn and brush settings
     std::vector<roto::StrokePt> strokePts;
-    // a finished stroke, still previewed until the viewer's render has it (no gap, no flicker)
-    json pendingStroke;
+    // finished strokes, still previewed until the viewer's render has them all (no gap, no flicker).
+    // All of them: painting the next stroke before the render caught up used to hide the ones
+    // before it until it did (#166).
+    std::vector<json> pendingStrokes;
     uint64_t pendingSerial = 0;
     double pendingT = 0;
     float brushColor[4] = {1, 1, 1, 1};

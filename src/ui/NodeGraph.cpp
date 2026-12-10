@@ -788,20 +788,34 @@ void graphDropFiles(App& app, UiState& ui, const std::vector<std::string>& paths
     std::vector<Make> make;
     std::set<std::string> seen;  // one Read per sequence, however many of its frames were dropped
     std::vector<std::string> nkFiles, comps, unknown;
+    // A folder brings the sequences and movies in it and in its subfolders (#185), a few levels
+    // down and up to a few hundred Reads, so dropping a whole drive by mistake can't run away.
+    const bool sequences = app.dropSequences;
+    constexpr int kMaxDepth = 4;
+    constexpr size_t kMaxReads = 300;
     std::function<void(const std::string&, int)> add = [&](const std::string& p, int depth) {
         std::error_code ec;
+        if (make.size() >= kMaxReads) return;
         if (fs::is_directory(p, ec)) {
-            if (depth > 0) return;
-            std::vector<std::string> inside;
-            for (auto& e : fs::directory_iterator(p, ec))
-                if (e.is_regular_file(ec)) inside.push_back(e.path().string());
-            std::sort(inside.begin(), inside.end());
-            for (auto& f : inside) add(f, depth + 1);
+            if (depth > kMaxDepth) return;
+            std::vector<std::string> files, dirs;
+            for (auto& e : fs::directory_iterator(p, fs::directory_options::skip_permission_denied, ec)) {
+                std::error_code ec2;
+                const std::string name = e.path().filename().string();
+                if (name.empty() || name[0] == '.') continue;
+                if (e.is_directory(ec2)) dirs.push_back(e.path().string());
+                else if (e.is_regular_file(ec2)) files.push_back(e.path().string());
+            }
+            std::sort(files.begin(), files.end());
+            std::sort(dirs.begin(), dirs.end());
+            for (auto& f : files) add(f, depth + 1);
+            if (sequences || depth == 0)
+                for (auto& d : dirs) add(d, depth + 1);
             return;
         }
         const std::string e = ext(p);
         if (isSupportedImagePath(p) || movie::isMoviePath(p)) {
-            std::string pat = sequencePatternFor(p);
+            std::string pat = sequences ? sequencePatternFor(p) : p;
             if (seen.insert(pat).second) make.push_back({"Read", {{"file", pat}}});
         } else if (depth > 0) {
             return;  // a folder's other files: ignored
@@ -837,8 +851,8 @@ void graphDropFiles(App& app, UiState& ui, const std::vector<std::string>& paths
             }
         }
         app.edit([make, names, at, level](Comp& c) {
-            for (size_t i = 0; i < make.size(); ++i) {  // side by side, from the drop point
-                json uij = {{"x", std::round(at.x + 130.0f * (float)i)}, {"y", std::round(at.y)}};
+            for (size_t i = 0; i < make.size(); ++i) {  // side by side from the drop point, rows of 12
+                json uij = {{"x", std::round(at.x + 130.0f * (float)(i % 12))}, {"y", std::round(at.y + 110.0f * (float)(i / 12))}};
                 Node* n = c.addNode(make[i].type, names[i], make[i].params, uij);
                 n->group = level;
                 if (n->type == "Read" || n->type == "DeepRead") updateReadRange(n);
@@ -854,7 +868,7 @@ void graphDropFiles(App& app, UiState& ui, const std::vector<std::string>& paths
             if (pipeFree) app.setViewed(names[0]);
         }
         app.message("dropped: " + std::to_string(make.size()) + " node(s)");
-        at.x += 130.0f * (float)make.size();  // anything pasted next goes beside them
+        at.x += 130.0f * (float)std::min<size_t>(make.size(), 12);  // anything pasted next goes beside them
     }
     for (auto& nk : nkFiles) {  // a .nk script dropped: its nodes, pasted where it landed
         std::ifstream f(nk, std::ios::binary);
@@ -3375,7 +3389,7 @@ void drawNodeGraph(App& app, UiState& ui) {
     // ---- Tab search
     if (ImGui::BeginPopup("tab_search")) {
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-        ImGui::SetNextItemWidth(220);
+        ImGui::SetNextItemWidth(220.0f * theme().uiScale);
         bool enter = ImGui::InputTextWithHint("##q", "node name...", g.search, sizeof(g.search),
                                               ImGuiInputTextFlags_EnterReturnsTrue);
         std::string q = lower(g.search);
@@ -3427,7 +3441,7 @@ void drawNodeGraph(App& app, UiState& ui) {
     // ---- / : find a node by name and frame it
     if (ImGui::BeginPopup("find_node")) {
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-        ImGui::SetNextItemWidth(220);
+        ImGui::SetNextItemWidth(220.0f * theme().uiScale);
         bool enter = ImGui::InputTextWithHint("##q", "find node...", g.search, sizeof(g.search), ImGuiInputTextFlags_EnterReturnsTrue);
         std::string q = lower(g.search);
         std::vector<std::string> hits;
@@ -3453,7 +3467,7 @@ void drawNodeGraph(App& app, UiState& ui) {
     // ---- N : rename
     if (ImGui::BeginPopup("rename_node")) {
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-        ImGui::SetNextItemWidth(220);
+        ImGui::SetNextItemWidth(220.0f * theme().uiScale);
         if (ImGui::InputText("##name", g.renameBuf, sizeof(g.renameBuf), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll)) {
             if (app.selection.size() == 1) {
                 std::string oldName = *app.selection.begin(), newName = g.renameBuf;

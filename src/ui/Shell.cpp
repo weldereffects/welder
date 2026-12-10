@@ -315,7 +315,7 @@ void drawSaveWorkspace(App& app, UiState& ui) {
     }
     if (!ImGui::BeginPopupModal("Save Workspace", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
     ImGui::TextDisabled("The panels' places and sizes, switched to with Shift+F1-F6");
-    ImGui::SetNextItemWidth(160);
+    ImGui::SetNextItemWidth(160.0f * theme().uiScale);
     if (ImGui::BeginCombo("slot", ("Shift+F" + std::to_string(slot)).c_str())) {
         for (int i = 1; i <= kWorkspaceSlots; ++i) {
             const std::string label = "Shift+F" + std::to_string(i) + "   " + (workspaceSaved(i) ? workspaceName(i) : i == 1 ? std::string("Compositing (default)") : std::string("(empty)"));
@@ -327,7 +327,7 @@ void drawSaveWorkspace(App& app, UiState& ui) {
         }
         ImGui::EndCombo();
     }
-    ImGui::SetNextItemWidth(260);
+    ImGui::SetNextItemWidth(260.0f * theme().uiScale);
     if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
     const bool enter = ImGui::InputText("name", name, sizeof(name), ImGuiInputTextFlags_EnterReturnsTrue);
     if (workspaceSaved(slot)) ImGui::TextColored(ImVec4(1, 0.75f, 0.3f, 1), "Replaces \"%s\"", workspaceName(slot).c_str());
@@ -1428,7 +1428,7 @@ static void drawPreferences(App& app, UiState& ui) {
     if (tab == 0) {
     ImGui::SeparatorText("Appearance");
     kit::rowLabel("theme");
-    ImGui::SetNextItemWidth(260);
+    ImGui::SetNextItemWidth(260.0f * theme().uiScale);
     if (ImGui::BeginCombo("##theme", themeLabel(app.themeName).c_str())) {
         for (auto& t : themeNames())
             if (ImGui::Selectable(themeLabel(t).c_str(), t == app.themeName)) {
@@ -1448,7 +1448,7 @@ static void drawPreferences(App& app, UiState& ui) {
                           "The Colours tab changes any part of it.");
     kit::rowLabel("UI scale", "Size of text, buttons and spacing. Automatic follows the display (HiDPI on Windows and Linux;\n"
                               "on macOS a Retina display is already sharp at 100%). Takes effect the next time Welder starts.");
-    ImGui::SetNextItemWidth(260);
+    ImGui::SetNextItemWidth(260.0f * theme().uiScale);
     {
         static const float kScales[] = {0, 0.75f, 0.85f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.5f};
         auto label = [](float v) { return v <= 0 ? std::string("Automatic") : std::to_string((int)std::lround(v * 100)) + "%"; };
@@ -1466,7 +1466,7 @@ static void drawPreferences(App& app, UiState& ui) {
     {
         kit::rowLabel("keys", "Every key can be changed in Help > Keyboard Shortcuts, which also has presets\n"
                               "(Welder, Blender style, Maya style, your own) and imports / exports them as .json");
-        ImGui::SetNextItemWidth(260);
+        ImGui::SetNextItemWidth(260.0f * theme().uiScale);
         if (ImGui::BeginCombo("##keypreset", (keymap::presetName() + (keymap::presetModified() ? " (changed)" : "")).c_str())) {
             for (auto& p : keymap::presets())
                 if (ImGui::Selectable(p.name.c_str(), p.name == keymap::presetName())) {
@@ -1510,7 +1510,12 @@ static void drawPreferences(App& app, UiState& ui) {
                       "Creating a Merge (or any node with an A input) with a node selected pipes the selected node into A.\n"
                       "Off: into B, the first input."))
         app.saveSettings();
-    ImGui::SetNextItemWidth(160);
+    if (kit::checkbox("Dropped images bring their sequence", &app.dropSequences,
+                      "Dropping one frame of an image sequence on the node graph makes a Read for the whole sequence,\n"
+                      "and dropping a folder makes one Read per sequence in it and its subfolders.\n"
+                      "Off: every dropped image is a Read of its own (for folders of separate stills)."))
+        app.saveSettings();
+    ImGui::SetNextItemWidth(160.0f * theme().uiScale);
     ImGui::SliderFloat("Snap distance", &app.graphSnapPx, 0, 40, app.graphSnapPx <= 0 ? "off" : "%.0f px");
     if (ImGui::IsItemDeactivatedAfterEdit()) app.saveSettings();
     if (ImGui::IsItemHovered())
@@ -1525,7 +1530,7 @@ static void drawPreferences(App& app, UiState& ui) {
     {
         static const char* navs[] = {"Maya style", "Blender style"};
         int cur = app.nav3d == "blender" ? 1 : 0;
-        ImGui::SetNextItemWidth(160);
+        ImGui::SetNextItemWidth(160.0f * theme().uiScale);
         if (ImGui::Combo("3D viewer mouse", &cur, navs, 2)) {
             app.nav3d = cur == 1 ? "blender" : "maya";
             app.saveSettings();
@@ -1535,7 +1540,7 @@ static void drawPreferences(App& app, UiState& ui) {
                               "Blender style: a middle drag orbits, Shift+middle pans, Ctrl+middle zooms (Alt+buttons still work).");
         static const char* ups[] = {"Y up", "Z up"};
         int up = app.up3d == "z" ? 1 : 0;
-        ImGui::SetNextItemWidth(160);
+        ImGui::SetNextItemWidth(160.0f * theme().uiScale);
         if (ImGui::Combo("3D viewer up axis", &up, ups, 2)) {
             app.up3d = up == 1 ? "z" : "y";
             app.saveSettings();
@@ -1571,7 +1576,7 @@ static void drawPreferences(App& app, UiState& ui) {
     ImGui::SeparatorText("Autosave");
     kit::rowLabel("every", "A copy of the comp goes to the settings folder this often while it has unsaved changes.\n"
                            "After a crash, opening the script (or starting Welder, for an untitled comp) offers it back.\n0: off");
-    ImGui::SetNextItemWidth(120);
+    ImGui::SetNextItemWidth(120.0f * theme().uiScale);
     int secs = (int)app.autosaveSecs;
     if (ImGui::InputInt("##autosave", &secs, 10, 60)) {
         app.autosaveSecs = std::clamp(secs, 0, 3600);
@@ -2519,7 +2524,7 @@ void drawDialogs(App& app, UiState& ui) {
         ImGui::Separator();
         ImGui::TextDisabled("Or type the version:");
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-        ImGui::SetNextItemWidth(160);
+        ImGui::SetNextItemWidth(160.0f * theme().uiScale);
         const bool enter = ImGui::InputText("##customver", ui.versionCustom, sizeof ui.versionCustom, ImGuiInputTextFlags_EnterReturnsTrue);
         const std::string custom = customVersionPath(app.compPath, ui.versionCustom);
         std::error_code ec;
@@ -2549,6 +2554,7 @@ void drawDialogs(App& app, UiState& ui) {
         if (!app.dirty) doIt(false);
         else ImGui::OpenPopup("Unsaved changes##switch");
     }
+    nextPopupAtMouse();
     if (ImGui::BeginPopupModal("Unsaved changes##switch", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         const bool isNew = ui.dropOpenComp == kNewComp;
         const std::string target = isNew ? "" : fs::path(ui.dropOpenComp).filename().string();
@@ -2630,7 +2636,7 @@ void drawDialogs(App& app, UiState& ui) {
     }
     if (ImGui::BeginPopup("Go to frame")) {
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-        ImGui::SetNextItemWidth(100);
+        ImGui::SetNextItemWidth(100.0f * theme().uiScale);
         if (ImGui::InputInt("frame", &ui.gotoFrame, 0, 0, ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll)) {
             app.frame = ui.gotoFrame;  // the classic timeline lets you go outside the timeline range
             app.requestView();

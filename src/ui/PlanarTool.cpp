@@ -283,7 +283,7 @@ void drawPlanarPanel(App& app, UiState& ui, Node* n) {
     }
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Click points around a flat surface in the viewer; the current frame becomes the reference frame");
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(170);
+    ImGui::SetNextItemWidth(170.0f * theme().uiScale);
     if (kit::beginComboFlat("##fromroto", "from roto shape...")) {
         bool any = false;
         for (auto& node : app.comp->nodes) {
@@ -360,7 +360,7 @@ void drawPlanarPanel(App& app, UiState& ui, Node* n) {
     ImGui::EndDisabled();
     if (ts.running && ts.node == name) {
         ImGui::SameLine();
-        ImGui::ProgressBar(ts.total ? (float)ts.done / ts.total : 0.0f, ImVec2(120, 0));
+        ImGui::ProgressBar(ts.total ? (float)ts.done / ts.total : 0.0f, ImVec2(120 * theme().uiScale, 0));
     }
     row("tracked");
     {
@@ -377,7 +377,7 @@ void drawPlanarPanel(App& app, UiState& ui, Node* n) {
     {
         static float msEdit = 0;  // held while dragged (the param is read fresh each frame)
         if (ImGui::GetActiveID() != ImGui::GetID("##minscore")) msEdit = (float)n->params.num("min_score", frame, 0.75);
-        ImGui::SetNextItemWidth(160);
+        ImGui::SetNextItemWidth(160.0f * theme().uiScale);
         ImGui::SliderFloat("##minscore", &msEdit, 0.0f, 1.0f, "%.2f");
         if (ImGui::IsItemDeactivatedAfterEdit()) setParam("min_score", msEdit);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Tracking stops when the region matches worse than this (1 = perfect)");
@@ -402,7 +402,7 @@ void drawPlanarPanel(App& app, UiState& ui, Node* n) {
     row("transform");
     {
         std::string mode = n->params.str("transform", "none");
-        ImGui::SetNextItemWidth(160);
+        ImGui::SetNextItemWidth(160.0f * theme().uiScale);
         if (kit::beginComboFlat("##mode", mode.c_str())) {
             for (const char* o : {"none", "match-move", "stabilize"})
                 if (ImGui::Selectable(o, mode == o)) setParam("transform", o);
@@ -413,7 +413,7 @@ void drawPlanarPanel(App& app, UiState& ui, Node* n) {
     row("filter");
     {
         std::string fl = n->params.str("filter", "cubic");
-        ImGui::SetNextItemWidth(160);
+        ImGui::SetNextItemWidth(160.0f * theme().uiScale);
         if (kit::beginComboFlat("##filter", fl.c_str())) {
             for (const char* o : {"impulse", "bilinear", "cubic"})
                 if (ImGui::Selectable(o, fl == o)) setParam("filter", o);

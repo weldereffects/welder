@@ -25,6 +25,7 @@
 #include "GL.h"
 #include "Keymap.h"
 #include "Panels.h"
+#include "ViewerGL.h"
 #include "imgui_internal.h"
 #include "PanelKit.h"
 #include "nodes/Track.h"
@@ -296,7 +297,9 @@ void drawPatch(ImDrawList* dl, const Tex* t, const Box& box, const Box& region, 
     if (!t || box.empty()) return;
     const float u0 = (float)(region.x1 - box.x1) / box.width(), u1 = (float)(region.x2 - box.x1) / box.width();
     const float v0 = (float)(box.y2 - region.y2) / box.height(), v1 = (float)(box.y2 - region.y1) / box.height();  // top row first
+    useTextureFilter(dl);  // the patch's own smooth / nearest filter
     dl->AddImage((ImTextureID)(intptr_t)t->tex, a, b, ImVec2(u0, v0), ImVec2(u1, v1));
+    dl->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
 }
 
 // An Empty on each of these tracks' points: a 2D null whose position follows the track point
@@ -414,7 +417,7 @@ void drawTrackerToolbar(App& app, UiState& ui) {
     // pattern grab behaviour (Settings > Auto-Tracking)
     {
         const std::string gb = n->params.str("grab_behavior", "if error above");
-        ImGui::SetNextItemWidth(118);
+        ImGui::SetNextItemWidth(118.0f * theme().uiScale);
         if (kit::beginComboFlat("##grab", gb.c_str())) {
             for (const char* o : {"on first frame", "every frame", "every n frames", "if error above", "if error below", "custom"})
                 if (ImGui::Selectable(o, gb == o)) setNodeParam(app, name, "grab_behavior", o);
@@ -426,7 +429,7 @@ void drawTrackerToolbar(App& app, UiState& ui) {
             const char* key = gb == "if error above" ? "grab_error_above" : gb == "if error below" ? "grab_error_below" : "grab_interval";
             static float gv = 0;
             if (ImGui::GetActiveID() != ImGui::GetID("##grabv")) gv = (float)n->params.num(key, frame, gb == "if error above" ? 0.05 : 0);
-            ImGui::SetNextItemWidth(56);
+            ImGui::SetNextItemWidth(56.0f * theme().uiScale);
             ImGui::InputFloat("##grabv", &gv, 0, 0, gb == "every n frames" ? "%.0f" : "%.3f");
             if (ImGui::IsItemDeactivatedAfterEdit()) setNodeParam(app, name, key, gb == "every n frames" ? json(std::round(gv)) : json(gv));
         }
@@ -527,18 +530,18 @@ void drawTrackerToolbar(App& app, UiState& ui) {
     }
     if (ImGui::BeginPopupModal("Track range", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextUnformatted("Track the selected tracks (all, if none are selected) from / to:");
-        ImGui::SetNextItemWidth(90);
+        ImGui::SetNextItemWidth(90.0f * theme().uiScale);
         ImGui::InputInt("from", &st.rangeFrom, 0, 0);
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(90);
+        ImGui::SetNextItemWidth(90.0f * theme().uiScale);
         ImGui::InputInt("to", &st.rangeTo, 0, 0);
-        if (ImGui::Button("track", ImVec2(90, 0))) {
+        if (ImGui::Button("track", ImVec2(90 * theme().uiScale, 0))) {
             app.frame = st.rangeFrom;
             app.startTrackingRange(name, selectedOrAll(st), st.rangeFrom, st.rangeTo);
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        if (ImGui::Button("cancel", ImVec2(90, 0))) ImGui::CloseCurrentPopup();
+        if (ImGui::Button("cancel", ImVec2(90 * theme().uiScale, 0))) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 }
@@ -1317,7 +1320,7 @@ void drawTrackerPanel(App& app, UiState& ui, Node* n) {
         ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled("from");
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(150);
+        ImGui::SetNextItemWidth(150.0f * theme().uiScale);
         if (kit::beginComboFlat("##fillmethod", kMethods[st.fillMethod])) {
             for (int k = 0; k < 4; ++k)
                 if (ImGui::Selectable(kMethods[k], st.fillMethod == k)) st.fillMethod = k;
@@ -1341,14 +1344,14 @@ void drawTrackerPanel(App& app, UiState& ui, Node* n) {
         ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled("refill error >");
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(60);
+        ImGui::SetNextItemWidth(60.0f * theme().uiScale);
         ImGui::InputFloat("##fillredo", &st.fillRedo, 0, 0, "%.3f");
         st.fillRedo = std::max(0.0f, st.fillRedo);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Also replace tracked frames whose error is above this (0: off): a stretch where the track slipped");
         ImGui::SameLine();
         ImGui::TextDisabled("longest gap");
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(50);
+        ImGui::SetNextItemWidth(50.0f * theme().uiScale);
         ImGui::InputInt("##fillmax", &st.fillMaxGap, 0, 0);
         st.fillMaxGap = std::max(0, st.fillMaxGap);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Gaps longer than this many frames are left alone (0: any length)");
@@ -1411,14 +1414,14 @@ void drawTrackerPanel(App& app, UiState& ui, Node* n) {
                                      "Transform (stabilize)",           "Transform (match-move)",                "Transform (remove jitter)",
                                      "Transform (add jitter)",          "ReferenceLink (match-move, live)",      "ReferenceLink (stabilize, live)"};
     st.exportChoice = std::clamp(st.exportChoice, 0, (int)(sizeof(kExports) / sizeof(kExports[0])) - 1);
-    ImGui::SetNextItemWidth(300);
+    ImGui::SetNextItemWidth(300.0f * theme().uiScale);
     if (kit::beginComboFlat("##export", kExports[st.exportChoice])) {
         for (int k = 0; k < (int)(sizeof(kExports) / sizeof(kExports[0])); ++k)
             if (ImGui::Selectable(kExports[k], st.exportChoice == k)) st.exportChoice = k;
         ImGui::EndCombo();
     }
     ImGui::SameLine();
-    const bool create = ImGui::Button("create", ImVec2(100, 0));
+    const bool create = ImGui::Button("create", ImVec2(100 * theme().uiScale, 0));
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Make the chosen node beside the tracker. CornerPin2D uses four tracks: the selected ones, or the first four enabled.\n"
                           "The Transform and CornerPin2D exports are baked (keys on every frame); ReferenceLink follows the tracker live.");

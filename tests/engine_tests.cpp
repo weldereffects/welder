@@ -3466,6 +3466,10 @@ int main(int argc, char** argv) {
         CHECK(!sequenceRange((dir / "missing.####.exr").string(), a, b));
         CHECK(sequencePatternFor((dir / "plate.1005.exr").string()) == (dir / "plate.####.exr").generic_string());
         CHECK(sequencePatternFor((dir / "other.0001.exr").string()) == (dir / "other.0001.exr").string());  // a lone frame stays a still
+        for (int f : {1, 2, 3}) std::ofstream(dir / ("shot-000" + std::to_string(f) + ".png")) << "x";  // #185: no . or _
+        for (int f : {7, 8}) std::ofstream(dir / ("render" + std::to_string(f) + "0.png")) << "x";
+        CHECK(sequencePatternFor((dir / "shot-0002.png").string()) == (dir / "shot-####.png").generic_string());
+        CHECK(sequencePatternFor((dir / "render70.png").string()) == (dir / "render##.png").generic_string());
         auto c = comp(json::array({
             {{"name", "R"}, {"type", "Read"}, {"params", {{"file", (dir / "plate.####.exr").string()}}}},
             {{"name", "T"}, {"type", "TimeOffset"}, {"inputs", {"R"}}, {"params", {{"offset", -1000}}}},
@@ -4265,6 +4269,55 @@ int main(int argc, char** argv) {
         CHECK_NEAR(px(fg, 44, 24, "G"), 0.0, 0.02);
         CHECK_NEAR(px(bg, 44, 24, "R"), 0.2, 0.02);  // the plate as it comes in
         CHECK_NEAR(px(fg, 20, 24, "R"), 1.0, 0.02);  // (the red stroke itself)
+    });
+
+    test("rotopaint: many clones from fg stay fast, and a stroke added on top matches a fresh render (#166)", [] {
+        // each clone takes the painted picture, which holds the clones under it: this used to double the
+        // work with every stroke
+        json shapes = json::array();
+        shapes.push_back({{"name", "P1"}, {"kind", "stroke"}, {"tool", "paint"}, {"size", 8}, {"hardness", 0.9},
+                          {"color", {1, 0, 0, 1}}, {"points", {{60, 40, 1}, {70, 44, 1}}}});
+        for (int i = 0; i < 24; ++i)
+            shapes.push_back({{"name", "C" + std::to_string(i)}, {"kind", "stroke"}, {"tool", "clone"}, {"size", 10}, {"hardness", 0.9},
+                              {"offset", {-3 - (i % 4), -2}}, {"source", "fg"}, {"points", {{64 + i % 5, 46 + i % 3, 1}, {70, 50, 1}}}});
+        auto make = [&](const json& sh) {
+            return comp(json::array({
+                {{"name", "P"}, {"type", "TestPattern"}},
+                {{"name", "RP"}, {"type", "RotoPaint"}, {"inputs", {"P"}}, {"params", {{"shapes", sh}}}},
+            }), 160, 120);
+        };
+        auto c = make(shapes);
+        const auto t0 = std::chrono::steady_clock::now();
+        auto first = render(*c, "RP", 1, 32);  // small tiles: many tiles share each clone's source
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        std::printf("  24 chained fg clones, 160 x 120 in 32 px tiles: %.0f ms\n", ms);
+        CHECK(ms < 20000);
+        // a new stroke on the same node (its kept tiles reused) against a fresh node with all of them
+        json more = shapes;
+        more.push_back({{"name", "P2"}, {"kind", "stroke"}, {"tool", "paint"}, {"size", 12}, {"hardness", 0.8},
+                        {"color", {0, 1, 0, 1}}, {"points", {{20, 20, 1}, {120, 90, 1}}}});
+        Node* rp = c->find("RP");
+        rp->params.data["shapes"] = more;
+        rp->paramsChanged();
+        auto inc = render(*c, "RP", 1, 32);
+        auto fresh = render(*make(more), "RP", 1, 32);
+        double worst = 0;
+        for (int y = 0; y < 120; y += 3)
+            for (int x = 0; x < 160; x += 3)
+                for (const char* ch : {"R", "G", "B", "A"}) worst = std::max(worst, std::fabs((double)px(inc, x, y, ch) - px(fresh, x, y, ch)));
+        CHECK(worst < 1e-5);
+        CHECK(px(inc, 70, 55, "G") > 0.5);  // (the new stroke is there)
+    });
+
+    test("sharpen: no bright rim at the frame edge (#186)", [] {
+        auto c = comp(json::array({
+            {{"name", "K"}, {"type", "Constant"}, {"params", {{"color", {0.5, 0.5, 0.5, 1}}}}},
+            {{"name", "S"}, {"type", "Sharpen"}, {"inputs", {"K"}}, {"params", {{"amount", 3}, {"size", {6, 6}}}}},
+        }));
+        auto img = render(*c, "S");
+        CHECK_NEAR(px(img, 0, 0, "R"), 0.5, 1e-4);   // a flat picture stays flat, at the edge too
+        CHECK_NEAR(px(img, 63, 20, "G"), 0.5, 1e-4);
+        CHECK_NEAR(px(img, 30, 20, "B"), 0.5, 1e-4);
     });
 
     test("lookup curves: cusp and flat points (#166)", [] {

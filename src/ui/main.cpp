@@ -2316,9 +2316,10 @@ int main(int argc, char** argv) {
             ImGui::OpenPopup("Unsaved changes");
             confirmQuit = false;
         }
+        nextPopupAtMouse();
         if (ImGui::BeginPopupModal("Unsaved changes", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
             ImGui::Text("Save changes before quitting?");
-            if (ImGui::Button("Save", ImVec2(90, 0))) {
+            if (ImGui::Button("Save", ImVec2(90 * theme().uiScale, 0))) {
                 std::string err;
                 if (!app.compPath.empty() && app.save(app.compPath, &err)) {
                     app.dirty = false;
@@ -2327,14 +2328,14 @@ int main(int argc, char** argv) {
                 ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();
-            if (ImGui::Button("Don't save", ImVec2(90, 0))) {
+            if (ImGui::Button("Don't save", ImVec2(90 * theme().uiScale, 0))) {
                 app.discardAutosave();
                 app.dirty = false;
                 ui.requestQuit = true;
                 ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();
-            if (ImGui::Button("Cancel", ImVec2(90, 0))) {
+            if (ImGui::Button("Cancel", ImVec2(90 * theme().uiScale, 0))) {
                 app.restartAfterQuit = false;  // (a Restart from Preferences > Dev mode is called off too)
                 ImGui::CloseCurrentPopup();
             }

@@ -239,7 +239,7 @@ void drawAudioSection(App& app, UiState& ui) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", t.path.c_str());
         ImGui::SameLine(nameW + ImGui::GetStyle().ItemSpacing.x * 2);
         double st = t.start;
-        ImGui::SetNextItemWidth(70);
+        ImGui::SetNextItemWidth(70.0f * theme().uiScale);
         const double lo = -1e6, hi = 1e6;
         heldValue("start##s", st);
         ImGui::DragScalar("start##s", ImGuiDataType_Double, &st, 0.25f, &lo, &hi, "%g");  // drag, or double-click to type
@@ -251,7 +251,7 @@ void drawAudioSection(App& app, UiState& ui) {
         }
         ImGui::SameLine();
         float g = (float)t.gainDb;
-        ImGui::SetNextItemWidth(70);
+        ImGui::SetNextItemWidth(70.0f * theme().uiScale);
         heldValue("dB##g", g);
         ImGui::DragFloat("dB##g", &g, 0.1f, -60, 24, "%.1f");
         keepHeld("dB##g", g);

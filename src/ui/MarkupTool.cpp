@@ -428,7 +428,7 @@ void drawMarkupToolbar(App& app, UiState&) {
     ImGui::SameLine(0, 10);
     const bool shapeTool = gM.tool == Tool::Box || gM.tool == Tool::Circle || selKind == "box" || selKind == "circle";
     const bool textTool = gM.tool == Tool::Text || selKind == "text";
-    ImGui::SetNextItemWidth(70);
+    ImGui::SetNextItemWidth(70.0f * theme().uiScale);
     if (textTool && (selKind == "text" || !hasSel)) {
         if (ImGui::DragFloat("##size", &gBrush.textSize, 0.5f, 4, 2000, "size %.0f")) {
             gBrush.textSize = std::clamp(gBrush.textSize, 4.0f, 2000.0f);
@@ -693,7 +693,7 @@ void drawMarkupViewer(App& app, UiState&, ImDrawList* dl, ImVec2 p0, ImVec2 p1, 
         ImGui::SetNextWindowPos(ImVec2(gM.textAt.x, gM.textAt.y + 4));
         if (ImGui::BeginPopup("##markup_text")) {
             if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-            ImGui::SetNextItemWidth(260);
+            ImGui::SetNextItemWidth(260.0f * theme().uiScale);
             const bool enter = ImGui::InputTextWithHint("##t", "type the note, Enter to finish", gM.textBuf, sizeof gM.textBuf,
                                                         ImGuiInputTextFlags_EnterReturnsTrue);
             if (ImGui::IsItemEdited()) {
@@ -767,7 +767,12 @@ void drawMarkupPanel(App& app, UiState& ui, Node* n) {
     json items = itemsOf(n);
     ImGui::SeparatorText("Items");
     if (items.empty()) ImGui::TextDisabled("none yet: paint, drag a box or circle, or click to place a text");
-    for (int i = (int)items.size() - 1; i >= 0; --i) {
+    // in a box of its own that scrolls, about 10 rows high, so a long list doesn't push the rest down (#166)
+    const float rowH = ImGui::GetFrameHeightWithSpacing();
+    const float listH = std::min((float)items.size(), 10.0f) * rowH + ImGui::GetStyle().WindowPadding.y * 2;
+    const bool listOpen = !items.empty() && ImGui::BeginChild("##markup_items", ImVec2(-1, listH), ImGuiChildFlags_Borders);
+    if (!items.empty() && !listOpen) ImGui::EndChild();
+    for (int i = listOpen ? (int)items.size() - 1 : -1; i >= 0; --i) {
         const json& it = items[i];
         ImGui::PushID(i);
         bool vis = it.value("visible", true);
@@ -792,13 +797,17 @@ void drawMarkupPanel(App& app, UiState& ui, Node* n) {
         if (it.contains("frame") && it["frame"].is_number()) label += "  (frame " + std::to_string((long long)std::llround(it["frame"].get<double>())) + ")";
         if (elsewhere) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
         if (ImGui::Selectable(label.c_str(), gM.sel == i)) {
-            if (elsewhere) app.frame = std::llround(it["frame"].get<double>());  // (go to its frame)
+            if (elsewhere) {  // go to its frame (and show it: the viewer didn't redraw, #166)
+                app.frame = std::llround(it["frame"].get<double>());
+                app.requestView();
+            }
             gM.sel = i;
             brushFromItem(it);
         }
         if (elsewhere) ImGui::PopStyleColor();
         ImGui::PopID();
     }
+    if (listOpen) ImGui::EndChild();
 
     // ---- the selected item
     if (gM.sel >= 0 && gM.sel < (int)items.size()) {
@@ -929,7 +938,7 @@ void drawMarkupPanel(App& app, UiState& ui, Node* n) {
     std::string scale = s["scale"], type = s["type"], file = s["file"];
     if (file.empty()) file = defaultSavePath(app, n, type);
     kit::rowLabel("resolution");
-    ImGui::SetNextItemWidth(120);
+    ImGui::SetNextItemWidth(120.0f * theme().uiScale);
     if (kit::beginComboFlat("##scale", scale.c_str())) {
         for (const char* o : kScales)
             if (ImGui::Selectable(o, scale == o)) {
@@ -946,7 +955,7 @@ void drawMarkupPanel(App& app, UiState& ui, Node* n) {
         ImGui::TextDisabled("%d x %d", sf.width, sf.height);
     }
     kit::rowLabel("file type");
-    ImGui::SetNextItemWidth(120);
+    ImGui::SetNextItemWidth(120.0f * theme().uiScale);
     if (kit::beginComboFlat("##type", type.c_str())) {
         for (const char* o : kTypes)
             if (ImGui::Selectable(o, type == o)) {
