@@ -262,6 +262,7 @@ void registerUtilityNodes() {
     r.add("CopyMetadata", [] { return std::make_unique<CopyMetadataNode>(); });
     r.add("Dot", [] { return std::make_unique<PassNode>(); });
     r.add("NoOp", [] { return std::make_unique<PassNode>(); });
+    r.add("Empty", [] { return std::make_unique<PassNode>(); });  // a 2D null: a position to link to, the image passes through
 }
 
 void registerIONodes();
@@ -299,7 +300,6 @@ void registerSplineFlow();
 void registerToolkitNodes();
 void registerViewerNode();
 void registerColorExtraNodes();
-void registerChannelKeyNodes();
 void registerFilterExtraNodes();
 void registerTimeExtraNodes();
 void registerDrawExtraNodes();
@@ -366,7 +366,6 @@ void registerBuiltinNodes() {
     registerToolkitNodes();
     registerViewerNode();
     registerColorExtraNodes();
-    registerChannelKeyNodes();
     registerFilterExtraNodes();
     registerTimeExtraNodes();
     registerDrawExtraNodes();

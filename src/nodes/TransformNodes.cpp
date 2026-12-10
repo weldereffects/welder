@@ -488,7 +488,7 @@ public:
     Mat3 matrixAt(Engine& e, double f) override {
         Mat3 M;
         if (mode() == "none") return M;
-        return toRenderScale(track::trackerMatrix(params.data, f) * track::placementMatrix(params.data), e.scale());
+        return toRenderScale(track::trackerMatrix(params.data, f), e.scale());
     }
     // A full-resolution 3x3 at render scale: S H S^-1.
     static Mat3 toRenderScale(const track::H9& H, double sc) {
@@ -921,14 +921,10 @@ public:
         if (params.has("type")) return params.str("type");
         return !params.has("format") && params.has("scale") ? "scale" : "to format";
     }
-    // a second input, "ref": with type "to input", its format is the one to reformat to
-    int maxInputs() const override { return 2; }
-    std::string inputLabel(int i) const override { return i == 1 ? "ref" : ""; }
     Format format(Engine& e, double frame) override {
         if (disabled()) return nodeFormat(e, this, input(0), frame);
         Format f = comp ? comp->format : Format();
         const std::string t = type();
-        if (t == "to input") return input(1) ? nodeFormat(e, this, input(1), frame) : scaledFormat(f, e.scale());
         Format in = nodeFormat(e, this, input(0), frame);
         const double sc = e.scale();
         const bool turn = params.flag("turn", false);
@@ -986,6 +982,20 @@ public:
         if (params.flag("black_outside", false)) b = b.pad(1, 1);  // a black edge, as is standard
         if (!params.flag("pbb", false)) b = b.intersect(format(e, frame).box());  // preserve bounding box off: the format
         return b;
+    }
+};
+
+// Match Size: the Source image (input 0) resized to the Target's format (input 1), with
+// Reformat's own fitting options (resize type, centre, flip / flop / turn, black outside,
+// preserve bounding box, filter, clamp). Only the Target's format is read, never its pixels.
+// No Target: the Source passes through at its own size.
+class MatchSizeNode : public ReformatNode {
+public:
+    int maxInputs() const override { return 2; }
+    std::string inputLabel(int i) const override { return i == 1 ? "target" : "source"; }
+    Format format(Engine& e, double frame) override {
+        if (disabled() || !input(1)) return nodeFormat(e, this, input(0), frame);
+        return nodeFormat(e, this, input(1), frame);
     }
 };
 
@@ -2013,6 +2023,7 @@ void registerTransformNodes() {
     r.add("CardTransform", [] { return std::make_unique<CardTransformNode>(); });
     r.add("Position", [] { return std::make_unique<PositionNode>(); });
     r.add("Reformat", [] { return std::make_unique<ReformatNode>(); });
+    r.add("MatchSize", [] { return std::make_unique<MatchSizeNode>(); });
     r.add("Crop", [] { return std::make_unique<CropNode>(); });
     r.add("LensDistortion", [] { return std::make_unique<LensDistortionNode>(); });
     r.add("STMap", [] { return std::make_unique<STMapNode>(); });

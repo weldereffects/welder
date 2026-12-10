@@ -140,7 +140,6 @@ public:
     std::set<std::string> panelsToExpand;   // just opened: shown expanded (even if collapsed before), the bin brought forward
     std::set<std::string> panelsCollapsed;  // panels folded in the bin: their viewer overlays and tools are off (#29)
     std::set<std::string> panelsFloating;   // panels floating in windows of their own (open, like the bin's)
-    int editHandlesDefault = 8;             // edit mode: frames of the shots around this one (Preferences, #166)
     bool floatNewPanels = false;            // the bin's lock (#105): panels opened from now on float instead
     std::vector<std::string> panelsToFloat; // opened while locked: the properties panel floats them next frame
     std::string panelFocus;                 // the panel last opened or clicked in: its node's viewer tools win
@@ -253,10 +252,8 @@ public:
     bool sidePorts = true;        // the setting: A and mask inputs on the side facing their source (B stays on top)
     bool newNodeOnA = false;      // the setting: a new Merge-type node takes the selected node on its A input (#174), else B
     float graphSnapPx = 16;       // the setting: how near (screen px) a dragged node snaps into line with its pipes
-    bool graphHorizontal = false; // the setting: the node graph flows left to right (inputs on the left, output on the right)
     bool curvedPipes = false;     // the setting: node graph pipes drawn as smooth curves (wins over right-angle pipes)
     bool pipeChannels = false;    // the setting: each pipe names the channels flowing down it (rgba, rgb+depth...)
-    bool nodeTimes = false;       // the setting: each node shows its own render time from the last viewer render
     int rotoShowPoints = 0;       // the setting: roto points shown on the selected / current / hovered shapes (0) or on all (1)
     bool autoProxy = true;        // the setting: quick low-res previews of slow renders while you work (viewer toolbar, #126)
     std::string up3d = "y";      // 3D viewer up axis: "y" or "z" (the viewer's own views; the scene is unchanged)

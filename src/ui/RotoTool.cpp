@@ -2116,36 +2116,8 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
     // ---- dragging
     const bool mouseMoved = io.MouseDelta.x != 0 || io.MouseDelta.y != 0;
     if (r.drag != Drag::None && ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-        double dx = mouseImg.x - r.dragStartImg.x, dy = mouseImg.y - r.dragStartImg.y;
+        const double dx = mouseImg.x - r.dragStartImg.x, dy = mouseImg.y - r.dragStartImg.y;
         const bool movedEnough = dist(mouse, r.dragStartScreen) > 2;
-        // Alignment guides: one point dragged lines up with the other points' x or y (within a few
-        // screen pixels; Alt: free)
-        if (r.drag == Drag::Points && r.sel.size() == 1 && !io.KeyAlt) {
-            const auto [si, pi] = *r.sel.begin();
-            if (si >= 0 && si < (int)ds.size() && r.orig.count(si) && pi < (int)r.orig[si].size()) {
-                const roto::V2 o = ds[si].M.apply(r.orig[si][pi].x, r.orig[si][pi].y);
-                const double cx = o.x + dx, cy = o.y + dy;
-                const double tolX = 6.0 / (xf.zoom * xf.par), tolY = 6.0 / xf.zoom;
-                double bx = tolX, by = tolY, sx = 0, sy = 0;
-                bool hx = false, hy = false;
-                ImVec2 gx, gy;
-                for (int j = 0; j < (int)ds.size(); ++j) {
-                    if (!ds[j].visible || ds[j].stroke) continue;
-                    for (int k = 0; k < (int)ds[j].ctrlS.size(); ++k) {
-                        if (j == si && k == pi) continue;
-                        const ImVec2 q = xf.toImage(ds[j].ctrlS[k]);
-                        if (std::fabs(q.x - cx) < bx) { bx = std::fabs(q.x - cx); sx = q.x - cx; hx = true; gx = ds[j].ctrlS[k]; }
-                        if (std::fabs(q.y - cy) < by) { by = std::fabs(q.y - cy); sy = q.y - cy; hy = true; gy = ds[j].ctrlS[k]; }
-                    }
-                }
-                if (hx) dx += sx;
-                if (hy) dy += sy;
-                const ImVec2 at = xf.toScreen(o.x + dx, o.y + dy);
-                const ImU32 gc = IM_COL32(255, 120, 220, 200);
-                if (hx) dl->AddLine(ImVec2(at.x, std::min(at.y, gx.y) - 20), ImVec2(at.x, std::max(at.y, gx.y) + 20), gc);
-                if (hy) dl->AddLine(ImVec2(std::min(at.x, gy.x) - 20, at.y), ImVec2(std::max(at.x, gy.x) + 20, at.y), gc);
-            }
-        }
         switch (r.drag) {
             case Drag::NewTangent:
                 if (movedEnough && !r.drawPts.empty()) {
@@ -2690,10 +2662,6 @@ bool rotoHotkeys(App& app, UiState& ui) {
     }
     // (Q isn't a roto key: in the 2D viewer it always turns the overlays on and off)
     if (paintNode(n)) {
-        if (keymap::act("roto.swap_colours")) {  // Shift+X: swap the brush's two colours
-            std::swap(r.brushColor, r.brushBgColor);
-            return true;
-        }
         if (keymap::act("roto.brush")) { setTool(app, ui, n, r.tool == Tool::Brush ? Tool::Eraser : Tool::Brush); return true; }
         if (keymap::act("roto.clone")) { cycle(4); return true; }
         if (keymap::act("roto.blur")) { cycle(5); return true; }
@@ -2988,21 +2956,8 @@ void drawRotoToolbar(App& app, UiState& ui) {
     }
     if (paintTool(r.tool)) {  // the brush: what the next stroke is
         if (r.tool == Tool::Brush) {
-            // right-click either swatch, or the arrows between them, to swap the two (#166: pen-friendly)
-            auto swapColours = [&] {
-                for (int k = 0; k < 4; ++k) std::swap(r.brushColor[k], r.brushBgColor[k]);
-            };
-            const ImGuiColorEditFlags cf = ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_NoOptions;
-            ImGui::ColorEdit4("##bcol", r.brushColor, cf);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("brush colour (right-click: swap with the second colour)");
-            if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) swapColours();
-            ImGui::SameLine(0, 1);
-            if (ImGui::SmallButton("<>##bswap")) swapColours();
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("swap the two colours (Shift+X)");
-            ImGui::SameLine(0, 1);
-            ImGui::ColorEdit4("##bcol2", r.brushBgColor, cf);
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("second colour (right-click or Shift+X: swap the two)");
-            if (ImGui::IsItemClicked(ImGuiMouseButton_Right)) swapColours();
+            ImGui::ColorEdit4("##bcol", r.brushColor, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("brush colour");
             ImGui::SameLine();
         }
         label("size");
@@ -3279,25 +3234,10 @@ static void rotoCurvesTable(App& app, UiState& ui, Node* n) {
             for (auto& ch : v) ch = (char)std::tolower((unsigned char)ch);
             return v;
         };
-        // /f <frame>: shapes keyed on that frame, strokes painted on it (blank: the current frame)
-        double atFrame = frame;
-        if (flag == "f") {
-            if (!f.empty()) atFrame = std::atof(f.c_str());
-            f.clear();
-        }
         const std::string lf = lower(f);
         rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const std::pair<int, int>& rw) {
                        const json& it = items[rw.first];
                        if (!lf.empty() && lower(it.value("name", std::string())).find(lf) == std::string::npos) return true;
-                       if (flag == "f") {
-                           if (roto::isLayer(it)) return true;
-                           if (roto::isStroke(it))
-                               return !(roto::alive(it, atFrame) && it.contains("life") && it["life"].is_object() &&
-                                        it["life"].value("type", std::string("all")) != "all");
-                           for (double kf : roto::keyFrames(it))
-                               if (std::fabs(kf - atFrame) < 1e-6) return false;
-                           return true;
-                       }
                        if (flag == "l") return !roto::isLayer(it);
                        if (flag == "s") return roto::isLayer(it) || roto::isStroke(it);
                        if (flag == "k") return roto::keyFrames(it).empty();
@@ -3344,7 +3284,7 @@ static void rotoCurvesTable(App& app, UiState& ui, Node* n) {
         char buf[128];
         std::snprintf(buf, sizeof buf, "%s", r.listFilter.c_str());
         ImGui::SetNextItemWidth(-1);
-        if (ImGui::InputTextWithHint("##curvesearch", "search  (/l layers, /s shapes, /k keyed, /h hidden, /x locked, /f 12 on frame 12)", buf, sizeof buf))
+        if (ImGui::InputTextWithHint("##curvesearch", "search  (/l layers, /s shapes, /k keyed, /h hidden, /x locked)", buf, sizeof buf))
             r.listFilter = buf;
     }
     if (paint) {

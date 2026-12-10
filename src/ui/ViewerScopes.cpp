@@ -1,9 +1,12 @@
-// Viewer > Scopes and Viewer > Pixel Analyzer: panels that read the active viewer's image.
+// The Scopes panel and the Pixel Analyzer: they read the active viewer's image.
 //
-// Scopes: waveform (luma), RGB parade, vectorscope (Rec.709 Cb/Cr) and histogram, drawn from the
-// image the viewer shows (at the scale it was rendered), sRGB-encoded so the traces sit where a
-// grader expects them (0 black, 1 white). Up to ~250k pixels are sampled, built into a density
-// image once per new render (a few ms on the CPU: no GPU pass is worth its upload here).
+// Scopes: a docked workspace panel (a tab beside the Curve Editor and Dope Sheet) that shows the
+// waveform (luma), RGB parade, vectorscope (Rec.709 Cb/Cr) and histogram all at once, tiled to
+// the panel's shape. Drawn from the image the viewer shows (at the scale it was rendered),
+// sRGB-encoded so the traces sit where a grader expects them (0 black, 1 white). "Region" limits
+// them to the Pixel Analyzer's box. Up to ~250k pixels are sampled per scope, built into a density
+// image once per new render (a few ms on the CPU: no GPU pass is worth its upload here), and only
+// while the tab is showing.
 //
 // Pixel Analyzer: Shift+Ctrl+drag a box in the viewer; min, max, mean and spread of each channel
 // inside it (linear values), with the box size. The box stays on screen and is measured again
@@ -49,12 +52,12 @@ void upload(ScopeTex& st, int w, int h, const std::vector<unsigned char>& px) {
 }
 
 // Build the scope picture for the viewer's image.
-void buildScope(ScopeTex& st, const Image& im, int mode) {
-    const int W = im.bounds.width(), H = im.bounds.height();
+void buildScope(ScopeTex& st, const Image& im, int mode, const Box& area) {
+    const int W = area.width(), H = area.height();
     const int R = im.ch("R"), G = im.ch("G"), B = im.ch("B");
     const int step = std::max(1, (int)std::ceil(std::sqrt((double)W * H / 250000.0)));
     auto rgbAt = [&](int x, int y, float* c) {
-        const float* p = im.px(im.bounds.x1 + x, im.bounds.y1 + y);
+        const float* p = im.px(area.x1 + x, area.y1 + y);
         const float r = R >= 0 ? p[R] : 0;
         c[0] = srgbEnc(r);
         c[1] = srgbEnc(G >= 0 ? p[G] : r);
@@ -121,78 +124,125 @@ void buildScope(ScopeTex& st, const Image& im, int mode) {
 
 }  // namespace
 
+namespace {
+
+// One scope drawn in a tile: graticule, then the trace.
+void drawScopeTile(ImDrawList* dl, const ScopeTex& st, int mode, ImVec2 t0, ImVec2 t1, const char* title) {
+    dl->AddRectFilled(t0, t1, IM_COL32(12, 12, 14, 255), 3.0f);
+    const float th = ImGui::GetTextLineHeight() + 4;
+    dl->AddText(ImVec2(t0.x + 6, t0.y + 2), IM_COL32(150, 150, 160, 255), title);
+    ImVec2 p0(t0.x + 4, t0.y + th), p1(t1.x - 4, t1.y - 4);
+    if (p1.x - p0.x < 20 || p1.y - p0.y < 20) return;
+    if (mode == 2) {  // round: a square in the middle of the tile
+        const float side = std::min(p1.x - p0.x, p1.y - p0.y), cx = (p0.x + p1.x) / 2, cy = (p0.y + p1.y) / 2;
+        p0 = ImVec2(cx - side / 2, cy - side / 2);
+        p1 = ImVec2(cx + side / 2, cy + side / 2);
+    }
+    const ImVec2 sz(p1.x - p0.x, p1.y - p0.y);
+    if (mode == 3) {
+        for (int k = 0; k <= 4; ++k) {
+            const float x = p0.x + sz.x * k / 4.0f;
+            dl->AddLine(ImVec2(x, p0.y), ImVec2(x, p1.y), IM_COL32(36, 36, 42, 255));
+        }
+        const ImU32 cols[4] = {IM_COL32(240, 80, 80, 200), IM_COL32(90, 220, 90, 200), IM_COL32(90, 140, 255, 200), IM_COL32(220, 220, 220, 160)};
+        for (int k = 0; k < 4; ++k) {
+            if (st.hist[k].size() != 256) continue;
+            std::vector<ImVec2> pts;
+            for (int b = 0; b < 256; ++b) pts.push_back(ImVec2(p0.x + sz.x * b / 255.0f, p1.y - 2 - (sz.y - 6) * st.hist[k][b]));
+            dl->AddPolyline(pts.data(), (int)pts.size(), cols[k], 0, 1.3f);
+        }
+        return;
+    }
+    if (mode == 2) {
+        const ImVec2 c((p0.x + p1.x) / 2, (p0.y + p1.y) / 2);
+        dl->AddCircle(c, sz.x * 0.5f, IM_COL32(70, 70, 80, 255), 64);
+        dl->AddCircle(c, sz.x * 0.25f, IM_COL32(50, 50, 60, 255), 64);
+        dl->AddLine(ImVec2(p0.x, c.y), ImVec2(p1.x, c.y), IM_COL32(50, 50, 60, 255));
+        dl->AddLine(ImVec2(c.x, p0.y), ImVec2(c.x, p1.y), IM_COL32(50, 50, 60, 255));
+        // the primaries' and secondaries' targets (75% bars)
+        struct T { float r, g, b; const char* n; };
+        const T tg[] = {{.75f, 0, 0, "R"}, {.75f, .75f, 0, "Yl"}, {0, .75f, 0, "G"}, {0, .75f, .75f, "Cy"}, {0, 0, .75f, "B"}, {.75f, 0, .75f, "Mg"}};
+        for (auto& t : tg) {
+            const float l = 0.2126f * t.r + 0.7152f * t.g + 0.0722f * t.b;
+            const float cb = (t.b - l) / 1.8556f, cr = (t.r - l) / 1.5748f;
+            const ImVec2 q(p0.x + (cb + 0.5f) * sz.x, p1.y - (cr + 0.5f) * sz.y);
+            dl->AddRect(ImVec2(q.x - 3, q.y - 3), ImVec2(q.x + 3, q.y + 3), IM_COL32(120, 120, 130, 255));
+            dl->AddText(ImVec2(q.x + 5, q.y - 7), IM_COL32(120, 120, 130, 255), t.n);
+        }
+    } else {
+        for (int k = 0; k <= 10; ++k) {
+            const float y = p1.y - sz.y * k / 10.0f;
+            dl->AddLine(ImVec2(p0.x, y), ImVec2(p1.x, y), k % 5 ? IM_COL32(36, 36, 42, 255) : IM_COL32(60, 60, 70, 255));
+        }
+        if (mode == 1)
+            for (int k = 1; k < 3; ++k) dl->AddLine(ImVec2(p0.x + sz.x * k / 3, p0.y), ImVec2(p0.x + sz.x * k / 3, p1.y), IM_COL32(70, 70, 80, 255));
+    }
+    if (st.tex) dl->AddImage((ImTextureID)(intptr_t)st.tex, p0, p1);
+}
+
+}  // namespace
+
 void drawScopesPanel(App& app, UiState& ui) {
-    if (!ui.showScopes) return;
-    ImGui::SetNextWindowSize(ImVec2(560, 360), ImGuiCond_FirstUseEver);
-    if (ImGuiWindow* vw = ImGui::FindWindowByName("Viewer"))  // first time: the viewer's bottom right corner
-        ImGui::SetNextWindowPos(ImVec2(vw->Pos.x + vw->Size.x - 570, vw->Pos.y + vw->Size.y - 370), ImGuiCond_FirstUseEver);
-    if (!ImGui::Begin("Scopes", &ui.showScopes)) {
+    (void)app;
+    // A layout saved before this panel existed has no place for it: it joins the Curve Editor's tabs.
+    if (!ImGui::FindWindowSettingsByID(ImHashStr("Scopes")))
+        if (ImGuiWindow* ce = ImGui::FindWindowByName("Curve Editor"); ce && ce->DockId)
+            ImGui::SetNextWindowDockID(ce->DockId, ImGuiCond_FirstUseEver);
+    if (!ImGui::Begin(ui.win("Scopes").c_str(), nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
         ImGui::End();
         return;
     }
-    static ScopeTex st;
+    ui.noteHover("Scopes");
+    static ScopeTex st[4];
+    static bool region = false;
     ViewerState& v = ui.viewer;
-    const char* modes[] = {"Waveform", "RGB parade", "Vectorscope", "Histogram"};
-    ImGui::SetNextItemWidth(140);
-    ImGui::Combo("##mode", &ui.scopeMode, modes, 4);
-    ImGui::SameLine();
-    ImGui::TextDisabled("%s  (sRGB-encoded values)", v.res.node.empty() ? "nothing viewed" : v.res.node.c_str());
     const ImagePtr& im = v.res.image;
+    ImGui::TextDisabled("%s", v.res.node.empty() ? "nothing viewed" : v.res.node.c_str());
+    ImGui::SameLine();
+    const bool haveBox = !v.analyzeBox.empty();
+    ImGui::BeginDisabled(!haveBox);
+    ImGui::Checkbox("region", &region);
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Only the Pixel Analyzer's box (Analyze in the viewer toolbar, then Shift+Ctrl+drag)");
+    ImGui::SameLine();
+    ImGui::TextDisabled("sRGB-encoded values");
     if (!im || im->bounds.empty()) {
         ImGui::TextDisabled("View a node to see its scopes.");
         ImGui::End();
         return;
     }
-    if (st.serial != v.res.serial || st.mode != ui.scopeMode) {
-        buildScope(st, *im, ui.scopeMode);
-        st.serial = v.res.serial;
-        st.mode = ui.scopeMode;
+    // the area measured, in the rendered image's pixels
+    Box area = im->bounds;
+    if (region && haveBox) {
+        const double s = v.res.scale;
+        const Box& b = v.analyzeBox;
+        area = Box((int)std::floor(b.x1 * s), (int)std::floor(b.y1 * s), std::max((int)std::floor(b.x1 * s) + 1, (int)std::ceil(b.x2 * s)),
+                   std::max((int)std::floor(b.y1 * s) + 1, (int)std::ceil(b.y2 * s)))
+                   .intersect(im->bounds);
+        if (area.empty()) area = im->bounds;
     }
-    ImVec2 avail = ImGui::GetContentRegionAvail();
-    avail.x = std::max(avail.x, 100.0f);
-    avail.y = std::max(avail.y, 80.0f);
+    static Box builtArea;
+    for (int m = 0; m < 4; ++m)
+        if (st[m].serial != v.res.serial || st[m].mode != m || !(builtArea == area)) {
+            buildScope(st[m], *im, m, area);
+            st[m].serial = v.res.serial;
+            st[m].mode = m;
+        }
+    builtArea = area;
+    // tiles: four across in a wide panel, else two by two
+    const ImVec2 avail(std::max(ImGui::GetContentRegionAvail().x, 120.0f), std::max(ImGui::GetContentRegionAvail().y, 80.0f));
+    const int cols = avail.x > avail.y * 2.6f ? 4 : 2, rows = 4 / cols;
+    const float gap = 4, tw = (avail.x - gap * (cols - 1)) / cols, th = (avail.y - gap * (rows - 1)) / rows;
+    const ImVec2 o = ImGui::GetCursorScreenPos();
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    ImVec2 p0 = ImGui::GetCursorScreenPos();
-    ImVec2 sz = avail;
-    if (ui.scopeMode == 2) sz.x = sz.y = std::min(avail.x, avail.y);  // round
-    const ImVec2 p1(p0.x + sz.x, p0.y + sz.y);
-    dl->AddRectFilled(p0, p1, IM_COL32(12, 12, 14, 255));
-    if (ui.scopeMode == 3) {
-        const ImU32 cols[4] = {IM_COL32(240, 80, 80, 200), IM_COL32(90, 220, 90, 200), IM_COL32(90, 140, 255, 200), IM_COL32(220, 220, 220, 160)};
-        for (int k = 0; k < 4; ++k) {
-            std::vector<ImVec2> pts;
-            for (int b = 0; b < 256; ++b) pts.push_back(ImVec2(p0.x + sz.x * b / 255.0f, p1.y - 2 - (sz.y - 6) * st.hist[k][b]));
-            dl->AddPolyline(pts.data(), (int)pts.size(), cols[k], 0, 1.3f);
-        }
-    } else {
-        // graticule
-        if (ui.scopeMode == 2) {
-            const ImVec2 c((p0.x + p1.x) / 2, (p0.y + p1.y) / 2);
-            dl->AddCircle(c, sz.x * 0.5f, IM_COL32(70, 70, 80, 255), 64);
-            dl->AddCircle(c, sz.x * 0.25f, IM_COL32(50, 50, 60, 255), 64);
-            dl->AddLine(ImVec2(p0.x, c.y), ImVec2(p1.x, c.y), IM_COL32(50, 50, 60, 255));
-            dl->AddLine(ImVec2(c.x, p0.y), ImVec2(c.x, p1.y), IM_COL32(50, 50, 60, 255));
-            // the primaries' and secondaries' targets (75% bars)
-            struct T { float r, g, b; const char* n; };
-            const T tg[] = {{.75f, 0, 0, "R"}, {.75f, .75f, 0, "Yl"}, {0, .75f, 0, "G"}, {0, .75f, .75f, "Cy"}, {0, 0, .75f, "B"}, {.75f, 0, .75f, "Mg"}};
-            for (auto& t : tg) {
-                const float l = 0.2126f * t.r + 0.7152f * t.g + 0.0722f * t.b;
-                const float cb = (t.b - l) / 1.8556f, cr = (t.r - l) / 1.5748f;
-                const ImVec2 q(p0.x + (cb + 0.5f) * sz.x, p1.y - (cr + 0.5f) * sz.y);
-                dl->AddRect(ImVec2(q.x - 4, q.y - 4), ImVec2(q.x + 4, q.y + 4), IM_COL32(120, 120, 130, 255));
-                dl->AddText(ImVec2(q.x + 6, q.y - 7), IM_COL32(120, 120, 130, 255), t.n);
-            }
-        } else {
-            for (int k = 0; k <= 10; ++k) {
-                const float y = p1.y - sz.y * k / 10.0f;
-                dl->AddLine(ImVec2(p0.x, y), ImVec2(p1.x, y), k % 5 ? IM_COL32(36, 36, 42, 255) : IM_COL32(60, 60, 70, 255));
-            }
-            if (ui.scopeMode == 1)
-                for (int k = 1; k < 3; ++k) dl->AddLine(ImVec2(p0.x + sz.x * k / 3, p0.y), ImVec2(p0.x + sz.x * k / 3, p1.y), IM_COL32(70, 70, 80, 255));
-        }
-        if (st.tex) dl->AddImage((ImTextureID)(intptr_t)st.tex, p0, p1);
+    static const char* titles[] = {"Waveform", "Parade", "Vectorscope", "Histogram"};
+    for (int m = 0; m < 4; ++m) {
+        const int cx = m % cols, cy = m / cols;
+        const ImVec2 t0(o.x + cx * (tw + gap), o.y + cy * (th + gap));
+        drawScopeTile(dl, st[m], m, t0, ImVec2(t0.x + tw, t0.y + th), titles[m]);
     }
-    ImGui::Dummy(sz);
+    ImGui::Dummy(avail);
     ImGui::End();
 }
 

@@ -10,7 +10,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
-#include <map>
 #include <set>
 
 #include "GL.h"
@@ -179,14 +178,6 @@ static ImVec2 sideOffset(const ViewerState& v) {
     return ImVec2(0, 0);
 }
 
-// Dual view (D): where the second copy of the image goes, in image pixels
-static ImVec2 dualOffset(const ViewerState& v) {
-    const Format& f = v.res.format;
-    if (v.dual == 1) return ImVec2((float)(f.width + std::max(8, f.width / 50)), 0);
-    if (v.dual == 2) return ImVec2(0, -(float)(f.height + std::max(8, f.height / 50)));
-    return ImVec2(0, 0);
-}
-
 // The pixel aspect the viewer draws with: the image's (a Read of anamorphic footage, else the
 // project's), when the toolbar's PAR is on
 float viewerPar(const ViewerState& v) {
@@ -197,8 +188,7 @@ float viewerPar(const ViewerState& v) {
 void viewerFit(ViewerState& v, ImVec2 size) {
     const Format& f = v.res.format;
     if (f.width <= 0 || f.height <= 0 || size.x < 10 || size.y < 10) return;
-    ImVec2 off = sideOffset(v);
-    if (off.x == 0 && off.y == 0) off = dualOffset(v);
+    const ImVec2 off = sideOffset(v);
     const float w = (f.width + std::fabs(off.x)) * viewerPar(v), h = f.height + std::fabs(off.y);
     v.zoom = std::min((size.x - 40) / w, (size.y - 40) / h);
     v.zoom = std::max(v.zoom, 0.01f);
@@ -208,78 +198,21 @@ void viewerFit(ViewerState& v, ImVec2 size) {
 
 // The viewer's display transform: the comp's working space through the
 // display / view chosen in the toolbar (stored with the comp, as is standard viewer process).
-// Welder's own tone-mapped views, beside the OCIO config's: an AgX-style view (log encoding in a
-// slightly inset gamut, a sigmoid, then out again: highlights desaturate towards white instead of
-// skewing in hue) and a filmic-style log + S-curve. Written from the published descriptions of the
-// methods; the input is the working space, taken to linear Rec.709 first.
-const char* kAgxView = "AgX (Welder)";
-const char* kFilmicView = "Filmic (Welder)";
-static std::shared_ptr<const color::GpuShader> toneView(const std::string& view, const std::string& working) {
-    static std::map<std::string, std::shared_ptr<const color::GpuShader>> made;
-    const std::string key = "welder:" + view + "|" + working;
-    if (auto it = made.find(key); it != made.end()) return it->second;
-    std::string w = working;
-    for (auto& ch : w) ch = (char)std::tolower((unsigned char)ch);
-    // working -> linear Rec.709 (columns: GLSL mat3 is column-major)
-    std::string toRec709 = "mat3(1.0)";
-    if (w.find("acescg") != std::string::npos || w.find("ap1") != std::string::npos)
-        toRec709 = "mat3(1.70505, -0.13026, -0.02400, -0.62179, 1.14080, -0.12897, -0.08326, -0.01055, 1.15297)";
-    else if (w.find("aces2065") != std::string::npos || w.find("ap0") != std::string::npos)
-        toRec709 = "mat3(2.52169, -0.27648, -0.01538, -1.13413, 1.37272, -0.15298, -0.38756, -0.09624, 1.16835)";
-    std::string code = "vec3 welderToRec709(vec3 c) { return " + toRec709 + " * c; }\n";
-    if (view == kAgxView) {
-        code += R"(
-vec3 welderAgxCurve(vec3 x) {  // the sigmoid, as a polynomial over the 0-1 log range
-    vec3 x2 = x * x, x4 = x2 * x2;
-    return 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
-}
-vec4 OCIODisplay(vec4 c) {
-    const mat3 inset = mat3(0.842479062253094, 0.0423282422610123, 0.0423756549057051,
-                            0.0784335999999992, 0.878468636469772, 0.0784336,
-                            0.0792237451477643, 0.0791661274605434, 0.879142973793104);
-    const mat3 outset = mat3(1.19687900512017, -0.0528968517574562, -0.0529716355144438,
-                             -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
-                             -0.0990297440797205, -0.0989611768448433, 1.15107367264116);
-    const float minEv = -12.47393, maxEv = 4.026069;
-    vec3 v = inset * max(welderToRec709(c.rgb), vec3(0.0));
-    v = clamp(log2(max(v, vec3(1e-10))), minEv, maxEv);
-    v = (v - minEv) / (maxEv - minEv);
-    v = welderAgxCurve(v);
-    v = outset * v;
-    return vec4(clamp(v, 0.0, 1.0), c.a);
-}
-)";
-    } else {
-        code += R"(
-vec4 OCIODisplay(vec4 c) {
-    // a log encoding 10 stops under to 6.5 over middle grey, an S-curve, and a gentle
-    // desaturation of the brightest values
-    vec3 l = max(welderToRec709(c.rgb), vec3(0.0));
-    float Y = dot(l, vec3(0.2126, 0.7152, 0.0722));
-    float hi = clamp((log2(max(Y, 1e-10) / 0.18) - 2.5) / 4.0, 0.0, 1.0);
-    l = mix(l, vec3(Y), hi * hi * 0.7);
-    vec3 x = clamp((log2(max(l, vec3(1e-10)) / 0.18) + 10.0) / 16.5, 0.0, 1.0);
-    vec3 p = pow(x, vec3(1.7)), q = pow(1.0 - x, vec3(1.7));
-    return vec4(clamp(p / (p + q), 0.0, 1.0), c.a);
-}
-)";
-    }
-    auto sh = std::make_shared<color::GpuShader>();
-    sh->code = code;
-    sh->key = key;
-    made[key] = sh;
-    return sh;
+// The view stored with the comp, if the config still has it (else the display's default: a
+// project saved with a view this build or config doesn't offer opens on the default).
+static std::string storedView(const std::string& cfg, const std::string& d, const std::string& stored) {
+    if (stored.empty()) return color::defaultView(cfg, d);
+    for (auto& vv : color::views(cfg, d))
+        if (vv == stored) return stored;
+    return color::defaultView(cfg, d);
 }
 
 std::shared_ptr<const color::GpuShader> viewerTransform(App& app) {
-    if (!app.comp) return nullptr;
+    if (!app.comp || !color::haveOCIO()) return nullptr;
     const auto& pr = app.comp->project;
-    if (pr.viewerView == kAgxView || pr.viewerView == kFilmicView)
-        return toneView(pr.viewerView, color::haveOCIO() ? color::workingOf(app.comp.get()) : "Linear Rec.709");
-    if (!color::haveOCIO()) return nullptr;
     std::string cfg = color::configOf(app.comp.get());
     std::string d = pr.viewerDisplay.empty() ? color::defaultDisplay(cfg) : pr.viewerDisplay;
-    std::string view = pr.viewerView.empty() ? color::defaultView(cfg, d) : pr.viewerView;
+    std::string view = storedView(cfg, d, pr.viewerView);
     if (view == "Raw") return nullptr;
     std::string err;
     auto sh = color::gpuDisplay(cfg, color::workingOf(app.comp.get()), d, view, &err);
@@ -347,13 +280,10 @@ static void displaySliders(ViewerState& v, float width, Drag resettingDrag) {
 
 void viewerProcessCombo(App& app) {
     if (!app.comp) return;
-    const bool ocio = color::haveOCIO();
-    std::string cfg = ocio ? color::configOf(app.comp.get()) : "";
+    std::string cfg = color::configOf(app.comp.get());
     auto& pr = app.comp->project;
-    std::string d = !ocio ? "sRGB" : pr.viewerDisplay.empty() ? color::defaultDisplay(cfg) : pr.viewerDisplay;
-    std::string view = pr.viewerView == kAgxView || pr.viewerView == kFilmicView ? pr.viewerView
-                       : !ocio                                                  ? "sRGB"
-                       : pr.viewerView.empty() ? color::defaultView(cfg, d) : pr.viewerView;
+    std::string d = pr.viewerDisplay.empty() ? color::defaultDisplay(cfg) : pr.viewerDisplay;
+    std::string view = storedView(cfg, d, pr.viewerView);
     ImGui::SetNextItemWidth(130);
     if (ImGui::BeginCombo("##viewproc", view.c_str(), ImGuiComboFlags_HeightLarge)) {
         auto set = [&](const std::string& dd, const std::string& vv) {
@@ -362,18 +292,13 @@ void viewerProcessCombo(App& app) {
                 c.project.viewerView = vv;
             });
         };
-        if (ocio)
-            for (auto& disp : color::displays(cfg)) {
-                ImGui::SeparatorText(disp.c_str());
-                ImGui::PushID(disp.c_str());
-                for (auto& vv : color::views(cfg, disp))
-                    if (ImGui::Selectable(vv.c_str(), disp == d && vv == view)) set(disp, vv);
-                ImGui::PopID();
-            }
-        ImGui::SeparatorText("Welder (sRGB display)");
-        if (!ocio && ImGui::Selectable("sRGB", view == "sRGB")) set("", "");
-        for (const char* tv : {kAgxView, kFilmicView})
-            if (ImGui::Selectable(tv, view == tv)) set(d, tv);
+        for (auto& disp : color::displays(cfg)) {
+            ImGui::SeparatorText(disp.c_str());
+            ImGui::PushID(disp.c_str());
+            for (auto& vv : color::views(cfg, disp))
+                if (ImGui::Selectable(vv.c_str(), disp == d && vv == view)) set(disp, vv);
+            ImGui::PopID();
+        }
         ImGui::EndCombo();
     }
     if (ImGui::IsItemHovered())
@@ -433,152 +358,6 @@ static void drawDeepReadout(App& app, ViewerState& v, int x, int y) {
     }
     if (n > 32) ImGui::TextDisabled("... and %d more", n - 32);
     ImGui::EndTooltip();
-}
-
-// Qualifier / CurveKeyer: their ranges from a box dragged over the colour to key, read from the
-// node's input (#166). add (Shift): widen the ranges already set to take these in too.
-static void keyerSample(App& app, const std::string& name, const Box& box, bool add) {
-    Node* n = app.node(name);
-    if (!n || box.empty()) return;
-    ImagePtr im = app.pickImage(name, 0, box, app.frame);
-    if (!im) return;
-    const int ci[3] = {im->ch("R"), im->ch("G"), im->ch("B")};
-    std::vector<float> sats, lums;
-    double hx = 0, hy = 0, hw = 0;
-    std::vector<float> hues;
-    for (int y = box.y1; y < box.y2; ++y)
-        for (int x = box.x1; x < box.x2; ++x) {
-            if (!im->bounds.contains(x, y)) continue;
-            float c[3];
-            for (int k = 0; k < 3; ++k) c[k] = ci[k] >= 0 ? im->at(x, y, ci[k]) : 0.0f;
-            const float mx = std::max({c[0], c[1], c[2]}), mn = std::min({c[0], c[1], c[2]}), d = mx - mn;
-            const float l = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
-            const float s = mx > 1e-6f ? std::clamp(d / mx, 0.0f, 1.0f) : 0.0f;
-            sats.push_back(s);
-            lums.push_back(l);
-            if (d > 1e-6f && s > 0.02f) {  // (greys have no hue)
-                float h = mx == c[0] ? (c[1] - c[2]) / d : mx == c[1] ? 2 + (c[2] - c[0]) / d : 4 + (c[0] - c[1]) / d;
-                h *= 60;
-                if (h < 0) h += 360;
-                hues.push_back(h);
-                hx += s * std::cos(h * 3.14159265358979 / 180);
-                hy += s * std::sin(h * 3.14159265358979 / 180);
-                hw += s;
-            }
-        }
-    if (sats.empty()) return;
-    // the middle 96% of each, so a stray pixel at the box's edge doesn't open the range right up
-    auto pct = [](std::vector<float> v, double p) {
-        std::sort(v.begin(), v.end());
-        return v[(size_t)std::clamp(p * (v.size() - 1), 0.0, (double)(v.size() - 1))];
-    };
-    float sLo = pct(sats, 0.02), sHi = pct(sats, 0.98), lLo = pct(lums, 0.02), lHi = pct(lums, 0.98);
-    const bool hasHue = hw > 0 && hues.size() * 4 >= sats.size();
-    double hc = 0, hWidth = 360;
-    if (hasHue) {
-        hc = std::atan2(hy, hx) * 180 / 3.14159265358979;
-        if (hc < 0) hc += 360;
-        std::vector<float> dev;
-        for (float h : hues) {
-            double dd = std::fabs(h - hc);
-            dev.push_back((float)std::min(dd, 360 - dd));
-        }
-        hWidth = std::clamp(2.0 * pct(dev, 0.96), 8.0, 360.0);
-    }
-    const double fr = app.frame;
-    if (n->type == "Qualifier") {
-        if (add) {  // widen what's there
-            auto sr = n->params.vec<2>("sat_range", fr, {0.2, 1});
-            auto lr = n->params.vec<2>("luma_range", fr, {0, 1});
-            sLo = std::min(sLo, (float)sr[0]);
-            sHi = std::max(sHi, (float)sr[1]);
-            lLo = std::min(lLo, (float)lr[0]);
-            lHi = std::max(lHi, (float)lr[1]);
-            if (hasHue) {
-                const double oc = n->params.num("hue_center", fr, 120), ow = n->params.num("hue_width", fr, 60);
-                // the arc covering both windows (the shorter way round)
-                const double a0 = oc - ow / 2, a1 = oc + ow / 2, shift = std::remainder(hc - oc, 360.0);
-                const double b0 = oc + shift - hWidth / 2, b1 = oc + shift + hWidth / 2;
-                const double lo = std::min(a0, b0), hi = std::max(a1, b1);
-                hWidth = std::min(360.0, hi - lo);
-                hc = std::fmod((lo + hi) / 2 + 720, 360.0);
-            }
-        }
-        const float sSoft = std::max(0.02f, (sHi - sLo) * 0.25f), lSoft = std::max(0.02f, (lHi - lLo) * 0.25f);
-        const double hSoft = std::clamp(hWidth * 0.5, 6.0, 60.0);
-        app.checkpoint();
-        app.edit([name, hasHue, hc, hWidth, hSoft, sLo, sHi, lLo, lHi, sSoft, lSoft](Comp& c) {
-            Node* m = c.find(name);
-            if (!m) return;
-            auto& d = m->params.data;
-            d["use_hue"] = hasHue;
-            if (hasHue) {
-                d["hue_center"] = std::round(hc * 10) / 10;
-                d["hue_width"] = std::round(hWidth * 10) / 10;
-                d["hue_soft"] = std::round(hSoft * 10) / 10;
-            }
-            d["use_sat"] = true;
-            d["sat_range"] = json::array({sLo, sHi});
-            d["sat_soft"] = sSoft;
-            d["use_luma"] = true;
-            d["luma_range"] = json::array({lLo, lHi});
-            d["luma_soft"] = lSoft;
-            m->paramsChanged();
-        });
-    } else {  // CurveKeyer: curves that are 1 over the sampled ranges, falling to 0 past a soft edge
-        auto ramp = [](double lo, double hi, double soft, double xmax) {
-            json pts = json::array();
-            std::vector<std::pair<double, double>> p;
-            if (lo - soft > 0) p.push_back({0, 0});
-            p.push_back({std::max(0.0, lo - soft), lo - soft > 0 ? 0 : 1});
-            p.push_back({std::max(0.0, lo), 1});
-            p.push_back({std::min(xmax, hi), 1});
-            p.push_back({std::min(xmax, hi + soft), hi + soft < xmax ? 0 : 1});
-            if (hi + soft < xmax) p.push_back({xmax, 0});
-            double last = -1;
-            for (auto& [x, y] : p)
-                if (x > last + 1e-4) {
-                    pts.push_back(json::array({std::round(x * 1000) / 1000, y}));
-                    last = x;
-                }
-            return pts;
-        };
-        json hue;
-        if (hasHue) {  // in sextants (red 0 ... magenta 5); a window across red is cut at 0 / 6
-            const double c6 = hc / 60, w6 = hWidth / 120, s6 = std::clamp(hWidth / 120, 0.1, 1.0);
-            auto member = [&](double x) {
-                double dd = std::fabs(x - c6);
-                dd = std::min(dd, 6 - dd);
-                return dd <= w6 ? 1.0 : dd >= w6 + s6 ? 0.0 : 1 - (dd - w6) / s6;
-            };
-            std::vector<double> xs = {0, 6};
-            for (double x : {c6 - w6 - s6, c6 - w6, c6 + w6, c6 + w6 + s6}) xs.push_back(std::fmod(x + 12, 6.0));
-            std::sort(xs.begin(), xs.end());
-            hue = json::array();
-            double last = -1;
-            for (double x : xs)
-                if (x > last + 1e-4) {
-                    hue.push_back(json::array({std::round(x * 1000) / 1000, member(x)}));
-                    last = x;
-                }
-        }
-        const json sat = ramp(sLo, sHi, std::max(0.03f, (sHi - sLo) * 0.25f), 1);
-        const json luma = ramp(lLo, std::min(1.0f, lHi), std::max(0.03f, (lHi - lLo) * 0.25f), 1);
-        app.checkpoint();
-        app.edit([name, hue, sat, luma](Comp& c) {
-            Node* m = c.find(name);
-            if (!m) return;
-            auto& d = m->params.data;
-            if (!hue.is_null()) d["hue_key"] = json{{"hue", hue}};
-            d["range_key"] = json{{"sat", sat}, {"luma", luma}};
-            m->paramsChanged();
-        });
-    }
-    char msg[200];
-    std::snprintf(msg, sizeof msg, "%s: hue %s, saturation %.2f-%.2f, luma %.2f-%.2f", name.c_str(),
-                  hasHue ? (std::to_string((int)std::lround(hc)) + " +/- " + std::to_string((int)std::lround(hWidth / 2))).c_str() : "any",
-                  sLo, sHi, lLo, lHi);
-    app.message(msg);
 }
 
 // Cryptomatte / focus picking: one click in the viewer, read from the node's input.
@@ -1056,10 +835,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
                                   "Off: one image pixel is one square screen pixel.");
         }
     };
-    auto scopeButtons = [&] {
-        if (toggle("Scopes", ui.showScopes)) ui.showScopes = !ui.showScopes;
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Scopes: waveform, RGB parade, vectorscope and histogram of the viewed image.");
-        ImGui::SameLine(0, 2);
+    auto analyzeButton = [&] {
         if (toggle("Analyze", ui.showAnalyzer)) ui.showAnalyzer = !ui.showAnalyzer;
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Pixel analyzer: min, max, mean and spread of a region.\nShift+Ctrl+drag in the viewer sets the region.");
@@ -1149,7 +925,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     if (!rows) {
         nextSeg(390);
         segBegin();  // the view
-        buttonRow({fitButtons, fullResButton, autoProxyButton, proxyCombo, roiButton, parButton, scopeButtons, followCombo, pauseButton});
+        buttonRow({fitButtons, fullResButton, autoProxyButton, proxyCombo, roiButton, parButton, analyzeButton, followCombo, pauseButton});
         segEnd();
         ImGui::PopStyleColor(2);
 
@@ -1175,7 +951,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
         toRight(v.rowRightW[1]);
         ImGui::BeginGroup();
         segBegin();
-        buttonRow({fitButtons, parButton, scopeButtons, followCombo});
+        buttonRow({fitButtons, parButton, analyzeButton, followCombo});
         segEnd();
         ImGui::PopStyleColor(2);
         ImGui::SameLine(0, gap);
@@ -1337,32 +1113,11 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
         // Texture pixels are at render scale; draw them in full-res image coordinates.
         const Box& b = v.texBounds;
         const double s = v.texScale;
-        // Shift+O: overscan off hides what lies outside the format
-        const bool clipFmt = !v.overscan && res.format.width > 0 && res.format.height > 0;
-        auto drawClipped = [&](unsigned tex, ImVec2 off, const DisplayParams& p) {
-            const ImVec2 a0 = toScreen(b.x1 / s + off.x, b.y2 / s + off.y), a1 = toScreen(b.x2 / s + off.x, b.y1 / s + off.y);
-            if (clipFmt) {
-                const ImVec2 f0 = toScreen(off.x, res.format.height + off.y), f1 = toScreen(res.format.width + off.x, off.y);
-                dl->PushClipRect(ImVec2(std::min(f0.x, f1.x), std::min(f0.y, f1.y)), ImVec2(std::max(f0.x, f1.x), std::max(f0.y, f1.y)), true);
-            }
-            viewerDrawImage(dl, tex, a0, a1, ImVec2(0, 1), ImVec2(1, 0), p);
-            if (clipFmt) dl->PopClipRect();
-        };
-        drawClipped(v.tex, ImVec2(0, 0), dp);
-        DisplayParams dpB = dp;  // Shift+D: the second copy's (and B's) channels
-        if (v.channelB >= 0) dpB.channel = v.channelB;
-        if (v.dual && !v.hasB && res.format.width > 0) {  // D: the same image twice, side by side or stacked
-            const ImVec2 off = dualOffset(v);
-            drawClipped(v.tex, off, dpB);
-            static const char* chName[] = {"RGB", "R", "G", "B", "A", "Luma"};
-            auto nm = [&](int c) { return c >= 0 && c <= 5 ? chName[c] : "?"; };
-            ImVec2 fa = toScreen(0, res.format.height), fb = toScreen(off.x, res.format.height + off.y);
-            dl->AddText(ImVec2(fa.x + 4, fa.y - 18), themeAccent(230), nm(v.channel));
-            dl->AddText(ImVec2(fb.x + 4, fb.y - 18), IM_COL32(90, 170, 255, 230), nm(dpB.channel));
-        }
+        viewerDrawImage(dl, v.tex, toScreen(b.x1 / s, b.y2 / s), toScreen(b.x2 / s, b.y1 / s), ImVec2(0, 1), ImVec2(1, 0), dp);
         if (v.hasB && v.texB) {  // side by side / above and below: B in its place, labelled
             const ImVec2 off = sideOffset(v);
-            drawClipped(v.texB, off, dpB);
+            ImVec2 a0 = toScreen(b.x1 / s + off.x, b.y2 / s + off.y), a1 = toScreen(b.x2 / s + off.x, b.y1 / s + off.y);
+            viewerDrawImage(dl, v.texB, a0, a1, ImVec2(0, 1), ImVec2(1, 0), dp);
             ImVec2 fa = toScreen(0, res.format.height), fb = toScreen(off.x, res.format.height + off.y);
             dl->AddText(ImVec2(fa.x + 4, fa.y - 18), themeAccent(230), ("A  " + nodeA).c_str());
             dl->AddText(ImVec2(fb.x + 4, fb.y - 18), IM_COL32(90, 170, 255, 230), ("B  " + nodeB).c_str());
@@ -1487,8 +1242,6 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
                 std::snprintf(msg, sizeof msg, "%s.%s = %g %g", node.c_str(), knob.c_str(), x, y);
                 app.message(msg);
                 pk.active = false;
-            } else if (pk.mode == "keyer sample") {
-                keyerSample(app, pk.node, Box(x1, y1, x2, y2), io.KeyShift);
             } else if (pk.mode != "color") {
                 pickSpecial(app, pk, (int)std::floor(mi.x), (int)std::floor(mi.y));
             } else if (pk.fromInput) {
@@ -1530,7 +1283,6 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
                            : pk.mode == "crypto remove" ? "PICK MATTES: click objects to remove them   Esc: stop"
                            : pk.mode == "focus"         ? "PICK FOCUS: click what should be sharp   Esc: stop"
                            : pk.mode == "point"         ? "PICK POINT: click to place it   Esc: stop"
-                           : pk.mode == "keyer sample"  ? "SAMPLE: drag a box over the colour to key (Shift: add to it)   Esc: stop"
                            : pk.mode == "roi"           ? "ROI: drag a box to render inside   Esc: stop"
                            : pk.fromInput ? "PICK (input): click or drag over the screen   Esc: stop" : "PICK: click or drag   Esc: stop";
         dl->AddText(ImVec2(p0.x + 10, p1.y - 22), IM_COL32(255, 210, 120, 255), hint);
@@ -1706,7 +1458,6 @@ void drawViewer(App& app, UiState& ui) {
     Node* mainNode = maxed && app.viewerNode() ? app.viewerNode() : primary;
     const bool mainActive = !mainNode || mainNode->name == app.activeViewer;
     drawViewerPanel(app, ui, mainActive ? ui.viewer : ui.otherViewers[mainNode->name], mainNode, mainActive, ui.win("Viewer"));
-    drawScopesPanel(app, ui);
     drawAnalyzerPanel(app, ui);
     if (maxed) return;
     ImGuiWindow* mainWin = ImGui::FindWindowByName("Viewer");

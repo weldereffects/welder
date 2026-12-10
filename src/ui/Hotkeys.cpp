@@ -93,14 +93,8 @@ const std::vector<Shortcut>& shortcuts() {
         {"Node Graph", "Shift+Y", "connect the second selected node to the output of the first", true, "graph.connect_reverse"},
         {"Node Graph", "\\", "snap all nodes to the grid", true, "graph.snap_all"},
         {"Node Graph", "Shift+\\", "snap the selected nodes to the grid", true, "graph.snap_selected"},
-        {"Node Graph", "L / Alt+Shift+A", "tidy: lay out the selected nodes (or all) as a clean tree, in the graph's flow", true, "graph.tidy"},
-        {"Node Graph", "Alt+T", "thumbnail on / off for the selected nodes (any node; the Node tab has it too)", true, "graph.thumbnails"},
+        {"Node Graph", "Alt+Shift+A", "auto-align: lay out the selected nodes (or all) as a clean tree", true, "graph.auto_align"},
         {"Node Graph", "drag a pipe into empty space", "the node search: the node made there is wired to the pipe", true},
-        {"Node Graph", "click a port, click a node", "connect them (for nodes far apart; Esc cancels)", true},
-        {"Node Graph", "Ctrl+right-click a pipe", "disconnect it", true},
-        {"Node Graph", "Ctrl+click an output", "its layers: view one in the viewer, or add a ChannelOps that takes it out as RGBA (also right-click > Layers...)", true},
-        {"Node Graph", "double-click a backdrop", "its body: collapse it; its title: title, label size, colour", true},
-        {"Node Graph", "drop a node on a backdrop's edge", "the backdrop grows round it (Shift+Ctrl held: it doesn't)", true},
         {"Node Graph", "Middle-drag", "pan (Alt+drag too, when Preferences > Alt+drag cuts pipes is off)", true},
         {"Node Graph", "Alt+drag across pipes", "cut every pipe the stroke crosses (Preferences > Node Graph); Alt+drag a node: copies of the selection", true},
         {"Node Graph", "Ctrl while dragging a node", "no snapping into line with its pipes (a Dot made with Ctrl+drag snaps until Ctrl is pressed again)", true},
@@ -123,11 +117,7 @@ const std::vector<Shortcut>& shortcuts() {
         {"Viewer", ",", "gain down", true, "viewer.gain_down"},
         {"Viewer", ".", "gain up", true, "viewer.gain_up"},
         {"Viewer", "Q", "show / hide all overlays: roto shapes, transform handles, trackers, format and bbox", true, "viewer.overlays"},
-        {"Viewer", "Shift+O", "overscan: show or hide the pixels outside the format box", true, "viewer.overscan"},
-        {"Viewer", "D", "dual view: the image twice, side by side, then stacked, then off", true, "viewer.dual"},
-        {"Viewer", "Shift+D", "dual view: cycle the second copy's channels (also B's when comparing side by side)", true, "viewer.dual_channels"},
         {"Viewer", "Shift+Ctrl+drag", "pixel analyzer region (with Analyze on in the toolbar)", true},
-        {"Viewer", "Shift+rotate", "rotation handles snap to 5 degree steps", true},
         {"Viewer", "S", "viewer settings", true, "viewer.settings"},
         {"Viewer", "P", "pause updates", true, "viewer.pause"},
         {"Viewer", "U", "update once while paused", true, "viewer.update"},
@@ -161,7 +151,6 @@ const std::vector<Shortcut>& shortcuts() {
         {"Roto", "X", "RotoPaint: blur / sharpen / smear", true, "roto.blur"},
         {"Roto", "D", "RotoPaint: dodge / burn", true, "roto.dodge"},
         {"Roto", "drag, Shift+drag", "paint tools: paint / resize the brush", true},
-        {"Roto", "Shift+X", "RotoPaint: swap the brush colour and the second colour", true, "roto.swap_colours"},
         {"Roto", "Ctrl+click", "clone: set the source", true},
         {"Roto", "drag the jack", "move the shape's transform (handle: rotate)", true},
         {"Roto", "click / click-drag", "Bezier: add a point / add a point and pull its tangents", true},
@@ -497,9 +486,6 @@ void handleHotkeys(App& app, UiState& ui) {
         if (keymap::act("viewer.gain_down", true)) { v.fstop -= 0.5f; return; }
         if (keymap::act("viewer.gain_up", true)) { v.fstop += 0.5f; return; }
         if (keymap::act("viewer.overlays")) { v.overlays = !v.overlays; return; }
-        if (keymap::act("viewer.overscan")) { v.overscan = !v.overscan; return; }
-        if (keymap::act("viewer.dual")) { v.dual = (v.dual + 1) % 3; v.fitPending = true; return; }
-        if (keymap::act("viewer.dual_channels")) { v.channelB = v.channelB >= 5 ? -1 : v.channelB + 1; return; }
         if (keymap::act("viewer.settings")) { v.openSettings = true; return; }
         if (keymap::act("viewer.pause")) { app.viewPaused = !app.viewPaused; if (!app.viewPaused) app.requestView(); return; }
         if (keymap::act("viewer.update")) { app.requestView(true); return; }
@@ -563,8 +549,7 @@ void handleHotkeys(App& app, UiState& ui) {
             if (keymap::actShifted(nk.id)) { createNode(app, ui, nk.type, json::object(), true); return; }
         }
         if (keymap::act("node.dot")) { createNode(app, ui, "Dot"); return; }
-        if (keymap::act("graph.tidy")) { graphAutoAlign(app, ui); return; }  // L: tidy (the selection, or everything)
-        if (keymap::act("graph.thumbnails")) { graphToggleStamps(app); return; }  // Alt+T: thumbnails
+        if (keymap::act("graph.auto_align")) { graphAutoAlign(app, ui); return; }  // Alt+Shift+A
         if (keymap::act("graph.properties")) {
             for (auto& s : app.selection) app.openPanel(s);
             return;

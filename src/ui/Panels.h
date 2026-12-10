@@ -107,12 +107,6 @@ struct ViewerState {
     std::string deepNode;
     bool deepAsked = false;
     DeepPtr deepAt;
-    // Shift+O: pixels outside the format shown (overscan) or hidden
-    bool overscan = true;
-    // D: this node twice, beside itself (1) or above (2), the second copy in its own channels
-    // (Shift+D: channelB, -1 = as the first); also B's channels when comparing side by side
-    int dual = 0;
-    int channelB = -1;
     // Pixel Analyzer (its panel open: Shift+Ctrl+drag a box in the viewer)
     // Follow a Tracker: the view moves with the track (stabilised viewing while painting)
     std::string follow;
@@ -207,7 +201,6 @@ struct GraphState {
     std::vector<std::string> selOrder;  // selection in click order (Y / Shift+Y)
     ImVec2 lastSize = {800, 400};
     ImVec2 mouseGraph = {0, 0};
-    bool openLayerPick = false;  // the right-click menu's Layers... (the popup opens outside the menu)
     bool hovered = false;
     bool openTab = false, openFind = false, openRename = false, openInfo = false;
     char renameBuf[128] = {0};
@@ -223,12 +216,7 @@ struct GraphState {
     bool wirePending = false;
     std::string wireFrom, wireTo;
     int wireToInput = -1;
-    // click-click connect: a port clicked (not dragged) carries a pipe until the next click
-    bool clickLink = false;
-    std::string layerPick;  // Ctrl+click on a node's output: the node whose layers the menu lists
-    // backdrop styling popup (on create, or a double-click on its title)
-    std::string styleBackdrop;
-    bool openBackdropStyle = false;
+
 };
 
 // Roto / RotoPaint tools in the viewer (active while such a node's properties are open).
@@ -283,7 +271,6 @@ struct RotoState {
     uint64_t pendingSerial = 0;
     double pendingT = 0;
     float brushColor[4] = {1, 1, 1, 1};
-    float brushBgColor[4] = {0, 0, 0, 1};  // the second colour (Shift+X swaps them)
     std::string brushRange = "all";        // dodge / burn: all, shadows, midtones, highlights
     float brushSize = 25, brushHardness = 0.2f, brushOpacity = 1;
     // new strokes' settings (the tool settings bar)
@@ -338,11 +325,6 @@ struct TrackerState {
     bool fillInside = true, fillBefore = false, fillAfter = true;
     float fillRedo = 0;                // also refill keys with an error above this (0: off)
     int fillMaxGap = 0;                // longest gap filled (0: any)
-    // the placement gizmo (match-move modes): the input's corners placed on the track
-    bool place = false;
-    int placeDrag = -1;                // 0-3 a corner, 4 the whole quad
-    double placeOrig[8] = {0};
-    ImVec2 placeStart;                 // where the drag started (reference-frame pixels)
 };
 
 // PlanarTracker tools in the viewer.
@@ -446,7 +428,6 @@ struct CurveEditorState {
     KeySel dragHandleKey;
     int dragHandleSide = 1;
     bool snap = true;
-    bool hideFlat = false;  // hide curves whose keys all hold one value
 };
 struct DopeSheetState {
     double f0 = 0, f1 = 100;
@@ -484,8 +465,7 @@ struct UiState {
         bool spaceToggle = false;   // Space was pressed there (the panel consumes it)
     } imageGen;
     ViewerState viewer;
-    bool showScopes = false, showAnalyzer = false;  // Viewer > Scopes / Pixel Analyzer panels
-    int scopeMode = 0;                              // 0 waveform, 1 RGB parade, 2 vectorscope, 3 histogram
+    bool showAnalyzer = false;  // the Pixel Analyzer panel (viewer toolbar: Analyze)
     CurveEditorState curves;
     DopeSheetState dope;
     GraphState graph;
@@ -573,10 +553,6 @@ struct UiState {
     float audioLaneH = 34;   // the timeline's audio lanes (drag a lane's bottom edge)
     bool audioMute = false;  // Project > audio > mute all
     bool audioFullSpeedOnly = true;  // Project > audio: quiet while playback runs slower than the fps (#166)
-    // Edit mode (Viewer > Edit Mode): the viewed shot cut between its neighbours; what to go back to
-    bool editMode = false;
-    std::string editPrevViewed, editPrevRange;
-    bool editPrevInOut = false;
     // Window name for a panel. A maximized panel is drawn as a separate floating
     // window so the docked layout stays exactly as it was.
     std::string win(const char* panel) const {
@@ -622,8 +598,6 @@ void drawAudioLanes(App& app, UiState& ui, ImVec2 labelPos, float labelW, float 
                     float margin);
 void drawAudioSection(App& app, UiState& ui);
 // Edit mode (AudioTracks.cpp): play the viewed shot with the shots before and after it (Project > edit mode)
-void toggleEditMode(App& app, UiState& ui);
-void drawEditSection(App& app, UiState& ui);
 void drawNodeGraph(App& app, UiState& ui);
 void drawProperties(App& app, UiState& ui);
 void openFloatPanel(App& app, UiState& ui, const std::string& name);  // issue #25
@@ -663,10 +637,7 @@ void graphCopy(App& app, bool cut);
 void graphPaste(App& app, UiState& ui);
 void graphDuplicate(App& app, bool branch, GraphState* dragCopies = nullptr);  // dragCopies: Alt+drag (copies in place, dragged)
 void graphAutoAlign(App& app, UiState& ui);
-void graphToggleStamps(App& app);
-// The node's postage stamp texture (GL name), when it shows one; false otherwise.
-bool graphStampTexture(App& app, const Node* n, unsigned* tex, int* w, int* h);  // Alt+T: a thumbnail on the selected nodes, or off
-void runNodeButton(App& app, UiState& ui, Node* n, const std::string& action);  // a knob button, as if clicked (tests)  // Alt+Shift+A: lay the selection out as a tidy tree, no overlaps
+void runNodeButton(App& app, UiState& ui, Node* n, const std::string& action);  // a knob button, as if clicked (tests)
 void graphToggleBackdrop(App& app, Node* backdrop);  // collapse a backdrop to a node's size (with its nodes) / open it
 void graphToggleDisable(App& app);
 void graphDisconnect(App& app);
@@ -830,7 +801,7 @@ std::string graphPortsText(App& app, const std::string& node);
 
 bool typingInText();
 void viewerUpload(ViewerState& v);  // rebuild the display texture
-void drawScopesPanel(App& app, UiState& ui);    // Viewer > Scopes (the active viewer's image)
+void drawScopesPanel(App& app, UiState& ui);    // the Scopes workspace panel (the active viewer's image)
 void drawAnalyzerPanel(App& app, UiState& ui);  // Viewer > Pixel Analyzer
 void viewerFit(ViewerState& v, ImVec2 size);
 // Make `name` the active viewer: its panel's state moves into ui.viewer, it drives the main render.

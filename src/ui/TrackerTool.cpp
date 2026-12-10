@@ -19,6 +19,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <set>
+#include <vector>
 
 #include "GL.h"
 #include "Keymap.h"
@@ -297,6 +299,50 @@ void drawPatch(ImDrawList* dl, const Tex* t, const Box& box, const Box& region, 
     dl->AddImage((ImTextureID)(intptr_t)t->tex, a, b, ImVec2(u0, v0), ImVec2(u1, v1));
 }
 
+// An Empty on each of these tracks' points: a 2D null whose position follows the track point
+// (pattern centre plus its offset) on every tracked frame, as keys. Something to link other
+// nodes to (Empty1.position), parked beside the Tracker.
+void addEmpties(App& app, Node* n, std::vector<int> which) {
+    if (!n) return;
+    const json tracks = n->params.data.value("tracks", json::array());
+    if (which.empty()) {
+        app.message("select a track first: its point gets the Empty");
+        return;
+    }
+    struct Made { std::string base; json params; json ui; };
+    std::vector<Made> made;
+    int row = 0;
+    for (int i : which) {
+        if (i < 0 || i >= (int)tracks.size()) continue;
+        const json& t = tracks[i];
+        json kx = {{"keys", json::array()}, {"interp", "linear"}}, ky = kx;
+        for (double f : track::trackedFrames(json::array({t}))) {
+            auto k = track::sampleAt(t, f);
+            if (!k) continue;
+            auto [ox, oy] = track::offsetAt(t, f);
+            kx["keys"].push_back({f, std::round((k->x + ox) * 1000) / 1000});
+            ky["keys"].push_back({f, std::round((k->y + oy) * 1000) / 1000});
+        }
+        if (kx["keys"].empty()) continue;
+        const std::string tn = t.value("name", "track " + std::to_string(i + 1));
+        json params = {{"position", {kx, ky}}, {"follows", n->name + " / " + tn}};
+        json uij = {{"x", n->ui.value("x", 0.0) + 140}, {"y", n->ui.value("y", 0.0) + 50.0 * row++}};
+        made.push_back({"Empty", params, uij});
+    }
+    if (made.empty()) {
+        app.message("Empty: the selected tracks have no tracked frames yet");
+        return;
+    }
+    app.checkpoint();
+    app.edit([&app, made](Comp& c) {
+        std::set<std::string> names;
+        for (auto& m : made)
+            if (Node* e = c.addNode("Empty", "", m.params, m.ui)) names.insert(e->name);
+        app.selection = names;
+        app.message("placed " + std::to_string(names.size()) + " Empty node(s) on the track point(s)");
+    });
+}
+
 }  // namespace
 
 Node* activeTracker(App& app) {
@@ -357,12 +403,13 @@ void drawTrackerToolbar(App& app, UiState& ui) {
     ImGui::AlignTextToFramePadding();
     if (toggle("add track", st.addMode)) st.addMode = !st.addMode;
     tip("On: click in the viewer to place a track (Ctrl+Alt+click works any time)");
-    if (track::isMatchMoveMode(n->params.str("transform", "none"))) {
-        ImGui::SameLine(0, 2);
-        if (toggle("place", st.place)) st.place = !st.place;
-        tip("Place the input on the track: drag its corners (or inside it, to move it) in the viewer.\n"
-            "It follows the track from there. Right-click a corner to reset the placement.");
-    }
+    ImGui::SameLine(0, 2);
+    ImGui::BeginDisabled(st.sel.empty());
+    if (ImGui::SmallButton("empty")) addEmpties(app, n, std::vector<int>(st.sel.begin(), st.sel.end()));
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("An Empty on each selected track's point: a 2D null that follows the point,\n"
+                          "for linking other nodes to (Empty1.position)");
     gap(260);
     // pattern grab behaviour (Settings > Auto-Tracking)
     {
@@ -594,85 +641,6 @@ void drawTrackerViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 
         }
     }
 
-    // ---- the placement gizmo: the input's corners on the track (match-move modes)
-    if (st.place && track::isMatchMoveMode(n->params.str("transform", "none"))) {
-        Node* in = n->input(0);
-        const Format fmt = nodeFormatUI(app, in ? in : n, frame);
-        const double W = fmt.width, H = fmt.height;
-        double from[8] = {0, 0, W, 0, W, H, 0, H}, to[8] = {0, 0, W, 0, W, H, 0, H};
-        const json pl = n->params.data.value("place", json());
-        if (pl.is_object() && pl.value("from", json()).size() == 8 && pl.value("to", json()).size() == 8)
-            for (int i = 0; i < 8; ++i) from[i] = pl["from"][i].get<double>(), to[i] = pl["to"][i].get<double>();
-        const track::H9 M = track::trackerMatrix(n->params.data, frame), Mi = M.inverse();
-        ImVec2 q[4];
-        for (int i = 0; i < 4; ++i) {
-            double x, y;
-            M.apply(to[2 * i], to[2 * i + 1], x, y);
-            q[i] = S(x, y);
-        }
-        const ImU32 gc = IM_COL32(255, 200, 60, 230);
-        dl->AddPolyline(q, 4, gc, ImDrawFlags_Closed, 2.0f);
-        dl->AddLine(q[0], q[2], (gc & 0x00FFFFFF) | 0x50000000);
-        dl->AddLine(q[1], q[3], (gc & 0x00FFFFFF) | 0x50000000);
-        int hover = -1;
-        for (int i = 0; i < 4; ++i) {
-            const bool h = std::hypot(mouse.x - q[i].x, mouse.y - q[i].y) < 9;
-            if (h && hover < 0) hover = i;
-            dl->AddRectFilled(ImVec2(q[i].x - 5, q[i].y - 5), ImVec2(q[i].x + 5, q[i].y + 5), h || st.placeDrag == i ? IM_COL32(255, 255, 255, 255) : gc);
-        }
-        auto inside = [&](ImVec2 p) {  // (convex or not: the quad's two triangles)
-            auto tri = [&](ImVec2 a, ImVec2 b, ImVec2 c) {
-                auto sd = [](ImVec2 p1, ImVec2 p2, ImVec2 p3) { return (p1.x - p3.x) * (p2.y - p3.y) - (p2.x - p3.x) * (p1.y - p3.y); };
-                const float d1 = sd(p, a, b), d2 = sd(p, b, c), d3 = sd(p, c, a);
-                return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
-            };
-            return tri(q[0], q[1], q[2]) || tri(q[0], q[2], q[3]);
-        };
-        if (hover < 0 && inside(mouse)) hover = 4;
-        dl->AddText(ImVec2(p0.x + 10, p0.y + 26), gc, "placing the input on the track: drag a corner or inside it (right-click a corner: reset)");
-        const std::string name = n->name;
-        auto write = [&](const double* t) {
-            json f = json::array(), tj = json::array();
-            for (int i = 0; i < 8; ++i) f.push_back(from[i]), tj.push_back(std::round(t[i] * 1000) / 1000);
-            app.edit([name, f, tj](Comp& c) {
-                if (Node* x = c.find(name)) {
-                    x->params.data["place"] = {{"from", f}, {"to", tj}};
-                    x->paramsChanged();
-                }
-            });
-        };
-        if (hovered && hover >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-            app.checkpoint();
-            st.placeDrag = hover;
-            std::copy(to, to + 8, st.placeOrig);
-            double rx, ry;
-            Mi.apply(mi.x, mi.y, rx, ry);
-            st.placeStart = ImVec2((float)rx, (float)ry);
-        }
-        if (hovered && hover >= 0 && hover < 4 && ImGui::IsMouseClicked(ImGuiMouseButton_Right) && pl.is_object()) {
-            app.checkpoint();
-            app.edit([name](Comp& c) {
-                if (Node* x = c.find(name)) {
-                    x->params.data.erase("place");
-                    x->paramsChanged();
-                }
-            });
-        }
-        if (st.placeDrag >= 0) {
-            double rx, ry;  // the mouse on the reference frame
-            Mi.apply(mi.x, mi.y, rx, ry);
-            double t[8];
-            std::copy(st.placeOrig, st.placeOrig + 8, t);
-            if (st.placeDrag < 4) {
-                t[2 * st.placeDrag] = rx;
-                t[2 * st.placeDrag + 1] = ry;
-            } else
-                for (int i = 0; i < 4; ++i) t[2 * i] += rx - st.placeStart.x, t[2 * i + 1] += ry - st.placeStart.y;
-            write(t);
-            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) st.placeDrag = -1;
-        }
-        return;  // (the tracks are left alone while placing)
-    }
 
     // ---- each track on this frame: boxes (as its pattern is warped), the track point, its offset
     struct Hit {
@@ -1426,6 +1394,15 @@ void drawTrackerPanel(App& app, UiState& ui, Node* n) {
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Remove the filled frames from the selected tracks (all when none are selected)");
         ImGui::EndDisabled();
     }
+
+    // ---- an Empty on a track point
+    ImGui::Spacing();
+    ImGui::SeparatorText("Empty");
+    ImGui::BeginDisabled(st.sel.empty());
+    if (ImGui::Button("place on selected tracks")) addEmpties(app, n, std::vector<int>(st.sel.begin(), st.sel.end()));
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("A 2D null on each selected track's point that follows it (baked keys), to link other nodes to");
 
     // ---- export
     ImGui::Spacing();

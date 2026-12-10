@@ -252,10 +252,7 @@ namespace {
 
 class CryptomatteNode : public Node {
 public:
-    // a second input, "ids": the cryptomatte layers come from there (another file of the same shot),
-    // the picture from the first
-    int maxInputs() const override { return 2; }
-    std::string inputLabel(int i) const override { return i == 1 ? "ids" : ""; }
+    int maxInputs() const override { return 1; }
     ChannelSet channels(Engine& e, double f) override {
         ChannelSet c = input(0) ? e.channels(input(0), f) : rgbaChannels();
         c = unionChannels(c, rgbaChannels());
@@ -265,8 +262,8 @@ public:
     void render(RenderArgs& a, Image& out) override {
         std::fill(out.data.begin(), out.data.end(), 0.0f);
         if (!input(0)) return;
-        out.copyFrom(*a.fetch(input(0), a.region));
-        ImagePtr src = a.fetch(input(1) ? input(1) : input(0), a.region);
+        ImagePtr src = a.fetch(input(0), a.region);
+        out.copyFrom(*src);
         std::string layer = params.str("layer", "cryptoobject");
         Layer L = findLayer(src->channels, layer);
         if (L.id.empty())

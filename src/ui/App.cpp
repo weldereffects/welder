@@ -411,10 +411,8 @@ void App::loadSettings() {
             sidePorts = j.value("graph_side_ports", sidePorts);
             graphSnapPx = std::clamp(j.value("graph_snap_px", graphSnapPx), 0.0f, 40.0f);
             newNodeOnA = j.value("new_node_on_a", newNodeOnA);
-            graphHorizontal = j.value("graph_horizontal", graphHorizontal);
             curvedPipes = j.value("graph_curved_pipes", curvedPipes);
             pipeChannels = j.value("graph_pipe_channels", pipeChannels);
-            nodeTimes = j.value("graph_node_times", nodeTimes);
             middleDragZooms = j.value("middle_drag_zooms", middleDragZooms);
             nav3d = j.value("nav_3d", nav3d);
             up3d = j.value("up_3d", up3d);
@@ -423,7 +421,6 @@ void App::loadSettings() {
             autosaveSecs = j.value("autosave_seconds", autosaveSecs);
             rotoShowPoints = j.value("roto_show_points", rotoShowPoints);
             floatNewPanels = j.value("float_new_panels", floatNewPanels);
-            editHandlesDefault = std::max(0, j.value("edit_handles", editHandlesDefault));
             if (j.contains("ui_scale") && j["ui_scale"].is_number()) uiScaleSetting = j["ui_scale"].get<float>();
             if (j.contains("ui_theme") && j["ui_theme"].is_string()) {  // ("theme" was written by every save before: ignored)
                 themeName = j["ui_theme"].get<std::string>();
@@ -492,10 +489,8 @@ void App::saveSettings() {
     j["graph_side_ports"] = sidePorts;
     j["graph_snap_px"] = graphSnapPx;
     j["new_node_on_a"] = newNodeOnA;
-    j["graph_horizontal"] = graphHorizontal;
     j["graph_curved_pipes"] = curvedPipes;
     j["graph_pipe_channels"] = pipeChannels;
-    j["graph_node_times"] = nodeTimes;
     j["middle_drag_zooms"] = middleDragZooms;
     j["nav_3d"] = nav3d;
     j["up_3d"] = up3d;
@@ -504,7 +499,6 @@ void App::saveSettings() {
     j["autosave_seconds"] = autosaveSecs;
     j["roto_show_points"] = rotoShowPoints;
     j["float_new_panels"] = floatNewPanels;
-    j["edit_handles"] = editHandlesDefault;
     if (uiScaleSetting > 0) j["ui_scale"] = uiScaleSetting;
     else j.erase("ui_scale");
     if (themeChosen) j["ui_theme"] = themeName;
