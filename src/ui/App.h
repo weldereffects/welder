@@ -250,6 +250,7 @@ public:
     bool rightAnglePipes = false; // the setting: node graph pipes drawn with square corners
     bool altDragCuts = true;      // the setting: Alt+drag in the node graph cuts pipes (off: it pans)
     bool sidePorts = true;        // the setting: A and mask inputs on the side facing their source (B stays on top)
+    bool dropSequences = true;    // the setting: a dropped image frame brings its whole sequence, a dropped folder its sequences (#185)
     bool newNodeOnA = false;      // the setting: a new Merge-type node takes the selected node on its A input (#174), else B
     float graphSnapPx = 16;       // the setting: how near (screen px) a dragged node snaps into line with its pipes
     bool curvedPipes = false;     // the setting: node graph pipes drawn as smooth curves (wins over right-angle pipes)

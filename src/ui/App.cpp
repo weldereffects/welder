@@ -411,6 +411,7 @@ void App::loadSettings() {
             sidePorts = j.value("graph_side_ports", sidePorts);
             graphSnapPx = std::clamp(j.value("graph_snap_px", graphSnapPx), 0.0f, 40.0f);
             newNodeOnA = j.value("new_node_on_a", newNodeOnA);
+            dropSequences = j.value("drop_sequences", dropSequences);
             curvedPipes = j.value("graph_curved_pipes", curvedPipes);
             pipeChannels = j.value("graph_pipe_channels", pipeChannels);
             middleDragZooms = j.value("middle_drag_zooms", middleDragZooms);
@@ -489,6 +490,7 @@ void App::saveSettings() {
     j["graph_side_ports"] = sidePorts;
     j["graph_snap_px"] = graphSnapPx;
     j["new_node_on_a"] = newNodeOnA;
+    j["drop_sequences"] = dropSequences;
     j["graph_curved_pipes"] = curvedPipes;
     j["graph_pipe_channels"] = pipeChannels;
     j["middle_drag_zooms"] = middleDragZooms;

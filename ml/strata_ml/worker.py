@@ -189,6 +189,8 @@ class Worker:
         jobdir = job_dir(self.home, key)
         ctx = JobContext(self.home, jobdir)
         try:
+            from .util import apply_hf_token
+            apply_hf_token(self.home)
             job = read_json(os.path.join(jobdir, "job.json"))
             name = job.get("task")
             ctx.log(f"job {key}: {name}")

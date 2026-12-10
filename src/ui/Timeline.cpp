@@ -485,11 +485,14 @@ void drawTimeline(App& app, UiState& ui) {
     const float bw = std::round(ImGui::GetFrameHeight() * 1.25f);  // transport buttons
     const float sp = 2;                                               // between transport buttons
     const float frameW = std::max(48.0f, ImGui::CalcTextSize(tc ? "00:00:00:00" : "000000").x + 12);
-    const float fpsW = ImGui::CalcTextSize("000.00").x + ImGui::GetFrameHeight() + 6;
-    const float tfW = ImGui::CalcTextSize("TF").x + ImGui::GetFrameHeight() + 8;
-    const float modeW = ImGui::CalcTextSize("Custom").x + ImGui::GetFrameHeight() + 10;
-    const float incW = ImGui::CalcTextSize("000").x + 8;
-    const float countW = ImGui::CalcTextSize("000000").x + 10;
+    // Room for the text, the combo arrow and the frame padding on both sides, which grows
+    // with the UI scale (fixed margins cut "TF" off at 125% scaling, #188).
+    const float pad = ImGui::GetStyle().FramePadding.x * 2 + 2 * theme().uiScale;
+    const float fpsW = ImGui::CalcTextSize("000.00").x + ImGui::GetFrameHeight() + pad;
+    const float tfW = ImGui::CalcTextSize("TF").x + ImGui::GetFrameHeight() + pad;
+    const float modeW = ImGui::CalcTextSize("Custom").x + ImGui::GetFrameHeight() + pad;
+    const float incW = ImGui::CalcTextSize("000").x + pad;
+    const float countW = ImGui::CalcTextSize("000000").x + pad;
 
     // What fits: the less-used parts drop out as the panel narrows.
     struct Show { bool tf = true, inc = true, loop = true, keys = true, io = true, ends = true, right = true, steps = true; } show;

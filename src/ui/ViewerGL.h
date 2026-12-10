@@ -34,6 +34,10 @@ void viewerUploadFloat(unsigned int& tex, int& texW, int& texH, int w, int h, co
 // The same from half floats (an RGBA16F texture): playback frames straight from the half cache.
 void viewerUploadHalf(unsigned int& tex, int& texW, int& texH, int w, int h, const uint16_t* rgba);
 
+// Make the next draws in `dl` use each texture's own filter (GL_NEAREST etc.) instead of
+// the ImGui backend's linear sampler. Follow with ImDrawCallback_ResetRenderState.
+void useTextureFilter(ImDrawList* dl);
+
 // Draw `tex` over [p0, p1] (screen space, p0 = top-left) with the display
 // transform, using UVs uv0 -> uv1. Adds ImGui draw callbacks around the image.
 void viewerDrawImage(ImDrawList* dl, unsigned int tex, ImVec2 p0, ImVec2 p1, ImVec2 uv0, ImVec2 uv1,

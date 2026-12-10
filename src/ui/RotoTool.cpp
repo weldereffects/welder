@@ -1783,14 +1783,14 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
         }
     }
     // the stroke being painted, live; then, once let go, until the viewer's render has it
-    if (r.drag == Drag::Paint && !r.strokePts.empty()) {
-        drawStrokePreview(dl, xf, ui, newStrokeJson(r, items, frame, false));
-    } else if (!r.pendingStroke.is_null()) {
+    if (!r.pendingStrokes.empty()) {
         const ViewResult& res = app.result();
         const bool landed = res.serial != r.pendingSerial && !app.rendering() && !app.editsPending();
-        if (landed || ImGui::GetTime() - r.pendingT > 5.0) r.pendingStroke = json();
-        else drawStrokePreview(dl, xf, ui, r.pendingStroke);
+        if (landed || ImGui::GetTime() - r.pendingT > 60.0) r.pendingStrokes.clear();
+        else
+            for (const json& s : r.pendingStrokes) drawStrokePreview(dl, xf, ui, s);
     }
+    if (r.drag == Drag::Paint && !r.strokePts.empty()) drawStrokePreview(dl, xf, ui, newStrokeJson(r, items, frame, false));
 
     // ---- mouse press
     // (Alt alone is the viewer's pan; Ctrl+Alt is "insert point".)
@@ -2458,7 +2458,8 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
             }
         } else if (r.drag == Drag::Paint && !r.strokePts.empty()) {
             json s = newStrokeJson(r, items, frame);
-            r.pendingStroke = s;  // (shown until the render has it)
+            r.pendingStrokes.push_back(s);  // (shown until the render has it)
+            if (r.pendingStrokes.size() > 64) r.pendingStrokes.erase(r.pendingStrokes.begin());
             r.pendingSerial = app.result().serial;
             r.pendingT = ImGui::GetTime();
             // tracked paint: into the layer that follows the track, in its space (so it moves with it)
@@ -2801,7 +2802,7 @@ void drawRotoToolbar(App& app, UiState& ui) {
         ImGui::ColorEdit3("##newcol", r.newColor, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("colour (rgb output)");
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(80);
+        ImGui::SetNextItemWidth(80.0f * theme().uiScale);
         if (kit::beginComboFlat("##newblend", r.newBlend.c_str())) {
             for (const char* o : blendModes(n))
                 if (ImGui::Selectable(o, r.newBlend == o)) r.newBlend = o;
@@ -2810,10 +2811,10 @@ void drawRotoToolbar(App& app, UiState& ui) {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("blending mode");
         ImGui::SameLine();
         label("opacity");
-        ImGui::SetNextItemWidth(46);
+        ImGui::SetNextItemWidth(46.0f * theme().uiScale);
         ImGui::DragFloat("##newop", &r.newOpacity, 0.01f, 0, 1, "%.2f");
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(84);
+        ImGui::SetNextItemWidth(84.0f * theme().uiScale);
         static const char* lifeKeys[] = {"all", "single", "range", "to", "from"};
         static const char* lifeNames[] = {"all frames", "single frame", "frame range", "start to frame", "frame to end"};
         int li = 0;
@@ -2828,13 +2829,13 @@ void drawRotoToolbar(App& app, UiState& ui) {
         ImGui::SameLine();
         if (r.tool == Tool::OpenSpline) {
             label("width");
-            ImGui::SetNextItemWidth(46);
+            ImGui::SetNextItemWidth(46.0f * theme().uiScale);
             ImGui::DragFloat("##newwidth", &r.newWidth, 0.25f, 0.5f, 1000, "%.1f");
             ImGui::SameLine();
         }
         if (r.tool == Tool::XSpline) {
             label("points");
-            ImGui::SetNextItemWidth(92);
+            ImGui::SetNextItemWidth(92.0f * theme().uiScale);
             const char* tn = r.newXType <= -0.99f ? "smooth" : std::fabs(r.newXType) < 0.01f ? "corner" : r.newXType >= 0.99f ? "B-spline" : "custom";
             if (kit::beginComboFlat("##xtype", tn)) {
                 for (auto [nm, v] : {std::pair<const char*, float>{"smooth", -1.0f}, {"corner", 0.0f}, {"B-spline", 1.0f}})
@@ -2843,20 +2844,20 @@ void drawRotoToolbar(App& app, UiState& ui) {
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("New points: smooth (the curve passes through them, rounded),\na corner, or B-spline (the curve is pulled towards them)");
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(46);
+            ImGui::SetNextItemWidth(46.0f * theme().uiScale);
             ImGui::DragFloat("##xtypev", &r.newXType, 0.01f, -1, 1, "%.2f");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("-1 smooth, 0 corner, 1 B-spline, or anything between");
             ImGui::SameLine();
         }
         if (freehandTool(r.tool)) {
             label("detail");
-            ImGui::SetNextItemWidth(50);
+            ImGui::SetNextItemWidth(50.0f * theme().uiScale);
             ImGui::SliderFloat("##fhdetail", &r.freehandDetail, 0, 1, "%.2f");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("How closely the shape follows what you drew: more detail, more points");
             ImGui::SameLine();
             if (r.tool == Tool::MagneticFreehand) {
                 label("reach");
-                ImGui::SetNextItemWidth(46);
+                ImGui::SetNextItemWidth(46.0f * theme().uiScale);
                 ImGui::DragFloat("##magrad", &r.magneticRadius, 0.25f, 1, 200, "%.0f px");
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("How far from your stroke it looks for an edge (image pixels). It follows the picture in the viewer:\n"
@@ -2867,7 +2868,7 @@ void drawRotoToolbar(App& app, UiState& ui) {
         gap();
     } else if (reshapeTool(r.tool)) {
         label("radius");
-        ImGui::SetNextItemWidth(56);
+        ImGui::SetNextItemWidth(56.0f * theme().uiScale);
         ImGui::DragFloat("##rsrad", &r.reshapeRadius, 0.5f, 1, 5000, "%.0f px");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("How far the reshape reaches (image pixels). Shift+drag in the viewer sets it");
         ImGui::SameLine();
@@ -2918,7 +2919,7 @@ void drawRotoToolbar(App& app, UiState& ui) {
                 snapSelectedToEdges(app, ui, n);
             ImGui::EndDisabled();
             label("reach");
-            ImGui::SetNextItemWidth(46);
+            ImGui::SetNextItemWidth(46.0f * theme().uiScale);
             ImGui::DragFloat("##snaprad", &r.magneticRadius, 0.25f, 1, 200, "%.0f px");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("How far a point looks for an edge (image pixels)");
             ImGui::SameLine();
@@ -2932,7 +2933,7 @@ void drawRotoToolbar(App& app, UiState& ui) {
                 }
             if (anyX) {
                 label("point type");
-                ImGui::SetNextItemWidth(60);
+                ImGui::SetNextItemWidth(60.0f * theme().uiScale);
                 if (ImGui::SliderFloat("##selxtype", &xv, -1, 1, "%.2f")) {
                     const double v = xv;
                     const bool ak = r.autokey;
@@ -2961,26 +2962,26 @@ void drawRotoToolbar(App& app, UiState& ui) {
             ImGui::SameLine();
         }
         label("size");
-        ImGui::SetNextItemWidth(50);
+        ImGui::SetNextItemWidth(50.0f * theme().uiScale);
         ImGui::DragFloat("##bsize", &r.brushSize, 0.5f, 1, 2000, "%.0f");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("brush size (Shift+drag in the viewer)");
         ImGui::SameLine();
         label("hardness");
-        ImGui::SetNextItemWidth(42);
+        ImGui::SetNextItemWidth(42.0f * theme().uiScale);
         ImGui::DragFloat("##bhard", &r.brushHardness, 0.01f, 0, 1, "%.2f");
         ImGui::SameLine();
         label("opacity");
-        ImGui::SetNextItemWidth(42);
+        ImGui::SetNextItemWidth(42.0f * theme().uiScale);
         ImGui::DragFloat("##bop", &r.brushOpacity, 0.01f, 0, 1, "%.2f");
         ImGui::SameLine();
         if (r.tool == Tool::Blur || r.tool == Tool::Sharpen || r.tool == Tool::Smear || r.tool == Tool::Dodge || r.tool == Tool::Burn) {
             label("effect");
-            ImGui::SetNextItemWidth(42);
+            ImGui::SetNextItemWidth(42.0f * theme().uiScale);
             ImGui::DragFloat("##beff", &r.brushEffect, 0.01f, 0, 4, "%.2f");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("how strong: blur size, sharpening, smear, brighter / darker");
             ImGui::SameLine();
             if (r.tool == Tool::Dodge || r.tool == Tool::Burn) {
-                ImGui::SetNextItemWidth(96);
+                ImGui::SetNextItemWidth(96.0f * theme().uiScale);
                 if (ImGui::BeginCombo("##brange", r.brushRange.c_str())) {
                     for (const char* m : {"all", "shadows", "midtones", "highlights"})
                         if (ImGui::Selectable(m, r.brushRange == m)) r.brushRange = m;
@@ -3001,7 +3002,7 @@ void drawRotoToolbar(App& app, UiState& ui) {
                 r.paintGrain = !r.paintGrain;
         gap();
         label("track");
-        ImGui::SetNextItemWidth(r.paintTrack.empty() ? 52 : 96);
+        ImGui::SetNextItemWidth((r.paintTrack.empty() ? 52.0f : 96.0f) * theme().uiScale);
         if (kit::beginComboFlat("##ptrack", r.paintTrack.empty() ? "off" : r.paintTrack.c_str())) {
             if (ImGui::Selectable("off", r.paintTrack.empty())) r.paintTrack.clear();
             bool any = false;
@@ -3023,7 +3024,7 @@ void drawRotoToolbar(App& app, UiState& ui) {
             gap();
             std::string& src = r.tool == Tool::Clone ? r.cloneSourceInput : r.revealSourceInput;
             label("from");
-            ImGui::SetNextItemWidth(52);
+            ImGui::SetNextItemWidth(52.0f * theme().uiScale);
             if (kit::beginComboFlat("##csrc", src.c_str())) {
                 for (const char* o : {"fg", "bg", "bg1"})
                     if (ImGui::Selectable(o, src == o)) src = o;
@@ -3034,7 +3035,7 @@ void drawRotoToolbar(App& app, UiState& ui) {
                                   "shows it); bg or bg1, that input as it comes in");
             ImGui::SameLine();
             label(r.cloneTimeAbsolute ? "frame" : "frame offset");
-            ImGui::SetNextItemWidth(46);
+            ImGui::SetNextItemWidth(46.0f * theme().uiScale);
             ImGui::DragInt("##ctime", &r.cloneTimeOffset, 0.1f, -100000, 100000, r.cloneTimeAbsolute || r.cloneTimeOffset <= 0 ? "%d" : "+%d");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip(r.cloneTimeAbsolute ? "take the pixels from this frame" : "take the pixels this many frames away (-1: the frame before)");
             ImGui::SameLine();
@@ -3042,11 +3043,11 @@ void drawRotoToolbar(App& app, UiState& ui) {
                 r.cloneTimeAbsolute = !r.cloneTimeAbsolute;
             if (r.tool == Tool::Clone) {
                 label("rotate");
-                ImGui::SetNextItemWidth(44);
+                ImGui::SetNextItemWidth(44.0f * theme().uiScale);
                 ImGui::DragFloat("##crot", &r.cloneRotate, 0.5f, -360, 360, "%.0f");
                 ImGui::SameLine();
                 label("scale");
-                ImGui::SetNextItemWidth(40);
+                ImGui::SetNextItemWidth(40.0f * theme().uiScale);
                 ImGui::DragFloat("##cscale", &r.cloneScale, 0.005f, 0.05f, 20, "%.2f");
                 ImGui::SameLine();
                 if (toggle("reset source", false, "Ctrl+click in the viewer sets the source again")) r.cloneSourceSet = r.cloneOffsetSet = false;
@@ -3068,25 +3069,25 @@ void drawRotoToolbar(App& app, UiState& ui) {
             r.timelineSelOnly = !r.timelineSelOnly;
         if (toggle("onion", r.onion, "Onion skin: the shapes a few frames back (red) and ahead (green)")) r.onion = !r.onion;
         if (r.onion) {
-            ImGui::SetNextItemWidth(42);
+            ImGui::SetNextItemWidth(42.0f * theme().uiScale);
             ImGui::DragFloat("##onion", &r.onionAmount, 0.01f, 0.05f, 1, "%.2f");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("onion skin strength");
             ImGui::SameLine();
-            ImGui::SetNextItemWidth(36);
+            ImGui::SetNextItemWidth(36.0f * theme().uiScale);
             ImGui::DragInt("##onionf", &r.onionFrames, 0.1f, 1, 50, "-%d");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("frames back");
             ImGui::SameLine(0, 2);
-            ImGui::SetNextItemWidth(36);
+            ImGui::SetNextItemWidth(36.0f * theme().uiScale);
             ImGui::DragInt("##oniona", &r.onionAfter, 0.1f, -1, 50, r.onionAfter < 0 ? "+=" : "+%d");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("frames ahead (+=: as many as back)");
             ImGui::SameLine(0, 2);
-            ImGui::SetNextItemWidth(36);
+            ImGui::SetNextItemWidth(36.0f * theme().uiScale);
             ImGui::DragInt("##onions", &r.onionStep, 0.05f, 1, 25, "x%d");
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("every Nth frame (x2: every other frame)");
             ImGui::SameLine();
         }
         gap();
-        ImGui::SetNextItemWidth(104);
+        ImGui::SetNextItemWidth(104.0f * theme().uiScale);
         static const char* showNames[] = {"points: selected", "points: always"};
         const int shown = std::clamp(app.rotoShowPoints, 0, 1);
         if (kit::beginComboFlat("##showpts", showNames[shown])) {
@@ -3812,7 +3813,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
     auto number = [&](const char* label, const char* key, double def, float lo, float hi, const char* fmt, bool drag = false) {
         row(label);
         float v = (float)params::evalScalar(s.value(key, json(def)), frame, def);
-        ImGui::SetNextItemWidth(220);
+        ImGui::SetNextItemWidth(220.0f * theme().uiScale);
         bool changed = drag ? ImGui::DragFloat((std::string("##") + key).c_str(), &v, 0.25f, lo, hi, fmt)
                             : ImGui::SliderFloat((std::string("##") + key).c_str(), &v, lo, hi, fmt);
         if (ImGui::IsItemActivated()) app.checkpoint();
@@ -3830,7 +3831,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
         if (makesMatte) {
             row("output");
             std::string out = n->params.str("output", paint ? "rgba" : "alpha");
-            ImGui::SetNextItemWidth(110);
+            ImGui::SetNextItemWidth(110.0f * theme().uiScale);
             if (kit::beginComboFlat("##output", out.c_str())) {
                 for (const char* o : {"alpha", "rgba", "rgb"})
                     if (ImGui::Selectable(o, out == o)) setParam("output", o);
@@ -3846,7 +3847,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
             }
             row("clip to");
             std::string clip = n->params.str("clip_to", "no clip");
-            ImGui::SetNextItemWidth(140);
+            ImGui::SetNextItemWidth(140.0f * theme().uiScale);
             if (kit::beginComboFlat("##clipto", clip.c_str())) {
                 for (const char* o : {"no clip", "bbox", "format", "union bbox", "intersection bbox"})
                     if (ImGui::Selectable(o, clip == o)) setParam("clip_to", o);
@@ -3866,18 +3867,18 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
             row("color");
             ImGui::ColorEdit4("##bcol", r.brushColor, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_AlphaBar);
             row("size");
-            ImGui::SetNextItemWidth(220);
+            ImGui::SetNextItemWidth(220.0f * theme().uiScale);
             ImGui::DragFloat("##bsize", &r.brushSize, 0.5f, 1.0f, 2000.0f, "%.0f px");
             row("hardness");
-            ImGui::SetNextItemWidth(220);
+            ImGui::SetNextItemWidth(220.0f * theme().uiScale);
             ImGui::SliderFloat("##bhard", &r.brushHardness, 0.0f, 1.0f, "%.2f");
             row("opacity");
-            ImGui::SetNextItemWidth(220);
+            ImGui::SetNextItemWidth(220.0f * theme().uiScale);
             ImGui::SliderFloat("##bop", &r.brushOpacity, 0.0f, 1.0f, "%.2f");
             row("lifetime");
             int life = r.paintSingleFrame ? 1 : 0;
             const char* lifes[] = {"all frames", "this frame only"};
-            ImGui::SetNextItemWidth(150);
+            ImGui::SetNextItemWidth(150.0f * theme().uiScale);
             if (ImGui::Combo("##blife", &life, lifes, 2)) r.paintSingleFrame = life == 1;
             if (r.cloneOffsetSet) {
                 row("clone offset");
@@ -3911,14 +3912,14 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
             row("feather falloff");
             {
                 float v = (float)params::evalScalar(s.value("falloff", json(1.0)), frame, 1.0);
-                ImGui::SetNextItemWidth(150);
+                ImGui::SetNextItemWidth(150.0f * theme().uiScale);
                 const bool ch = ImGui::SliderFloat("##falloff", &v, 0.1f, 4, "%.2f");
                 if (ImGui::IsItemActivated()) app.checkpoint();
                 if (ch) itemSet("falloff", v);
                 reset("falloff");
                 ImGui::SameLine();
                 const std::string ft = s.value("feather_type", std::string("smooth"));
-                ImGui::SetNextItemWidth(82);
+                ImGui::SetNextItemWidth(82.0f * theme().uiScale);
                 if (kit::beginComboFlat("##ftype", ft.c_str())) {
                     for (const char* o : {"linear", "smooth", "smooth0", "smooth1"})
                         if (ImGui::Selectable(o, ft == o)) {
@@ -4017,7 +4018,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
         auto field2 = [&](const char* label, const char* key, double def, float speed) {
             row(label);
             float v[2] = {(float)val(key, 0, def), (float)val(key, 1, def)};
-            ImGui::SetNextItemWidth(220);
+            ImGui::SetNextItemWidth(220.0f * theme().uiScale);
             bool ch = ImGui::DragFloat2((std::string("##t") + key).c_str(), v, speed, 0, 0, "%.3g");
             if (ImGui::IsItemActivated()) app.checkpoint();
             if (ch) {
@@ -4039,7 +4040,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
         row("rotate");
         {
             float v = (float)val("rotate", -1, 0.0);
-            ImGui::SetNextItemWidth(220);
+            ImGui::SetNextItemWidth(220.0f * theme().uiScale);
             bool ch = ImGui::DragFloat("##trot", &v, 0.25f, 0, 0, "%.2f deg");
             if (ImGui::IsItemActivated()) app.checkpoint();
             if (ch) {
@@ -4121,7 +4122,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
     if (section == 2) {  // motion blur: the node's, and the selected shapes' part in it
         row("motion blur");
         int mb = (int)n->params.num("motionblur", frame, 0);
-        ImGui::SetNextItemWidth(110);
+        ImGui::SetNextItemWidth(110.0f * theme().uiScale);
         static int mbEdit = 0;
         if (ImGui::GetActiveID() != ImGui::GetID("##mb")) mbEdit = mb;
         ImGui::SliderInt("##mb", &mbEdit, 0, 32, mbEdit == 0 ? "off" : "%d samples");
@@ -4130,7 +4131,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Samples across the shutter for moving shapes (0 = off)");
         row("shutter");
         float sh = (float)n->params.num("shutter", frame, 0.5);
-        ImGui::SetNextItemWidth(110);
+        ImGui::SetNextItemWidth(110.0f * theme().uiScale);
         ImGui::DragFloat("##shutter", &sh, 0.01f, 0.0f, 4.0f, "%.2f");
         if (ImGui::IsItemActivated()) app.checkpoint();
         if (ImGui::IsItemEdited()) {
@@ -4142,7 +4143,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
         reset("shutter", true);
         row("shutter offset");
         std::string off = n->params.str("shutter_offset", "centred");
-        ImGui::SetNextItemWidth(110);
+        ImGui::SetNextItemWidth(110.0f * theme().uiScale);
         if (kit::beginComboFlat("##shoff", off.c_str())) {
             for (const char* o : {"centred", "start", "end"})
                 if (ImGui::Selectable(o, off == o)) setParam("shutter_offset", o);
@@ -4223,7 +4224,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
             row("blend");
             {
                 std::string b = s.value("blend", std::string("over"));
-                ImGui::SetNextItemWidth(120);
+                ImGui::SetNextItemWidth(120.0f * theme().uiScale);
                 if (kit::beginComboFlat("##blend", b.c_str())) {
                     for (const char* o : blendModes(n))
                         if (ImGui::Selectable(o, b == o)) {
@@ -4263,7 +4264,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
         for (int i = 0; i < 5; ++i)
             if (type == types[i]) cur = i;
         row("type");
-        ImGui::SetNextItemWidth(150);
+        ImGui::SetNextItemWidth(150.0f * theme().uiScale);
         if (ImGui::Combo("##ltype", &cur, labels, 5)) {
             app.checkpoint();
             std::string nt = types[cur];
@@ -4279,7 +4280,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
         if (type != "all") {
             row("frames");
             int se[2] = {(int)l.value("start", frame), (int)l.value("end", frame)};
-            ImGui::SetNextItemWidth(150);
+            ImGui::SetNextItemWidth(150.0f * theme().uiScale);
             ImGui::InputInt2("##lse", se);
             if (ImGui::IsItemDeactivatedAfterEdit()) {
                 app.checkpoint();
@@ -4309,7 +4310,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
             row("follow");
         // Match-move from a Tracker: bake its transform (relative to this frame) into keys.
         row("");
-        ImGui::SetNextItemWidth(220);
+        ImGui::SetNextItemWidth(220.0f * theme().uiScale);
         if (kit::beginComboFlat("##fromtracker", "match-move from tracker...")) {
             bool any = false;
             for (auto& node : app.comp->nodes) {
@@ -4401,7 +4402,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
         else {
             row("brush");
             const std::string tool = s.value("tool", std::string("paint"));
-            ImGui::SetNextItemWidth(120);
+            ImGui::SetNextItemWidth(120.0f * theme().uiScale);
             if (kit::beginComboFlat("##stool", tool.c_str())) {
                 for (const char* o : {"paint", "eraser", "clone", "reveal", "repair", "blur", "sharpen", "smear", "dodge", "burn"})
                     if (ImGui::Selectable(o, tool == o)) {
@@ -4450,7 +4451,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
                 float wo[2] = {0, 1};
                 if (s.contains("write_on") && s["write_on"].is_array() && s["write_on"].size() == 2)
                     wo[0] = s["write_on"][0].get<float>(), wo[1] = s["write_on"][1].get<float>();
-                ImGui::SetNextItemWidth(220);
+                ImGui::SetNextItemWidth(220.0f * theme().uiScale);
                 const bool ch = ImGui::DragFloat2("##wo", wo, 0.005f, 0, 1, "%.3f");
                 if (ImGui::IsItemActivated()) app.checkpoint();
                 if (ch) itemSet("write_on", json::array({std::clamp(wo[0], 0.0f, 1.0f), std::clamp(std::max(wo[0], wo[1]), 0.0f, 1.0f)}));
@@ -4481,7 +4482,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
         else {
             row("source");
             const std::string src = s.value("source", std::string(tool == "reveal" ? "bg1" : "bg"));
-            ImGui::SetNextItemWidth(90);
+            ImGui::SetNextItemWidth(90.0f * theme().uiScale);
             if (kit::beginComboFlat("##csource", src.c_str())) {
                 for (const char* o : {"fg", "bg", "bg1"})
                     if (ImGui::Selectable(o, src == o)) {
@@ -4493,14 +4494,14 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
             reset("source");
             row("time offset");
             int to = (int)s.value("time_offset", 0.0);
-            ImGui::SetNextItemWidth(90);
+            ImGui::SetNextItemWidth(90.0f * theme().uiScale);
             const bool ch = ImGui::DragInt("##ctoff", &to, 0.1f);
             if (ImGui::IsItemActivated()) app.checkpoint();
             if (ch) itemSet("time_offset", to);
             reset("time_offset");
             ImGui::SameLine();
             const std::string mode = s.value("time_mode", std::string("relative"));
-            ImGui::SetNextItemWidth(90);
+            ImGui::SetNextItemWidth(90.0f * theme().uiScale);
             if (kit::beginComboFlat("##ctmode", mode.c_str())) {
                 for (const char* o : {"relative", "absolute"})
                     if (ImGui::Selectable(o, mode == o)) {
@@ -4528,7 +4529,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
                 float off[2] = {0, 0};
                 if (s.contains("offset") && s["offset"].is_array() && s["offset"].size() == 2)
                     off[0] = s["offset"][0].get<float>(), off[1] = s["offset"][1].get<float>();
-                ImGui::SetNextItemWidth(220);
+                ImGui::SetNextItemWidth(220.0f * theme().uiScale);
                 const bool c2 = ImGui::DragFloat2("##coff", off, 0.5f);
                 if (ImGui::IsItemActivated()) app.checkpoint();
                 if (c2) itemSet("offset", json::array({off[0], off[1]}));
@@ -4550,7 +4551,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
             row("blur type");
             {
                 const std::string bt = s.value("blur_type", std::string("centred"));
-                ImGui::SetNextItemWidth(120);
+                ImGui::SetNextItemWidth(120.0f * theme().uiScale);
                 if (kit::beginComboFlat("##btype", bt.c_str())) {
                     for (const char* o : {"centred", "inner", "outer"})
                         if (ImGui::Selectable(o, bt == o)) {
@@ -4566,7 +4567,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
             row("channel");
             {
                 const std::string ch = s.value("channel", std::string());
-                ImGui::SetNextItemWidth(120);
+                ImGui::SetNextItemWidth(120.0f * theme().uiScale);
                 if (kit::beginComboFlat("##chan", ch.empty() ? "output" : ch.c_str())) {
                     for (const char* o : {"", "R", "G", "B", "A"})
                         if (ImGui::Selectable(*o ? o : "output", ch == o)) {
@@ -4602,7 +4603,7 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
             const bool has = groups.contains(key) && !groups[key].empty();
             if (g > 1) ImGui::SameLine(0, 3);
             ImGui::PushStyleColor(ImGuiCol_Button, ImGui::ColorConvertU32ToFloat4(has ? theme().segmentOn : theme().segment));
-            const bool click = ImGui::Button((key + "##pg").c_str(), ImVec2(26, 0));
+            const bool click = ImGui::Button((key + "##pg").c_str(), ImVec2(26 * theme().uiScale, 0));
             ImGui::PopStyleColor();
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip(has ? "Click: select group %s (%zu points). Ctrl+click: save the selection here instead" : "Ctrl+click: save the selected points as group %s", key.c_str(),

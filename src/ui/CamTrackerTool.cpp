@@ -395,7 +395,7 @@ void drawCamTrackerPanel(App& app, UiState& ui, Node* n) {
         const int stored = (int)std::lround(n->params.num(key, 0, def));
         auto it = editing.find(ek);
         int v = it != editing.end() ? it->second : stored;
-        ImGui::SetNextItemWidth(170);
+        ImGui::SetNextItemWidth(170.0f * theme().uiScale);
         ImGui::SliderInt(id, &v, lo, hi, "%d", logScale ? ImGuiSliderFlags_Logarithmic : 0);
         if (ImGui::IsItemActive()) editing[ek] = v;
         if (ImGui::IsItemDeactivated()) {
@@ -456,7 +456,7 @@ void drawCamTrackerPanel(App& app, UiState& ui, Node* n) {
     ImGui::EndDisabled();
     if (busy && ts.node == name) {
         ImGui::SameLine();
-        ImGui::ProgressBar(ts.total ? (float)ts.done / ts.total : 0.0f, ImVec2(120, 0));
+        ImGui::ProgressBar(ts.total ? (float)ts.done / ts.total : 0.0f, ImVec2(120 * theme().uiScale, 0));
         row("");
         ImGui::TextDisabled("%s", ts.label.c_str());
     }
@@ -489,7 +489,7 @@ void drawCamTrackerPanel(App& app, UiState& ui, Node* n) {
         double cur = n->params.num("haperture", 0, 24.576);
         char preview[64];
         std::snprintf(preview, sizeof(preview), "%.4g mm wide", cur);
-        ImGui::SetNextItemWidth(170);
+        ImGui::SetNextItemWidth(170.0f * theme().uiScale);
         if (kit::beginComboFlat("##fb", preview)) {
             for (auto& f : fbs)
                 if (ImGui::Selectable(f.name, std::fabs(f.w - cur) < 1e-6)) setParam("haperture", f.w);
@@ -532,7 +532,7 @@ void drawCamTrackerPanel(App& app, UiState& ui, Node* n) {
         row("");
         ImGui::Text("%zu frames (%d - %d), %zu points", sol->cams.size(), first, last, sol->points.size());
         row("delete tracks");
-        ImGui::SetNextItemWidth(70);
+        ImGui::SetNextItemWidth(70.0f * theme().uiScale);
         ImGui::InputFloat("##delerr", &st.deleteError, 0, 0, "%.2f");
         ImGui::SameLine();
         if (ImGui::Button("over this error")) {
@@ -608,7 +608,7 @@ void drawCamTrackerPanel(App& app, UiState& ui, Node* n) {
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("3+ points on the floor: their plane becomes y = 0");
     ImGui::EndDisabled();
     row("scale");
-    ImGui::SetNextItemWidth(70);
+    ImGui::SetNextItemWidth(70.0f * theme().uiScale);
     ImGui::InputFloat("##dist", &st.scaleDistance, 0, 0, "%.3g");
     ImGui::SameLine();
     ImGui::BeginDisabled(sel.size() != 2);
@@ -646,7 +646,7 @@ void drawCamTrackerPanel(App& app, UiState& ui, Node* n) {
         cR = ImGui::DragFloat3("##scrot", r, 0.2f, 0, 0, "%.2f");
         track();
         row("uniform scale");
-        ImGui::SetNextItemWidth(120);
+        ImGui::SetNextItemWidth(120.0f * theme().uiScale);
         cS = ImGui::DragFloat("##scsc", &k, 0.005f, 1e-4f, 1e6f, "%.4f", ImGuiSliderFlags_Logarithmic);
         track();
         if (cT || cR || cS) {
@@ -802,7 +802,7 @@ void drawCamTrackerPanel(App& app, UiState& ui, Node* n) {
         for (auto& m : app.comp->nodes)
             if (m->type == "Tracker") trackers.push_back(m->name);
         if (st.importFrom.empty() || !app.node(st.importFrom)) st.importFrom = trackers.empty() ? "" : trackers.front();
-        ImGui::SetNextItemWidth(120);
+        ImGui::SetNextItemWidth(120.0f * theme().uiScale);
         if (kit::beginComboFlat("##ctrk", st.importFrom.empty() ? "no Tracker" : st.importFrom.c_str())) {
             for (auto& t : trackers)
                 if (ImGui::Selectable(t.c_str(), t == st.importFrom)) st.importFrom = t;

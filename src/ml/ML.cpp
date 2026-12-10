@@ -326,6 +326,35 @@ bool repairVenv(const fs::path& venv, const fs::path& pyRoot) {
 
 }  // namespace
 
+// Why an environment can't start: its pyvenv.cfg names a Python that isn't on this machine (and
+// <ml home>/python has none to point it at). "" when it looks fine. An ML home set up by an older
+// Welder keeps Python in the user profile, so a copy of it on an offline machine has none (#81).
+static std::string missingBasePython(const fs::path& venv) {
+    std::string cfg;
+    if (!readFile(S(venv / "pyvenv.cfg"), cfg)) return "";
+    std::stringstream in(cfg);
+    std::string home;
+    for (std::string line; std::getline(in, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("home", 0) != 0) continue;
+        auto eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        home = line.substr(eq + 1);
+        while (!home.empty() && (home.front() == ' ' || home.front() == '\t')) home.erase(home.begin());
+        while (!home.empty() && (home.back() == ' ' || home.back() == '\t')) home.pop_back();
+    }
+    if (home.empty()) return "";
+    std::error_code ec;
+#ifdef _WIN32
+    if (fs::exists(P(home) / "python.exe", ec)) return "";
+#else
+    if (fs::is_directory(P(home), ec)) return "";
+#endif
+    return "the ML environment's Python isn't on this machine (it was at " + home +
+           "). The ML home was set up by an older Welder, which kept Python in your user profile. On the machine with "
+           "internet, run Set up ML once more with this version (it moves Python into the ML home), then copy the ML home again.";
+}
+
 int repairEnvironments() {
     const fs::path h = P(home());
     static std::mutex m;
@@ -468,6 +497,19 @@ std::string findFile(const fs::path& dir, const std::string& rel) {
     }
     return "";
 }
+// A model folder a download is still filling, or that one left half done: Welder's .downloading
+// marker, or Hugging Face's *.incomplete files. A Diffusers snapshot's small index files arrive first
+// and alone made a 20 GB model look installed seconds into its download (#152).
+bool downloadUnfinished(const fs::path& d) {
+    std::error_code ec;
+    if (fs::exists(d / ".downloading", ec)) return true;
+    const fs::path part = d / ".cache" / "huggingface" / "download";
+    if (!fs::is_directory(part, ec)) return false;
+    for (auto it = fs::recursive_directory_iterator(part, fs::directory_options::skip_permission_denied, ec);
+         !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+        if (it->path().extension() == ".incomplete") return true;
+    return false;
+}
 }  // namespace
 
 std::string findModel(const std::string& id) {
@@ -478,6 +520,7 @@ std::string findModel(const std::string& id) {
         fs::path d = P(base) / P(id);
         if (!fs::is_directory(d, ec)) continue;
         if (fs::exists(d / ".complete", ec)) return S(d);
+        if (downloadUnfinished(d)) continue;  // still downloading, or a download left half done (#152)
         if (info.value("snapshot", false)) {  // a Hugging Face model folder: config.json, or a Diffusers index
             auto marked = [&](const fs::path& x) {
                 return fs::exists(x / "config.json", ec) || fs::exists(x / "model_index.json", ec) ||
@@ -635,6 +678,10 @@ bool launchWorker(std::string* err) {
     }
     std::string h = home();
     std::error_code ec;
+    if (std::string why = missingBasePython(P(h) / "venv"); !why.empty()) {  // (#81: nothing happened, and nothing said why)
+        if (err) *err = why;
+        return false;
+    }
     fs::create_directories(P(h), ec);
     writeModelDirs();
     gLastLaunch = nowSeconds();

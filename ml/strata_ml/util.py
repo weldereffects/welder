@@ -170,6 +170,19 @@ def offline(home=None):
     return bool(home) and os.path.exists(os.path.join(home, "offline"))
 
 
+def apply_hf_token(home):
+    """The HF token set in Welder (<home>/hf_token), for every Hugging Face call a task makes: a FLUX 3
+    part fetched while loading was asked for without it, and a gated repository refused it with 401
+    (#152). Called for every job, so a token pasted after the worker started counts too."""
+    try:
+        with open(os.path.join(home, "hf_token"), encoding="utf-8") as f:
+            tok = f.read().strip()
+    except OSError:
+        return
+    if tok:
+        os.environ["HF_TOKEN"] = tok
+
+
 def setup_environment(home):
     """Environment for the worker and everything it starts, so caches stay in the ML home (a copied ML
     home brings them along) and offline mode stops Hugging Face and torch.hub going to the network."""
@@ -177,6 +190,7 @@ def setup_environment(home):
     os.environ.setdefault("TORCH_HOME", os.path.join(home, "torch"))
     os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
     _adopt_torch_hub_cache(os.environ["TORCH_HOME"])
+    apply_hf_token(home)
     if offline(home):
         os.environ["STRATA_ML_OFFLINE"] = "1"
         os.environ["HF_HUB_OFFLINE"] = "1"
@@ -242,6 +256,18 @@ def find_file(folder, rel):
     return None
 
 
+def download_unfinished(d):
+    """True for a model folder that a download is still filling (or that one left half done): Welder's
+    .downloading marker, or Hugging Face's own *.incomplete files."""
+    if os.path.exists(os.path.join(d, ".downloading")):
+        return True
+    part = os.path.join(d, ".cache", "huggingface", "download")
+    for root, _, files in os.walk(part):
+        if any(n.endswith(".incomplete") for n in files):
+            return True
+    return False
+
+
 def find_model(home, model_id):
     """The folder of an installed model, or None. Ready: a finished download (.complete), every file
     models.json lists (found by name at any depth), or config.json for whole-repository models."""
@@ -253,6 +279,8 @@ def find_model(home, model_id):
             continue
         if os.path.exists(os.path.join(d, ".complete")):
             return d
+        if download_unfinished(d):  # a download that was started here and hasn't finished (#152)
+            continue
         if info.get("snapshot"):
             # config.json (a transformers model), or a Diffusers index (ImageGen's FLUX folders)
             marks = ("config.json", "model_index.json", "modular_model_index.json")

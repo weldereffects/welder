@@ -284,7 +284,7 @@ void viewerProcessCombo(App& app) {
     auto& pr = app.comp->project;
     std::string d = pr.viewerDisplay.empty() ? color::defaultDisplay(cfg) : pr.viewerDisplay;
     std::string view = storedView(cfg, d, pr.viewerView);
-    ImGui::SetNextItemWidth(130);
+    ImGui::SetNextItemWidth(130.0f * theme().uiScale);
     if (ImGui::BeginCombo("##viewproc", view.c_str(), ImGuiComboFlags_HeightLarge)) {
         auto set = [&](const std::string& dd, const std::string& vv) {
             app.edit([dd, vv](Comp& c) {
@@ -427,7 +427,7 @@ static void pipeCombos(App& app, Node* vn, int aPipe, int bPipe, ViewerState& v)
     const std::string vname = vn->name;
     auto list = [&](const char* id, int cur, bool isB) {
         std::string label = (isB ? "B: " : "A: ") + (cur < 0 ? std::string("none") : pipeLabel(vn, cur));
-        ImGui::SetNextItemWidth(isB ? 100 : 130);
+        ImGui::SetNextItemWidth((isB ? 100.0f : 130.0f) * theme().uiScale);
         if (ImGui::BeginCombo(id, label.c_str(), ImGuiComboFlags_HeightLarge)) {
             if (isB && ImGui::Selectable("none", cur < 0)) app.setViewerParam(vname, "b_pipe", -1);
             for (int k = 1; k <= 10; ++k) {
@@ -455,7 +455,7 @@ static void pipeCombos(App& app, Node* vn, int aPipe, int bPipe, ViewerState& v)
     ImGui::SameLine(0, 4);
     static const char* modes[] = {"off", "wipe", "over", "under", "minus", "difference", "side by side", "above / below"};
     const std::string cur = vn->params.str("compare", "off");
-    ImGui::SetNextItemWidth(84);
+    ImGui::SetNextItemWidth(84.0f * theme().uiScale);
     if (ImGui::BeginCombo("##cmpmode", cur.c_str())) {
         for (const char* m : modes)
             if (ImGui::Selectable(m, cur == m)) {
@@ -477,7 +477,7 @@ static void pipeCombos(App& app, Node* vn, int aPipe, int bPipe, ViewerState& v)
     if (cur == "wipe") {
         ImGui::SameLine(0, 4);
         float mix = (float)vn->params.num("wipe_mix", 0, 1);
-        ImGui::SetNextItemWidth(60);
+        ImGui::SetNextItemWidth(60.0f * theme().uiScale);
         if (ImGui::SliderFloat("##wmix", &mix, 0, 1, "mix %.2f")) app.setViewerParam(vname, "wipe_mix", mix);
     }
     if (cur != "off" && bPipe >= 0) {
@@ -663,7 +663,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     };
     auto channelsSeg = [&] {
         segBegin();  // channels
-        ImGui::SetNextItemWidth(76);
+        ImGui::SetNextItemWidth(76.0f * theme().uiScale);
         if (ImGui::BeginCombo("##layer", v.layer.c_str())) {
             for (auto& l : v.layers)
                 if (ImGui::Selectable(l.c_str(), l == v.layer)) {
@@ -708,13 +708,13 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
             ImGui::AlignTextToFramePadding();
             ImGui::TextDisabled(" f/stop");
             ImGui::SameLine(0, 4);
-            ImGui::SetNextItemWidth(52);
+            ImGui::SetNextItemWidth(52.0f * theme().uiScale);
             resettingDrag("##fstop", &v.fstop, 0.05f, -10.0f, 10.0f, v.fstop == 0 ? "0" : "%+.1f", 0.0f);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Exposure in stops (double-click: 0, Ctrl+click: type a value)");
             ImGui::SameLine(0, 8);
             ImGui::TextDisabled("gamma");
             ImGui::SameLine(0, 4);
-            ImGui::SetNextItemWidth(52);
+            ImGui::SetNextItemWidth(52.0f * theme().uiScale);
             resettingDrag("##gamma", &v.gamma, 0.01f, 0.2f, 4.0f, "%.2f", 1.0f);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Gamma (double-click: 1, Ctrl+click: type a value)");
             ImGui::SameLine(0, 6);
@@ -788,7 +788,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
             std::string cur = "proxy off";
             for (int i = 0; i < 3; ++i)
                 if (pr.proxyMode && std::fabs(pr.proxyScale - scales[i]) < 1e-6) cur = std::string("proxy ") + names[i];
-            ImGui::SetNextItemWidth(ImGui::CalcTextSize("proxy off").x + ImGui::GetFrameHeight() + 8);
+            ImGui::SetNextItemWidth(ImGui::CalcTextSize("proxy off").x + ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2 + 2);  // (room for the padding at any UI scale, #188)
             if (ImGui::BeginCombo("##proxy", cur.c_str())) {
                 if (ImGui::Selectable("off", !pr.proxyMode)) app.edit([](Comp& c) { c.project.proxyMode = false; });
                 for (int i = 0; i < 3; ++i)
@@ -842,7 +842,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     };
     auto followCombo = [&] {
         {  // follow a Tracker: stabilised viewing (the picture still renders as it is)
-            ImGui::SetNextItemWidth(v.follow.empty() ? 70 : 120);
+            ImGui::SetNextItemWidth(ImGui::CalcTextSize(v.follow.empty() ? "follow" : "follow Tracker10").x + ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2 + 2);
             const std::string cur = v.follow.empty() ? "follow" : "follow " + v.follow;
             if (ImGui::BeginCombo("##follow", cur.c_str(), ImGuiComboFlags_HeightLarge)) {
                 if (ImGui::Selectable("off", v.follow.empty())) v.follow.clear();
@@ -870,7 +870,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
             char zl[32];
             std::snprintf(zl, sizeof zl, "%d%%", (int)std::lround(v.zoom * 100));
             ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0, 0, 0, 0));
-            ImGui::SetNextItemWidth(ImGui::CalcTextSize("0000%").x + ImGui::GetFrameHeight() + 6);
+            ImGui::SetNextItemWidth(ImGui::CalcTextSize("0000%").x + ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2 + 2);
             if (ImGui::BeginCombo("##zoom", zl)) {
                 static const int levels[] = {800, 400, 300, 200, 100, 75, 50, 33, 25, 10};
                 for (int z : levels) {
@@ -1391,11 +1391,11 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     if (ImGui::BeginPopup("viewer_settings")) {
         ImGui::TextDisabled("Viewer settings");
         ImGui::Separator();
-        ImGui::SetNextItemWidth(160);
+        ImGui::SetNextItemWidth(160.0f * theme().uiScale);
         ImGui::SliderFloat("f/stop", &v.fstop, -6.0f, 6.0f, "%.1f");
-        ImGui::SetNextItemWidth(160);
+        ImGui::SetNextItemWidth(160.0f * theme().uiScale);
         ImGui::SliderFloat("gamma", &v.gamma, 0.2f, 4.0f, "%.2f");
-        ImGui::SetNextItemWidth(160);
+        ImGui::SetNextItemWidth(160.0f * theme().uiScale);
         ImGui::SliderFloat("saturation", &v.saturation, 0.0f, 2.0f, "%.2f");
         ImGui::Checkbox("full resolution (no automatic downscale)", &v.fullRes);
         ImGui::Checkbox("overlays (shapes, handles, format, bbox)  [Q]", &v.overlays);

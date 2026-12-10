@@ -13,6 +13,7 @@
 #include <cmath>
 #include <limits>
 #include <chrono>
+#include <list>
 #include <memory>
 #include <mutex>
 
@@ -1293,7 +1294,18 @@ public:
         bool anyMoving = false;
         for (auto& s : items()) anyMoving = anyMoving || (!roto::isStroke(s) && !roto::isLayer(s));
         if (times.size() <= 1 || !anyMoving) {
-            composite(a, out, bg.get(), bg1.get(), a.frame);
+            // Painting: the tile as it was before the newest strokes, when it was drawn, and only
+            // the new strokes painted on it (#166). Redrawing every stroke for every tile after each
+            // stroke made the pause after a stroke longer the more there were.
+            const auto fl = frameList(a.engine, a.frame);
+            uint64_t base = hashCombine(hashCombine(a.engine.hash(input(0), a.frame), input(1) ? a.engine.hash(input(1), a.frame) : 0x51),
+                                        hashBytes(&R, sizeof R, hashBytes(&a.frame, sizeof a.frame, hashBytes(&sc, sizeof sc))));
+            for (const auto& ch : out.channels) base = hashString(ch, base);
+            const size_t n = fl->shown.size();
+            size_t from = 0;
+            if (ImagePtr prev = fl->keepTiles ? tileBefore(base, *fl, from) : nullptr) out.copyFrom(*prev);
+            composite(a, out, bg.get(), bg1.get(), a.frame, (size_t)-1, from);
+            if (fl->keepTiles) keepTile(base, fl->underEnd, n, out);
         } else {
             // Motion blur: average whole composites over the shutter.
             Image base(out.bounds, out.channels);
@@ -1390,11 +1402,90 @@ private:
     };
     struct FrameList {
         uint64_t key = 0;
+        // per item: a hash of everything drawn under it on this frame (the node's other settings and
+        // the items before it), so the painted picture under a stroke is recognised after more strokes
+        // are added on top
+        std::vector<uint64_t> under;
+        uint64_t underEnd = 0;     // the same after the last item
+        size_t lastNonStroke = 0;
+        bool keepTiles = true;     // false: an expression somewhere, so the hashes above don't say it all  // one past the last shape or layer shown (a stroke is nobody's parent)
         std::vector<char> shown;               // per item
         std::vector<std::unique_ptr<StrokeDraw>> strokes;  // per item (strokes only)
     };
     mutable std::mutex listM_;
     mutable std::vector<std::shared_ptr<const FrameList>> lists_;  // a few recent frames
+
+    // The painted picture under each clone-from-fg stroke, over that stroke's whole source area.
+    // Without it every tile re-painted every stroke under the clone, and each clone under it did
+    // the same again for its own source: the work doubled with each clone stroke, so the pause
+    // after a stroke grew and grew (#166). Kept by what is under the stroke, so a new stroke on
+    // top reuses all of them.
+    struct FgSlot {
+        std::mutex m;
+        ImagePtr img;
+    };
+    mutable std::mutex fgM_;
+    mutable std::list<std::pair<uint64_t, std::shared_ptr<FgSlot>>> fg_;
+    // Finished tiles before post-processing, by tile (base: region, inputs, channels) and by what was
+    // drawn on them (the hash of the items, and how many). See render().
+    struct KeptTile {
+        uint64_t base = 0, items = 0;
+        size_t count = 0;
+        ImagePtr img;
+    };
+    mutable std::mutex tilesM_;
+    mutable std::list<KeptTile> tiles_;
+    mutable size_t tileBytes_ = 0;
+    // The newest kept tile that this frame's items only add strokes to: `from` is where to go on.
+    ImagePtr tileBefore(uint64_t base, const FrameList& fl, size_t& from) const {
+        std::lock_guard<std::mutex> l(tilesM_);
+        for (auto it = tiles_.begin(); it != tiles_.end(); ++it) {
+            if (it->base != base || it->count > fl.shown.size() || it->count < fl.lastNonStroke) continue;
+            const uint64_t h = it->count == fl.shown.size() ? fl.underEnd : fl.under[it->count];
+            if (h != it->items) continue;
+            from = it->count;
+            tiles_.splice(tiles_.begin(), tiles_, it);
+            return tiles_.front().img;
+        }
+        return nullptr;
+    }
+    void keepTile(uint64_t base, uint64_t items, size_t count, const Image& img) const {
+        auto copy = std::make_shared<Image>(img);
+        std::lock_guard<std::mutex> l(tilesM_);
+        for (auto it = tiles_.begin(); it != tiles_.end(); ++it)
+            if (it->base == base) {  // one per tile: the newest
+                tileBytes_ -= it->img->bytes();
+                tiles_.erase(it);
+                break;
+            }
+        tileBytes_ += copy->bytes();
+        tiles_.push_front({base, items, count, copy});
+        while (tileBytes_ > (size_t(512) << 20) && tiles_.size() > 1) {
+            tileBytes_ -= tiles_.back().img->bytes();
+            tiles_.pop_back();
+        }
+    }
+
+    std::shared_ptr<FgSlot> fgSlot(uint64_t key) const {
+        std::lock_guard<std::mutex> l(fgM_);
+        for (auto it = fg_.begin(); it != fg_.end(); ++it)
+            if (it->first == key) {
+                fg_.splice(fg_.begin(), fg_, it);
+                return it->second;
+            }
+        fg_.emplace_front(key, std::make_shared<FgSlot>());
+        // keep about 1.5 GB of them (each is one stroke's source area), at least the newest 8
+        size_t bytes = 0, n = 0;
+        for (auto it = fg_.begin(); it != fg_.end();) {
+            const size_t b = it->second->img ? it->second->img->bytes() : 0;
+            if (n >= 8 && bytes + b > (size_t(1536) << 20)) {
+                it = fg_.erase(it);
+                continue;
+            }
+            bytes += b, ++n, ++it;
+        }
+        return fg_.front().second;
+    }
 
     std::shared_ptr<const FrameList> frameList(Engine& e, double frame) const {
         const double sc = e.scale();
@@ -1409,9 +1500,24 @@ private:
         const json& its = items();
         fl->shown.resize(its.size(), 0);
         fl->strokes.resize(its.size());
+        fl->under.resize(its.size(), 0);
+        uint64_t uh = hashBytes(&sc, sizeof sc, hashBytes(&frame, sizeof frame));
+        for (auto& [k, v] : params.data.items())
+            if (k != "shapes") {
+                const std::string d = v.dump();
+                if (d.find("\"expr\"") != std::string::npos) fl->keepTiles = false;
+                uh = hashString(d, hashString(k, uh));
+            }
         for (size_t i = 0; i < its.size(); ++i) {
             const json& it = its[i];
+            fl->under[i] = uh;
+            if (!roto::isStroke(it)) fl->lastNonStroke = i + 1;
             if (!roto::shown(its, it, frame)) continue;
+            {
+                const std::string dump = it.dump();
+                if (dump.find("\"expr\"") != std::string::npos) fl->keepTiles = false;  // (it may follow another node)
+                uh = hashString(dump, hashCombine(uh, i));
+            }
             fl->shown[i] = 1;
             if (!roto::isStroke(it)) continue;
             auto d = std::make_unique<StrokeDraw>();
@@ -1426,6 +1532,7 @@ private:
                              (int)std::ceil((y2 + reach) * sc) + 1);
             fl->strokes[i] = std::move(d);
         }
+        fl->underEnd = uh;
         std::lock_guard<std::mutex> l(listM_);
         lists_.insert(lists_.begin(), fl);
         if (lists_.size() > 8) lists_.pop_back();
@@ -1435,7 +1542,9 @@ private:
     // Draw every item over `img` (which holds the background already).
     // Shapes are evaluated at `t` (a motion-blur sample); lifetimes and strokes use the frame.
     // upto: only the items before this one (a clone from the painted picture under a stroke).
-    void composite(RenderArgs& a, Image& img, const Image* bg, const Image* bg1, double t, size_t upto = (size_t)-1) const {
+    // from: start at this item (`img` already has the ones before it, from tileBefore).
+    void composite(RenderArgs& a, Image& img, const Image* bg, const Image* bg1, double t, size_t upto = (size_t)-1,
+                   size_t from = 0) const {
         const double sc = a.engine.scale();
         const Box& R = a.region;
         const int nch = img.nch(), W = R.width();
@@ -1448,7 +1557,7 @@ private:
         const int iA = img.ch("A"), iR = img.ch("R"), iG = img.ch("G"), iB = img.ch("B");
         std::vector<float> cov;
         const auto fl = frameList(a.engine, a.frame);
-        for (size_t idx = 0; idx < items().size() && idx < upto; ++idx) {
+        for (size_t idx = from; idx < items().size() && idx < upto; ++idx) {
             if (idx >= fl->shown.size() || !fl->shown[idx]) continue;
             const json& s = items()[idx];
             if (fl->strokes[idx] && fl->strokes[idx]->box.intersect(R).empty()) continue;  // a stroke nowhere near this tile
@@ -1755,15 +1864,36 @@ private:
                 }
                 const Box need((int)std::floor(bx1) - 2, (int)std::floor(by1) - 2, (int)std::ceil(bx2) + 2, (int)std::ceil(by2) + 2);
                 if (cs.fg) {  // the painted picture over the source region: the input, then the items under this one
-                    RenderArgs a2{a.engine, cs.time, need};
-                    ImagePtr b0 = a.fetch(cs.in, need, cs.time);
-                    ImagePtr b1 = paint_ && input(1) ? a.fetch(input(1), need, cs.time) : nullptr;
-                    auto under = std::make_shared<Image>(need, img.channels);
-                    std::vector<float> zero(img.channels.size(), 0.0f);
-                    under->fill(zero.data());
-                    if (b0) under->copyFrom(*b0);
-                    composite(a2, *under, b0.get(), b1.get(), cs.time, idx);
-                    srcImg = under;
+                    // worked out once for the stroke's whole source area and shared by its tiles (and kept)
+                    const auto flSrc = frameList(a.engine, cs.time);
+                    Node* in1 = paint_ ? input(1) : nullptr;
+                    uint64_t key = idx < flSrc->under.size() ? flSrc->under[idx] : hashCombine(0xf9, idx);
+                    key = hashCombine(hashCombine(key, a.engine.hash(cs.in, cs.time)), in1 ? a.engine.hash(in1, cs.time) : 0x51);
+                    for (const auto& ch : img.channels) key = hashString(ch, key);
+                    key = hashCombine(key, idx);
+                    auto slot = fgSlot(key);
+                    std::lock_guard<std::mutex> l(slot->m);
+                    if (!slot->img || slot->img->bounds.intersect(need) != need) {
+                        double wx1 = 1e30, wy1 = 1e30, wx2 = -1e30, wy2 = -1e30;
+                        const Box& D = draw.box;
+                        for (auto [qx, qy] : {std::pair<double, double>{D.x1, D.y1}, {D.x2, D.y1}, {D.x1, D.y2}, {D.x2, D.y2}}) {
+                            const double sx = m00 * qx + m01 * qy + mtx, sy = m10 * qx + m11 * qy + mty;
+                            wx1 = std::min(wx1, sx), wy1 = std::min(wy1, sy), wx2 = std::max(wx2, sx), wy2 = std::max(wy2, sy);
+                        }
+                        Box whole((int)std::floor(wx1) - 2, (int)std::floor(wy1) - 2, (int)std::ceil(wx2) + 2, (int)std::ceil(wy2) + 2);
+                        whole = whole.unite(need);
+                        if (slot->img) whole = whole.unite(slot->img->bounds);
+                        RenderArgs a2{a.engine, cs.time, whole};
+                        ImagePtr b0 = a.fetch(cs.in, whole, cs.time);
+                        ImagePtr b1 = in1 ? a.fetch(in1, whole, cs.time) : nullptr;
+                        auto under = std::make_shared<Image>(whole, img.channels);
+                        std::vector<float> zero(img.channels.size(), 0.0f);
+                        under->fill(zero.data());
+                        if (b0) under->copyFrom(*b0);
+                        composite(a2, *under, b0.get(), b1.get(), cs.time, idx);
+                        slot->img = under;
+                    }
+                    srcImg = slot->img;
                 } else if (s.value("align", std::string()) == "flow" && cs.time != a.frame) {
                     // the whole stroke's source region (so tiles share one flow), warped onto this frame
                     double wx1 = 1e30, wy1 = 1e30, wx2 = -1e30, wy2 = -1e30;

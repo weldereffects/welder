@@ -129,7 +129,20 @@ std::vector<Row> listDir(const std::string& dir, bool sequences, bool split, con
     std::map<std::string, SeqGroup> groups;
     std::vector<fs::directory_entry> singles;
     std::error_code ec;
-    for (auto& e : fs::directory_iterator(P(dir), fs::directory_options::skip_permission_denied, ec)) {
+    if (std::string server = netpath::uncServer(dir); !server.empty()) {  // \\NAS: its shares as folders (#184)
+        for (const std::string& share : netpath::listShares(server)) {
+            Row r;
+            r.name = u8(P(share).filename()) + "/";
+            if (r.name == "/") r.name = share + "/";
+            r.path = share + "\\";
+            r.dir = true;
+            rows.push_back(r);
+        }
+        return rows;
+    }
+    std::string listed = dir;  // a share's root lists only with its trailing separator
+    if (netpath::isUncShareRoot(listed) && listed.back() != '\\' && listed.back() != '/') listed += '\\';
+    for (auto& e : fs::directory_iterator(P(listed), fs::directory_options::skip_permission_denied, ec)) {
         std::string name = u8(e.path().filename());
         if (name.empty() || name[0] == '.') continue;
         std::error_code ec2;
@@ -365,8 +378,7 @@ void noteRecent(const std::string& dir) {
 }
 
 void go(FileDialogState& d, const std::string& dir, bool history = true) {
-    std::error_code ec;
-    if (!fs::is_directory(P(dir), ec)) return;
+    if (!netpath::isDirectory(dir)) return;  // (shares and servers too, #184)
     if (history && dir != d.dir) {
         gB.back.push_back(d.dir);
         gB.fwd.clear();
@@ -539,7 +551,16 @@ void drawFileDialog(App& app, UiState& ui) {
         gB.nameBuf[0] = 0;
     }
     ImGui::SameLine();
-    const std::string parent = u8(P(d.dir).parent_path());
+    std::string parent;
+    {
+        std::string cur = d.dir;  // "\\NAS\d\": up goes to \\NAS (its shares), then stops (#184)
+        if (netpath::isUncShareRoot(cur)) {
+            while (cur.size() > 1 && (cur.back() == '\\' || cur.back() == '/')) cur.pop_back();
+            parent = cur.substr(0, cur.find_last_of("\\/"));
+        } else if (netpath::uncServer(cur).empty()) {
+            parent = u8(P(cur).parent_path());
+        }
+    }
     if (toolButton("##up", Tool::Up, !parent.empty() && parent != d.dir, "up a folder (Backspace)")) go(d, parent);
     ImGui::SameLine();
     if (toolButton("##back", Tool::Back, !gB.back.empty(), "back (Alt+Left)")) {
@@ -748,9 +769,9 @@ void drawFileDialog(App& app, UiState& ui) {
         }
         if (enter) {
             std::string t = buf;
-            std::error_code ec;
-            if (fs::is_directory(P(t), ec) && !d.pickDir) go(d, t);
-            else if (fs::is_directory(P(t), ec)) chosen = t;
+            const bool isDir = netpath::isDirectory(t);  // \\NAS and \\NAS\d\ too (#184)
+            if (isDir && !d.pickDir) go(d, t);
+            else if (isDir) chosen = t;
             else chosen = t;  // a file, a sequence pattern, or a new file to save
         }
     }

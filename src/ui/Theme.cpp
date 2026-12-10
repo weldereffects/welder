@@ -25,6 +25,22 @@ ThemeColors& theme() {
     return t;
 }
 
+void nextPopupAtMouse() {
+    ImVec2 p = ImGui::GetMousePos();
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    if (!ImGui::IsMousePosValid(&p)) p = vp->GetCenter();
+    // clamp so a popup about 360 x 140 stays on the monitor the mouse is on
+    for (const ImGuiPlatformMonitor& m : ImGui::GetPlatformIO().Monitors) {
+        if (p.x < m.MainPos.x || p.y < m.MainPos.y || p.x >= m.MainPos.x + m.MainSize.x || p.y >= m.MainPos.y + m.MainSize.y)
+            continue;
+        const float hw = 180 * theme().uiScale, hh = 70 * theme().uiScale;
+        p.x = std::clamp(p.x, m.WorkPos.x + hw, std::max(m.WorkPos.x + hw, m.WorkPos.x + m.WorkSize.x - hw));
+        p.y = std::clamp(p.y, m.WorkPos.y + hh, std::max(m.WorkPos.y + hh, m.WorkPos.y + m.WorkSize.y - hh));
+        break;
+    }
+    ImGui::SetNextWindowPos(p, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+}
+
 const std::vector<std::string>& themeNames() {
     static const std::vector<std::string> n = {"graphite", "forge", "midnight", "neutral", "linux"};
     return n;

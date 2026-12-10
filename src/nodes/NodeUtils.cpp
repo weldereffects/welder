@@ -289,7 +289,10 @@ std::string sequencePatternFor(const std::string& file) {
     std::string stem = fp.stem().string();
     size_t e = stem.size();
     while (e > 0 && std::isdigit((unsigned char)stem[e - 1])) --e;
-    if (e == stem.size() || e == 0 || (stem[e - 1] != '.' && stem[e - 1] != '_')) return file;
+    // Any name ending in a frame number: shot.1001, shot_1001, shot-1001, shot1001, 1001 (#185).
+    // Only a number that other files of the same name share makes a sequence (below).
+    const size_t digits = stem.size() - e;
+    if (digits == 0 || digits > 9) return file;
     std::string pattern = stem.substr(0, e) + std::string(stem.size() - e, '#') + fp.extension().string();
     std::string full = (fp.parent_path() / pattern).generic_string();
     int a = 0, b = 0;

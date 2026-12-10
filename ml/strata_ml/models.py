@@ -187,6 +187,10 @@ def download(ctx, params):
         with open(os.path.join(dest, ".complete"), "w", encoding="utf-8") as f:
             json.dump({"repo": m["repo"], "commit": m.get("code", {}).get("commit"), "time": time.time()}, f)
         return {"message": f"downloaded {m['label']}"}
+    # Marks the folder as mid-download: a snapshot's small index files arrive first, and they alone made
+    # the model look installed (green) seconds into a 20 GB download (#152). Removed once it's complete.
+    with open(os.path.join(dest, ".downloading"), "w", encoding="utf-8") as f:
+        json.dump({"repo": m["repo"], "time": time.time()}, f)
     args = {"repo": m["repo"], "files": m.get("files", []), "snapshot": bool(m.get("snapshot")), "dir": dest, "token": token,
             "allow_patterns": m.get("allow_patterns")}  # (a snapshot of only these files: ImageGen's Diffusers parts)
     ctx.log(f"downloading {m['repo']} -> {dest}")
@@ -213,6 +217,10 @@ def download(ctx, params):
         raise RuntimeError(_explain(err_text, m, has_token=bool(token)))
     with open(os.path.join(dest, ".complete"), "w", encoding="utf-8") as f:
         json.dump({"repo": m["repo"], "time": time.time()}, f)
+    try:
+        os.remove(os.path.join(dest, ".downloading"))
+    except OSError:
+        pass
     return {"message": f"downloaded {m['label']}"}
 
 

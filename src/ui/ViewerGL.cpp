@@ -369,7 +369,15 @@ void uploadRGBA(unsigned int& tex, int& texW, int& texH, int w, int h, const voi
 }
 }  // namespace
 
+// ImGui's OpenGL backend binds its own (linear) sampler object, which overrides the
+// texture's GL_NEAREST magnification: zoomed in, pixels came out smoothed (#187).
+// This asks it to use the texture's own filtering for the draws that follow.
+void useTextureFilter(ImDrawList* dl) {
+    if (ImDrawCallback cb = ImGui::GetPlatformIO().DrawCallback_SetSamplerFromTex) dl->AddCallback(cb, nullptr);
+}
+
 void viewerBeginDisplay(ImDrawList* dl, unsigned int tex, const DisplayParams& d) {
+    useTextureFilter(dl);
     dl->AddCallback(bindDisplayProgram, keepParams(d));
     dl->PushTexture((ImTextureID)(intptr_t)tex);
 }
@@ -381,6 +389,7 @@ void viewerEndDisplay(ImDrawList* dl) {
 
 void viewerDrawImage(ImDrawList* dl, unsigned int tex, ImVec2 p0, ImVec2 p1, ImVec2 uv0, ImVec2 uv1,
                      const DisplayParams& d) {
+    useTextureFilter(dl);
     dl->AddCallback(bindDisplayProgram, keepParams(d));
     dl->AddImage((ImTextureID)(intptr_t)tex, p0, p1, uv0, uv1);
     dl->AddCallback(ImDrawCallback_ResetRenderState, nullptr);

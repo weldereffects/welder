@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <memory>
+#include <list>
 #include <mutex>
 #include <vector>
 
@@ -543,23 +544,42 @@ struct FillResult {
     std::vector<std::vector<float>> planes;  // filled colour, unpremultiplied
     std::vector<uint8_t> known;             // 1 where the input was solid (left as it was)
 };
+// Keeps the fills of the last few frames. Playback and Render to RAM render several frames at once,
+// so with room for one frame their tiles took turns throwing each other's fill away and every tile
+// refilled the whole frame: 19 s a frame instead of under 1 (#164). Tiles of one frame wait for its
+// one fill; different frames fill in parallel.
 class FillCache {
 public:
     template <class Make>
     std::shared_ptr<const FillResult> get(uint64_t h, Make make) {
-        std::lock_guard<std::mutex> l(m_);  // other tiles wait for the one fill instead of each making their own
-        if (res_ && h == hash_) return res_;
-        res_.reset();
-        auto r = std::make_shared<FillResult>(make());
-        res_ = r;
-        hash_ = h;
-        return r;
+        std::shared_ptr<Slot> slot;
+        {
+            std::lock_guard<std::mutex> l(m_);
+            for (auto it = lru_.begin(); it != lru_.end(); ++it)
+                if (it->first == h) {
+                    slot = it->second;
+                    lru_.splice(lru_.begin(), lru_, it);
+                    break;
+                }
+            if (!slot) {
+                slot = std::make_shared<Slot>();
+                lru_.emplace_front(h, slot);
+                while (lru_.size() > kFrames) lru_.pop_back();
+            }
+        }
+        std::lock_guard<std::mutex> l(slot->m);
+        if (!slot->res) slot->res = std::make_shared<FillResult>(make());
+        return slot->res;
     }
 
 private:
+    static constexpr size_t kFrames = 4;
+    struct Slot {
+        std::mutex m;
+        std::shared_ptr<const FillResult> res;
+    };
     std::mutex m_;
-    std::shared_ptr<const FillResult> res_;
-    uint64_t hash_ = 0;
+    std::list<std::pair<uint64_t, std::shared_ptr<Slot>>> lru_;
 };
 uint64_t fillHash(Engine& e, Node* n, double f) {
     const double sc = e.scale();

@@ -207,6 +207,27 @@ struct BlurPlan {
     int reachX = 0, reachY = 0;  // full-resolution reach on each side
 };
 
+// A copy of `src` where every pixel outside `valid` takes the value of the
+// nearest pixel inside it (src itself if nothing lies outside).
+ImagePtr edgeClamped(const ImagePtr& src, const Box& valid) {
+    const Box& B = src->bounds;
+    Box in = B.intersect(valid);
+    if (in.empty() || (in.x1 == B.x1 && in.y1 == B.y1 && in.x2 == B.x2 && in.y2 == B.y2)) return src;
+    auto img = std::make_shared<Image>(*src);
+    const size_t n = img->channels.size();
+    for (int y = B.y1; y < B.y2; ++y) {
+        const int sy = std::clamp(y, in.y1, in.y2 - 1);
+        float* o = img->row(y);
+        const float* r = src->row(sy);
+        for (int x = B.x1; x < B.x2; ++x) {
+            if (y == sy && x >= in.x1 && x < in.x2) continue;
+            const int sx = std::clamp(x, in.x1, in.x2 - 1);
+            std::memcpy(o + (size_t)(x - B.x1) * n, r + (size_t)(sx - B.x1) * n, n * sizeof(float));
+        }
+    }
+    return img;
+}
+
 class BlurBase : public Node {
 public:
     int maxInputs() const override { return 2; }
@@ -247,11 +268,17 @@ public:
 protected:
     // Fill `out` with the blurred input on the selected channels; returns the
     // un-blurred source for mixing.
-    ImagePtr blurInto(RenderArgs& a, Image& out, std::vector<int>& idx, const std::string& defSel = "all") {
+    // With `clampEdges`, pixels outside the input's bbox repeat its nearest edge
+    // pixel instead of reading as black, so the frame edge isn't treated as a
+    // hard edge (Sharpen would otherwise draw a bright rim round the frame).
+    ImagePtr blurInto(RenderArgs& a, Image& out, std::vector<int>& idx, const std::string& defSel = "all",
+                      bool clampEdges = false) {
         BlurPlan p = plan(a.frame, a.engine.scale());
         const Box& R = a.region;
+        Box valid = clampEdges ? a.engine.dod(input(0), a.frame) : Box();
+        auto clamp = [&](ImagePtr src) { return valid.empty() ? src : edgeClamped(src, valid); };
         if (p.f == 1) {
-            ImagePtr src = a.fetch(input(0), R.pad(p.bx.radius, p.by.radius));
+            ImagePtr src = clamp(a.fetch(input(0), R.pad(p.bx.radius, p.by.radius)));
             out.copyFrom(*src);
             selectChannels(out, defSel, idx);
             convolve(*src, out, p.bx, p.by, idx);
@@ -263,7 +290,7 @@ protected:
         Box red(fdiv(R.x1, f) - 1, fdiv(R.y1, f) - 1, fdiv(R.x2 - 1, f) + 2, fdiv(R.y2 - 1, f) + 2);
         Box redSrc = red.pad(p.bx.radius, p.by.radius);
         Box full(redSrc.x1 * f, redSrc.y1 * f, redSrc.x2 * f, redSrc.y2 * f);  // block-aligned, so tiles agree
-        ImagePtr src = a.fetch(input(0), full);
+        ImagePtr src = clamp(a.fetch(input(0), full));
         out.copyFrom(*src);
         selectChannels(out, defSel, idx);
         if (idx.empty()) return src;
@@ -336,7 +363,7 @@ class SharpenNode : public BlurBase {
 public:
     void render(RenderArgs& a, Image& out) override {
         std::vector<int> idx;
-        ImagePtr src = blurInto(a, out, idx, "rgb");
+        ImagePtr src = blurInto(a, out, idx, "rgb", true);
         float amount = (float)params.num("amount", a.frame, 1.0);
         MaskMix mm = MaskMix::setup(a, this, 1);
         for (int y = out.bounds.y1; y < out.bounds.y2; ++y)

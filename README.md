@@ -202,6 +202,10 @@ GNU Affero General Public License v3.0 (AGPL-3.0): see [LICENSE](LICENSE). Free 
 work, commercial included; if you distribute a modified version, or run one as a service others
 use over a network, you share its source under the same license.
 
+OFX plugins are exempt: under an additional permission ([OFX-PLUGIN-EXCEPTION.md](OFX-PLUGIN-EXCEPTION.md)),
+a plugin that Welder loads through the OpenFX interface can use any licence, closed-source and
+commercial included. Welder itself stays AGPL-3.0.
+
 Vendored code keeps its own licenses (see third_party/VENDORED.md): OpenEXR and Imath (BSD-3),
 stb (public domain / MIT), nlohmann/json (MIT), OpenFX headers (BSD-3), Vulkan headers
 (Apache-2.0 / MIT), Dear ImGui (MIT), GLFW (zlib), Roboto font (Apache-2.0); in the ML worker,

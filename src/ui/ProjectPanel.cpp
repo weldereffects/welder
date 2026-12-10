@@ -63,7 +63,7 @@ void drawProjectPanel(App& app, UiState& ui, bool* keepOpen) {
         char tmp[256];
         std::strncpy(tmp, buf.c_str(), sizeof(tmp) - 1);
         tmp[sizeof(tmp) - 1] = 0;
-        ImGui::SetNextItemWidth(260);
+        ImGui::SetNextItemWidth(260.0f * theme().uiScale);
         ImGui::InputText("##name", tmp, sizeof(tmp));
         buf = tmp;
         if (ImGui::IsItemDeactivatedAfterEdit()) {
@@ -76,7 +76,7 @@ void drawProjectPanel(App& app, UiState& ui, bool* keepOpen) {
     {
         label("frame range");
         int fr[2] = {(int)c.firstFrame, (int)c.lastFrame};
-        ImGui::SetNextItemWidth(160);
+        ImGui::SetNextItemWidth(160.0f * theme().uiScale);
         ImGui::InputInt2("##range", fr);
         if (ImGui::IsItemDeactivatedAfterEdit() && fr[1] >= fr[0]) {
             projectEdit(app, [fr](Comp& cc) {
@@ -91,11 +91,11 @@ void drawProjectPanel(App& app, UiState& ui, bool* keepOpen) {
 
         label("fps");
         float fps = (float)c.fps;
-        ImGui::SetNextItemWidth(90);
+        ImGui::SetNextItemWidth(90.0f * theme().uiScale);
         ImGui::InputFloat("##fps", &fps, 0, 0, "%.3f");
         if (ImGui::IsItemDeactivatedAfterEdit() && fps > 0) projectEdit(app, [fps](Comp& cc) { cc.fps = fps; });
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(90);
+        ImGui::SetNextItemWidth(90.0f * theme().uiScale);
         if (ImGui::BeginCombo("##fpspreset", "presets")) {
             for (double p : kFpsPresets) {
                 char t[16];
@@ -125,7 +125,7 @@ void drawProjectPanel(App& app, UiState& ui, bool* keepOpen) {
         if (cur.empty()) cur = "custom";
         char cbuf[96];
         std::snprintf(cbuf, sizeof(cbuf), "%s  %dx%d", cur.c_str(), c.format.width, c.format.height);
-        ImGui::SetNextItemWidth(260);
+        ImGui::SetNextItemWidth(260.0f * theme().uiScale);
         if (ImGui::BeginCombo("##format", cbuf)) {
             for (auto& f : namedFormats()) {
                 char t[96];
@@ -144,7 +144,7 @@ void drawProjectPanel(App& app, UiState& ui, bool* keepOpen) {
         }
         label("size");
         int wh[2] = {c.format.width, c.format.height};
-        ImGui::SetNextItemWidth(160);
+        ImGui::SetNextItemWidth(160.0f * theme().uiScale);
         ImGui::InputInt2("##wh", wh);
         if (ImGui::IsItemDeactivatedAfterEdit() && wh[0] > 0 && wh[1] > 0) {
             projectEdit(app, [wh](Comp& cc) {
@@ -157,7 +157,7 @@ void drawProjectPanel(App& app, UiState& ui, bool* keepOpen) {
         }
         label("pixel aspect");
         float par = (float)c.format.pixelAspect;
-        ImGui::SetNextItemWidth(90);
+        ImGui::SetNextItemWidth(90.0f * theme().uiScale);
         ImGui::InputFloat("##par", &par, 0, 0, "%.3f");
         if (ImGui::IsItemDeactivatedAfterEdit() && par > 0) projectEdit(app, [par](Comp& cc) { cc.format.pixelAspect = par; });
     }
@@ -176,7 +176,7 @@ void drawProjectPanel(App& app, UiState& ui, bool* keepOpen) {
         int cur = 0;
         for (int i = 0; i < 3; ++i)
             if (std::fabs(c.project.proxyScale - scales[i]) < 1e-6) cur = i;
-        ImGui::SetNextItemWidth(70);
+        ImGui::SetNextItemWidth(70.0f * theme().uiScale);
         if (ImGui::Combo("##pscale", &cur, names, 3)) {
             double s = scales[cur];
             projectEdit(app, [s](Comp& cc) { cc.project.proxyScale = s; });

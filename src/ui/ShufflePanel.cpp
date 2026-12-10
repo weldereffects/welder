@@ -305,7 +305,7 @@ void drawShufflePanel(App& app, UiState& ui, Node* n) {
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted("In");
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(42);
+        ImGui::SetNextItemWidth(42.0f * theme().uiScale);
         const char* inputs[] = {"B", "A"};
         int sel = rowInput[k] == "A" ? 1 : 0;
         if (ImGui::Combo("##input", &sel, inputs, 2)) {
@@ -361,9 +361,9 @@ void drawShufflePanel(App& app, UiState& ui, Node* n) {
         }
         if (ImGui::BeginPopup("new_layer")) {
             ImGui::TextUnformatted("New layer");
-            ImGui::SetNextItemWidth(200);
+            ImGui::SetNextItemWidth(200.0f * theme().uiScale);
             ImGui::InputText("name", lname, sizeof(lname));
-            ImGui::SetNextItemWidth(200);
+            ImGui::SetNextItemWidth(200.0f * theme().uiScale);
             ImGui::InputText("channels", lchans, sizeof(lchans));
             if (ImGui::Button("Create") && lname[0]) {
                 std::string l = lname;
