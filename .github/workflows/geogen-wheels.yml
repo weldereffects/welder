@@ -1,0 +1,135 @@
+name: GeoGen wheels
+
+# TRELLIS.2's compiled CUDA helpers for the GeoGen node's environment (venv-geogen: Python 3.12,
+# PyTorch 2.8.0, CUDA 12.8), as wheels, so nobody needs the CUDA toolkit or a C++ compiler:
+#   flex_gemm  sparse convolutions + grid sampling      (MIT, github.com/JeffreyXiang/FlexGEMM)
+#   cumesh     mesh clean-up, BVH, UV unwrap (xatlas)    (MIT, github.com/JeffreyXiang/CuMesh)
+#   o_voxel    TRELLIS.2's voxel <-> mesh conversions    (MIT, github.com/microsoft/TRELLIS.2)
+# Each is built from the commit pinned below. A push that changes this file builds them (artifacts only).
+# Run it by hand with a release tag to attach them to a prerelease of that name (not a Welder version:
+# the update check skips it); ml/requirements-geogen-wheels-*.txt then name the files and their SHA-256.
+
+on:
+  push:
+    paths: [".github/workflows/geogen-wheels.yml"]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Attach the wheels to this prerelease (e.g. geogen-wheels-1). Empty: build only"
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  FLEX_GEMM_COMMIT: 6dd94a859c26ee8246888502eada3dd8ad85532e
+  CUMESH_COMMIT: 12289e1062f0603f2f0d0771b02e1395d247f26f
+  TRELLIS2_COMMIT: 75fbf0183001ed9876c8dbb35de6b68552ee08bd
+  # Ampere (RTX 30, A-series), Ada (RTX 40), Hopper, Blackwell (RTX 50) + PTX for newer cards
+  TORCH_CUDA_ARCH_LIST: "8.0;8.6;8.9;9.0;12.0+PTX"
+  MAX_JOBS: "4"
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: Jimver/cuda-toolkit@v0.2.24
+        with:
+          cuda: "12.8.1"
+          method: network
+          sub-packages: '["nvcc", "cudart", "visual_studio_integration", "thrust", "cublas_dev", "cusparse_dev", "cusolver_dev", "curand_dev", "nvrtc_dev", "nvtx"]'
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: PyTorch and build tools
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch==2.8.0+cu128 --index-url https://download.pytorch.org/whl/cu128
+          python -m pip install numpy setuptools wheel ninja plyfile trimesh tqdm zstandard easydict
+          nvcc --version
+      - name: sources
+        shell: bash
+        run: tools/geogen_wheel_sources.sh src
+      - name: build wheels
+        shell: bash
+        env:
+          DISTUTILS_USE_SDK: "1"
+        run: |
+          mkdir -p dist
+          for d in flex_gemm cumesh o_voxel; do
+            echo "::group::$d"
+            python -m pip wheel --no-build-isolation --no-deps -w dist "src/$d" || exit 1
+            echo "::endgroup::"
+          done
+          ls -l dist
+      - name: check they load
+        shell: bash
+        run: |
+          python -m pip install --no-deps dist/*.whl
+          # (no GPU here: importing loads the compiled modules against PyTorch's CUDA runtime)
+          python -c "import torch, flex_gemm.kernels.cuda, cumesh, o_voxel._C; print('ok', torch.__version__)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: geogen-wheels-windows
+          path: dist/*.whl
+
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 240
+    container: nvidia/cuda:12.8.1-devel-ubuntu22.04
+    steps:
+      - name: tools
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates python3.12 python3.12-venv python3.12-dev software-properties-common || {
+            apt-get install -y --no-install-recommends software-properties-common && add-apt-repository -y ppa:deadsnakes/ppa &&
+            apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates python3.12 python3.12-venv python3.12-dev; }
+      - uses: actions/checkout@v4
+      - name: PyTorch and build tools
+        run: |
+          python3.12 -m venv /opt/venv
+          . /opt/venv/bin/activate
+          python -m pip install --upgrade pip
+          python -m pip install torch==2.8.0+cu128 --index-url https://download.pytorch.org/whl/cu128
+          python -m pip install numpy setuptools wheel ninja plyfile trimesh tqdm zstandard easydict
+      - name: sources
+        run: bash tools/geogen_wheel_sources.sh src
+      - name: build wheels
+        run: |
+          . /opt/venv/bin/activate
+          mkdir -p dist
+          for d in flex_gemm cumesh o_voxel; do
+            python -m pip wheel --no-build-isolation --no-deps -w dist "src/$d" || exit 1
+          done
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: geogen-wheels-linux
+          path: dist/*.whl
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum *.whl | tee SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          name: "GeoGen CUDA helpers (${{ inputs.release_tag }})"
+          prerelease: true
+          target_commitish: ${{ github.sha }}
+          body: |
+            Not a Welder release. Prebuilt wheels of TRELLIS.2's CUDA helpers (flex_gemm, cumesh, o_voxel; MIT)
+            for the GeoGen node's Python environment (Python 3.12, PyTorch 2.8.0, CUDA 12.8). Welder's ML setup
+            installs them by itself. Built by .github/workflows/geogen-wheels.yml from the commits it pins.
+          files: |
+            dist/*.whl
+            dist/SHA256SUMS.txt

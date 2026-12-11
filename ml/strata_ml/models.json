@@ -498,6 +498,62 @@
    "gated": true,
    "license": "FLUX Non-Commercial License",
    "license_url": "https://huggingface.co/black-forest-labs/FLUX.2-dev"
+  },
+  "trellis2-4b": {
+   "label": "TRELLIS.2-4B (Microsoft): GeoGen's image to 3D model (shape and PBR materials)",
+   "repo": "microsoft/TRELLIS.2-4B",
+   "snapshot": true,
+   "allow_patterns": [
+    "pipeline.json",
+    "ckpts/ss_*",
+    "ckpts/slat_flow_img2shape_*",
+    "ckpts/slat_flow_imgshape2tex_*",
+    "ckpts/shape_dec_*",
+    "ckpts/tex_dec_*"
+   ],
+   "size_gb": 14.0,
+   "gated": false,
+   "license": "MIT",
+   "license_url": "https://huggingface.co/microsoft/TRELLIS.2-4B"
+  },
+  "trellis-image-ssdec": {
+   "label": "TRELLIS sparse structure decoder (Microsoft): used by TRELLIS.2",
+   "repo": "microsoft/TRELLIS-image-large",
+   "files": [
+    "ckpts/ss_dec_conv3d_16l8_fp16.json",
+    "ckpts/ss_dec_conv3d_16l8_fp16.safetensors"
+   ],
+   "size_gb": 0.15,
+   "gated": false,
+   "license": "MIT",
+   "license_url": "https://huggingface.co/microsoft/TRELLIS-image-large"
+  },
+  "dinov3-vitl16": {
+   "label": "DINOv3 ViT-L/16 (Meta): GeoGen's image encoder",
+   "repo": "facebook/dinov3-vitl16-pretrain-lvd1689m",
+   "files": [
+    "config.json",
+    "preprocessor_config.json",
+    "model.safetensors"
+   ],
+   "size_gb": 1.2,
+   "gated": true,
+   "license": "DINOv3 License (Meta)",
+   "license_url": "https://huggingface.co/facebook/dinov3-vitl16-pretrain-lvd1689m"
+  },
+  "birefnet": {
+   "label": "BiRefNet (MIT): GeoGen's background removal",
+   "repo": "ZhengPeng7/BiRefNet",
+   "snapshot": true,
+   "allow_patterns": [
+    "*.json",
+    "*.py",
+    "model.safetensors"
+   ],
+   "size_gb": 0.9,
+   "gated": false,
+   "license": "MIT",
+   "license_url": "https://huggingface.co/ZhengPeng7/BiRefNet"
   }
  },
  "ic_loras": {

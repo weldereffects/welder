@@ -108,6 +108,9 @@ def probe_packages(home=None):
     # CorridorKey runs in its own environment (venv-corridorkey): is it there?
     from .tasks.corridorkey import corridorkey_python
     info["corridorkey_env"] = bool(home) and corridorkey_python(home) is not None
+    # GeoGen too (venv-geogen: NVIDIA only)
+    from .tasks.geogen import geogen_python
+    info["geogen_env"] = bool(home) and geogen_python(home) is not None
     return info
 
 
