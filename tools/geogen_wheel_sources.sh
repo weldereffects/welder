@@ -48,6 +48,9 @@ fetch https://github.com/microsoft/TRELLIS.2 "$TRELLIS2_COMMIT" "$dest/trellis2"
 git -C "$dest/trellis2" submodule update -q --init --depth 1 o-voxel/third_party/eigen
 mv "$dest/trellis2/o-voxel" "$dest/o_voxel"
 rm -rf "$dest/trellis2"
+# "1e-6d" / "0.0d" are GCC-only double literal suffixes; MSVC rejects them (C3688).
+sed -i -E 's/\b([0-9]+(\.[0-9]*)?(e-?[0-9]+)?)d\b/\1/g' "$dest/o_voxel/src/convert/flexible_dual_grid.cpp"
+grep -qE '\b[0-9.e-]+d\b' "$dest/o_voxel/src/convert/flexible_dual_grid.cpp" && { echo "double-literal patch missed" >&2; exit 1; }
 
 # o_voxel's setup.py passes GCC-style flags (-O3 -std=c++17) to every compiler; MSVC ignores them and
 # then compiles as C++14. Give MSVC its own.

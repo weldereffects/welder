@@ -59,6 +59,9 @@ jobs:
         env:
           DISTUTILS_USE_SDK: "1"
         run: |
+          # Git's coreutils link.exe sits ahead of MSVC's linker on bash's PATH: drop it.
+          rm -f /usr/bin/link.exe /usr/bin/link
+          which link
           mkdir -p dist
           fail=0
           for d in flex_gemm cumesh o_voxel; do  # (all three, so one run shows every failure)
