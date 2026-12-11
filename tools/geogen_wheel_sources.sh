@@ -51,14 +51,15 @@ rm -rf "$dest/trellis2"
 # "1e-6d" / "0.0d" are GCC-only double literal suffixes; MSVC rejects them (C3688).
 sed -i -E 's/\b([0-9]+(\.[0-9]*)?(e-?[0-9]+)?)d\b/\1/g' "$dest/o_voxel/src/convert/flexible_dual_grid.cpp"
 grep -qE '\b[0-9.e-]+d\b' "$dest/o_voxel/src/convert/flexible_dual_grid.cpp" && { echo "double-literal patch missed" >&2; exit 1; }
-# Braced size lists like torch::zeros({N, C}) with size_t N narrow to int64_t: GCC warns, MSVC errors (C2398).
+# Braced size lists like torch::zeros({N, C}) / from_blob(p, {v.size()}) with size_t N narrow to int64_t: GCC warns, MSVC errors (C2398).
 "$PY" - "$dest/o_voxel/src" <<'EOF3'
 import pathlib, re, sys
-pat = re.compile(r"torch::(zeros|empty|ones|full)\(\{([^{}]*)\}")
+pat = re.compile(r"(torch::(?:zeros|empty|ones|full)\(|torch::from_blob\(\w+\.data\(\), *)\{([^{}]*)\}")
 n = 0
 for f in pathlib.Path(sys.argv[1]).rglob("*.cpp"):
     s = f.read_text(encoding="utf-8")
-    t = pat.sub(lambda m: "torch::%s({%s}" % (m.group(1), ", ".join("(int64_t)(%s)" % a.strip() for a in m.group(2).split(","))), s)
+    t = pat.sub(lambda m: "%s{%s}" % (m.group(1), ", ".join("(int64_t)(%s)" % a.strip() for a in m.group(2).split(","))), s)
+    t = re.sub(r"int4 quad_indices\{([^{}]*)\}", lambda m: "int4 quad_indices{%s}" % ", ".join("(int)(%s)" % a.strip() for a in m.group(1).split(",")), t)
     if t != s:
         f.write_text(t, encoding="utf-8"); n += 1
 print("size-list casts patched in", n, "files")
