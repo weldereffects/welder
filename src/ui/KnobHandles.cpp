@@ -100,10 +100,10 @@ const std::map<std::string, std::vector<Spec>>& table() {
         {"DirBlur", {If(P("BlurCenter"), "BlurType!=linear"), If(Pol("BlurAngle", "BlurLength", "BlurCenter"), "BlurType=linear")}},
         {"GodRays", {P("center")}},
         {"VolumeRays", {P("center")}},
-        {"ZDefocus", {P("focus_point"), Len(Ang("rotation", "@center", 0, "bokeh rotation"), 60)}},
+        {"DepthDefocus", {P("focus_point"), Len(Ang("rotation", "@center", 0, "bokeh rotation"), 60)}},
         {"Defocus", {Ang("rotation", "@center", 0, "bokeh rotation")}},
         {"DropShadow", {Pol("angle", "distance", "@center")}},
-        {"BumpBoss", {Ang("light_angle", "@center", 0, "light")}},
+        {"BumpLight", {Ang("light_angle", "@center", 0, "light")}},
         {"Denoise", {Bx("sample_box")}},
         // Keyer / Merge
         {"CopyRectangle", {Bx("area")}},

@@ -572,7 +572,7 @@ SIMPLE_CLASSES = {
     "OCIOLogConvert": ("OCIOLogConvert", {"operation": "operation:lower"}),
     "MatchGrade": ("MatchGrade", {"channels": "channels:ch"}),
     "ColorTransfer": ("ColorTransfer", {"channels": "channels:ch"}),
-    "MinColor": ("MinColor", {"channels": "channels:ch"}),
+    "MinColor": ("MatchMin", {"channels": "channels:ch"}),
     "HistEQ": ("HistEQ", {"channels": "channels:ch"}),
     "CMSTestPattern": ("CMSTestPattern", {"rgbcubesize": "rgbcubesize"}),
     "Vectorfield": ("OCIOFileTransform", {"vfield_file": "file:str"}),
@@ -596,10 +596,10 @@ SIMPLE_CLASSES = {
     "GodRays": ("GodRays", {"channels": "channels:ch", "center": "center", "scale": "scale", "steps": "steps", "from_color": "from_color",
                             "to_color": "to_color"}),
     "VolumeRays": ("VolumeRays", {"channels": "channels:ch", "center": "center", "steps": "steps"}),
-    "BumpBoss": ("BumpBoss", {}),
+    "BumpBoss": ("BumpLight", {}),
     "ZSlice": ("ZSlice", {}),
     # keying gizmos with a Welder node of their own
-    "KillOutline": ("KillOutline", {}),
+    "KillOutline": ("EdgeClean", {}),
     "Bokeh": ("Defocus", {"size": "defocus"}),
     "MarkerRemoval": ("MarkerRemoval", {"channels": "channels:ch", "area": "area"}),
     # transforms
@@ -613,7 +613,7 @@ SIMPLE_CLASSES = {
     "BlackOutside": ("BlackOutside", {}),
     "Tile": ("Tile", {"rows": "rows", "columns": "columns", "mirror_rows": "mirror_rows:flag", "mirror_columns": "mirror_columns:flag"}),
     "SphericalTransform": ("SphericalTransform", {}), "SphericalTransform2": ("SphericalTransform", {}),
-    "TVIScale": ("TVIScale", {}),
+    "TVIScale": ("SmartUpscale", {}),
     # time
     "Retime": ("Retime", {"input.first": "input.first", "input.last": "input.last", "output.first": "output.first",
                           "output.last": "output.last", "speed": "speed", "reverse": "reverse:flag", "filter": "filter:lower",
@@ -660,7 +660,7 @@ SIMPLE_VECTOR_DEFAULTS = {("ContactSheet", "size"): [1920, 1080], ("Exposure", "
 # main inputs per Welder type (the rest: a mask)
 SIMPLE_INPUTS = {"KeyMix": 3, "AddMix": 2, "MergeExpression": 2, "CopyBBox": 2, "CopyRectangle": 2, "Blend": 8, "TimeDissolve": 2,
                  "ContactSheet": 16, "ChannelMerge": 2, "Convolve": 2, "MatchGrade": 3, "ColorTransfer": 3, "MotionBlur2D": 2,
-                 "AppendClip": 16, "ScannedGrain": 2, "BumpBoss": 2, "EdgeExtend": 2, "Inpaint": 2,
+                 "AppendClip": 16, "ScannedGrain": 2, "BumpLight": 2, "EdgeExtend": 2, "Inpaint": 2,
                  "ColorBars": 0, "ColorWheel": 0, "CMSTestPattern": 0}
 
 
@@ -719,7 +719,7 @@ SIMPLE_FIXUPS = {
     "Blend": _warn_approx("the weights are not translated (all 1)"),
     "DegrainSimple": _warn_approx("the degrain settings are approximated"),
     "Histogram": _warn_approx("the input / output ranges are not translated"),
-    "KillOutline": _warn_approx("the KillOutline gizmo became Welder's KillOutline node; its settings are not translated (defaults used)"),
+    "KillOutline": _warn_approx("that gizmo became Welder's EdgeClean node; its settings are not translated (defaults used)"),
 }
 SIMPLE_CLASSES["GridWarp3"] = ("GridWarp", {})
 
@@ -2322,7 +2322,7 @@ class Translator:
             m = str(k.get("math", "far = 0")).strip('"').lower().replace(" ", "")
             params["math"] = "1/z" if m in ("far=0", "depth") else "z" if m in ("far=1", "z") else "direct" if m == "direct" else "1/z"
             if m == "far=1":
-                warn("ZDefocus math 'far = 1' read as distance")
+                warn("depth math 'far = 1' read as distance")
             zc = str(k.get("z_channel", k.get("channels", "depth.Z"))).strip('"')
             params["depth"] = zc if "." in zc else "depth.Z"
             c = num("center")
@@ -2342,7 +2342,7 @@ class Translator:
                 if isinstance(fp, list):
                     params["focus_point"] = fp[:2]
             self.translated += 1
-            return self.emit(nk_name, klass, "ZDefocus", main[:2] + masks[:1], params, k)
+            return self.emit(nk_name, klass, "DepthDefocus", main[:2] + masks[:1], params, k)
         if klass == "Defocus":
             num("defocus", dest="defocus")
             num("ratio", dest="aspect")
@@ -2550,7 +2550,7 @@ class Translator:
         # ---------------------------------------------------- transforms
 
         # ---------------------------------------------------- reference-linked corner pins / transforms
-        # A CornerPin2D / Transform whose knobs read another node's (to1 {{INPUT_PIN.to1}}) relative to
+        # A corner pin / Transform whose knobs read another node's (to1 {{INPUT_PIN.to1}}) relative to
         # a "ref" frame (from1 {{to1(ref)}}) -> a ReferenceLink linked to that node; one whose knobs just
         # read its input's (to1 {{input.to1}}: an INPUT_ hub) -> a ReferenceLink hub on that input.
         if klass in ("CornerPin2D", "Transform", "TransformMasked"):
@@ -2812,7 +2812,7 @@ class Translator:
             return self.emit(nk_name, klass, "AddTimeCode", main[:1], params, k)
 
         if klass in ("OFlow2", "OFlow", "Kronos"):
-            # the classic optical-flow retimers -> OFlow (same knobs, Welder names)
+            # the classic optical-flow retimers -> FlowRetime (same knobs, Welder names)
             m = str(k.get("method", k.get("interpolation", "Motion"))).strip('"').lower()
             if m in ("motion", "blend", "frame"):
                 params["method"] = m
@@ -2840,14 +2840,14 @@ class Translator:
             if rs and rs != "bilinear":
                 params["filter"] = "cubic"
             if klass == "Kronos" and str(k.get("motionEstimation", "")).strip('"').lower() == "local":
-                warn("Kronos local motion estimation: using OFlow's (regularized) estimator")
+                warn("local motion estimation: using FlowRetime's (regularized) estimator")
             if flag("showVectors"):
                 warn("vector overlay is not drawn")
             self.translated += 1
-            return self.emit(nk_name, klass, "OFlow", main[:1], params, k)
+            return self.emit(nk_name, klass, "FlowRetime", main[:1], params, k)
 
         if klass in ("VectorGenerator", "VectorGenerator2"):
-            # the classic motion vectors -> VectorGenerator (forward.u/v, backward.u/v)
+            # the classic motion vectors -> MotionVectors (forward.u/v, backward.u/v)
             for knob, dest in (("vectorDetail", "vector_detail"), ("vectorDetailReg", "vector_detail"),
                                ("smoothness", "smoothness"), ("smoothnessReg", "smoothness")):
                 if knob in k and dest not in params:
@@ -2855,7 +2855,7 @@ class Translator:
             if flag("flickerCompensation"):
                 params["flicker"] = True
             self.translated += 1
-            return self.emit(nk_name, klass, "VectorGenerator", main[:1], params, k)
+            return self.emit(nk_name, klass, "MotionVectors", main[:1], params, k)
 
         # ---------------------------------------------------- 3D
         if klass in ("Camera", "Camera2", "Camera3", "Camera4"):
@@ -2952,7 +2952,7 @@ class Translator:
             if mv and mv not in ("off", "none", "0", "false"):
                 params["motion_vectors"] = True
             self.translated += 1
-            return self.emit(nk_name, klass, "ScanlineRender", main[:3], params, k)
+            return self.emit(nk_name, klass, "SceneRender", main[:3], params, k)
 
         if klass == "Card3D":
             for knob in ("translate", "rotate", "scaling", "uniform_scale", "pivot", "lens_in_focal", "lens_in_haperture"):
@@ -2965,7 +2965,7 @@ class Translator:
             if "xform_order" in k and str(k["xform_order"]) != "SRT":
                 warn("transform order '%s' not supported (SRT used)" % k["xform_order"])
             self.translated += 1
-            return self.emit(nk_name, klass, "Card3D", main[:2], params, k)
+            return self.emit(nk_name, klass, "Plane3D", main[:2], params, k)
 
         if klass == "CameraTracker":
             warn("advanced-edition CameraTracker: the node is created without its tracks or solve; track and solve it again "
@@ -3076,7 +3076,7 @@ class Translator:
                 f = str(k["filter"]).lower()
                 params["filter"] = "impulse" if f == "impulse" else "bilinear" if f in ("bilinear", "triangle") else "cubic"
             self.translated += 1
-            return self.emit(nk_name, klass, "CornerPin2D", main[:1], params, k)
+            return self.emit(nk_name, klass, "FourPoint", main[:1], params, k)
 
         # ---------------------------------------------------- keyers
         def first_knob(*names):
@@ -3097,7 +3097,7 @@ class Translator:
             return v[:4]
 
         if "keylight" in klass.lower():
-            # Keylight (OFX): Source, Bg, InM (core), OutM (garbage)
+            # the OFX colour-difference keyer: Source, Bg, InM (core), OutM (garbage)
             sc = first_knob("screenColour", "screenColor")
             if sc:
                 c4 = color4(sc)
@@ -3116,8 +3116,8 @@ class Translator:
             for knob in ("despillBias", "alphaBias", "screenClipRollback", "screenDespotBlack", "screenDespotWhite",
                          "screenReplaceMethod", "screenReplaceColour"):
                 if knob in k:
-                    warn("Keylight '%s' has no equivalent yet; ignored" % knob)
-            warn("Keylight becomes ScreenKeyer (a similar colour-difference keyer); compare the matte with .nk apps")
+                    warn("keyer knob '%s' has no equivalent yet; ignored" % knob)
+            warn("became ScreenKeyer (a similar colour-difference keyer); compare the matte with the original")
             ins = [main[0] if main else None, main[3] if len(main) > 3 else None, main[2] if len(main) > 2 else None]
             while ins and ins[-1] is None:
                 ins.pop()
@@ -3130,10 +3130,10 @@ class Translator:
             num("erode", dest="erode")
             for knob in ("Size", "off", "mult", "multi", "patch_black", "darks", "lights"):
                 if knob in k:
-                    warn("IBKColour '%s' is not used: Welder's IBKColour fills the screen by itself (threshold, erode)" % knob)
+                    warn("knob '%s' is not used: Welder's PlateExtend fills the screen by itself (threshold, erode)" % knob)
                     break
             self.translated += 1
-            return self.emit(nk_name, klass, "IBKColour", main[:1], params, k)
+            return self.emit(nk_name, klass, "PlateExtend", main[:1], params, k)
 
         if klass in ("IBKGimmeV3", "IBKGimme"):
             st = str(k.get("screen_type", "green")).lower()
@@ -3150,9 +3150,9 @@ class Translator:
             if flag("use_bkg_luminance"):
                 params["use_bkg_luminance"] = True
             if flag("luminance_match"):
-                warn("IBKGimme luminance match is not supported yet")
+                warn("luminance match is not supported yet")
             self.translated += 1
-            return self.emit(nk_name, klass, "IBKGimme", main[:3], params, k)
+            return self.emit(nk_name, klass, "EdgeKey", main[:3], params, k)
 
         if klass == "Keyer":
             op = str(k.get("operation", "luminance key"))

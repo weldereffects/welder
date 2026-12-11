@@ -241,6 +241,9 @@ public:
 
 using NodeFactory = std::function<std::unique_ptr<Node>()>;
 
+// The current name of a node type that was renamed (the type itself when it wasn't).
+const std::string& renamedNodeType(const std::string& type);
+
 class NodeRegistry {
 public:
     static NodeRegistry& instance();

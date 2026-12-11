@@ -8,7 +8,7 @@
 //   TransformGeo  moves the geometry coming in (inputs: geo, axis)
 //   Scene         gathers geometry, cameras and axes
 //   Project3D     a material: projects its image through a camera (inputs: img, cam)
-//   ScanlineRender renders the scene through a camera (inputs: bg, obj/scn, cam)
+//   SceneRender renders the scene through a camera (inputs: bg, obj/scn, cam)
 // Transform params: translate, rotate, scaling, uniform_scale, pivot, rot_order.
 #pragma once
 
@@ -102,7 +102,7 @@ bool isGeoFlow(const Node* n);       // geometry, TransformGeo, Scene
 bool is3D(const Node* n);            // anything shown in the 3D viewer
 bool isTransformable(const Node* n); // has translate / rotate / scaling knobs
 
-// Geometry flowing out of a geometry-flow node (or a ScanlineRender's obj input).
+// Geometry flowing out of a geometry-flow node (or a SceneRender's obj input).
 std::vector<Object> geometryOf(Node* n, double frame, Engine* e);
 // Everything 3D upstream of `n` for the viewer (cameras, axes, point clouds too);
 // when nothing upstream is 3D, the whole comp's 3D.

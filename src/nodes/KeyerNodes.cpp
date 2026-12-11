@@ -1,5 +1,5 @@
-// Keying: ScreenKeyer (Keylight-style colour-difference keyer with despill and
-// matte controls), IBKColour + IBKGimme (image-based keying with a clean
+// Keying: ScreenKeyer (colour-difference keyer with despill and
+// matte controls), PlateExtend + EdgeKey (image-based keying with a clean
 // plate), ChromaKeyer, Keyer (the classic luminance / channel keyer with a range),
 // HueKeyer, Difference and Despill.
 //
@@ -153,7 +153,7 @@ std::vector<float> matteOf(RenderArgs& a, Node* in, const Box& R) {
 }
 
 // ------------------------------------------------------------------ ScreenKeyer
-// Keylight-style. inputs: Source, garbage matte, core matte.
+// Colour-difference keyer. inputs: Source, garbage matte, core matte.
 // params: screen_color, screen_gain (1.05), screen_balance (0.5),
 //         clip_black (0), clip_white (1), screen_preblur, shrink_grow, softness (px),
 //         despill (true), despill_limit ("balance" | "average" | "max" | "min"),
@@ -439,7 +439,7 @@ public:
     }
 };
 
-// ------------------------------------------------------------------ IBKGimme
+// ------------------------------------------------------------------ EdgeKey
 // inputs: fg (0), c = clean plate (1), bg (2). Without a clean plate the
 // screen_color param stands in for it.
 // alpha = 1 - (fg.s - (fg.o1 * rw + fg.o2 * bgw)) / (c.s - (c.o1 * rw + c.o2 * bgw))
@@ -500,9 +500,9 @@ public:
     }
 };
 
-// ------------------------------------------------------------------ IBKColour
+// ------------------------------------------------------------------ PlateExtend
 // Builds a clean plate: keeps the screen pixels and fills everything else from
-// them (push-pull over an image pyramid), so IBKGimme can key against a screen
+// them (push-pull over an image pyramid), so EdgeKey can key against a screen
 // that changes across the frame. Works on the whole frame (cached per frame).
 // params: screen_type ("green" | "blue"), threshold (0.05: how much the screen
 // channel must exceed the others), erode (px, 2: stay away from edges).
@@ -710,8 +710,8 @@ void registerKeyerNodes() {
     r.add("HueKeyer", [] { return std::make_unique<HueKeyerNode>(); });
     r.add("Difference", [] { return std::make_unique<DifferenceNode>(); });
     r.add("Despill", [] { return std::make_unique<DespillNode>(); });
-    r.add("IBKGimme", [] { return std::make_unique<IBKGimmeNode>(); });
-    r.add("IBKColour", [] { return std::make_unique<IBKColourNode>(); });
+    r.add("EdgeKey", [] { return std::make_unique<IBKGimmeNode>(); });
+    r.add("PlateExtend", [] { return std::make_unique<IBKColourNode>(); });
 }
 
 }  // namespace strata

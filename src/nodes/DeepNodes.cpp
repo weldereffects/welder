@@ -23,7 +23,7 @@ DeepDepthOut depthMode(const Params& p) {
 }
 
 // ------------------------------------------------------------------ DeepToImage
-// Flattens its input front to back. depth: "1/z" (depth.Z as ScanlineRender and ZDefocus read it),
+// Flattens its input front to back. depth: "1/z" (depth.Z as SceneRender and DepthDefocus read it),
 // "z" (the distance) or "none" (no depth.Z). A flat input passes through as it is (its depth.Z
 // becomes a sample's depth and back again).
 class DeepToImageNode : public Node {

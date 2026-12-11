@@ -74,7 +74,7 @@ enum class DeepDepthOut { InverseZ, Z, None };
 // the GPU when that's faster (with the CPU behind it):
 // a channel the deep image has is accumulated over (premultiplied colour, alpha by alpha);
 // "depth.Z" is the front depth of the nearest sample that isn't fully transparent, as 1/z (the
-// convention ScanlineRender and ZDefocus use) or as the distance. Pixels without samples are 0.
+// convention SceneRender and DepthDefocus use) or as the distance. Pixels without samples are 0.
 void flattenDeep(const DeepImage& src, Image& out, DeepDepthOut depth = DeepDepthOut::InverseZ);
 
 // A flat image as a deep one: one sample per pixel that has colour or alpha, at the depth in

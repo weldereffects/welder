@@ -1,6 +1,6 @@
-// OFlow and RIFE: motion-compensated retiming.
+// FlowRetime and RIFE: motion-compensated retiming.
 //
-// Shared params (OFlow / Kronos names in brackets):
+// Shared params (.nk knob names in brackets):
 //   channels ["retimedChannels"]   channels that are interpolated; the rest take the nearest frame
 //   method   ["method"]            "motion" | "blend" | "frame"
 //   timing   ["timing2"]           "output speed" | "input speed" | "frame"
@@ -8,7 +8,7 @@
 //   input_first / input_last ["input.first/last"]   (default: the input's frame range)
 //   filter   ["resampleType"]      "bilinear" | "cubic"
 //   shutter_samples, shutter_time, auto_shutter     motion blur from several in-betweens
-// OFlow: vector_detail (0.2), smoothness (0.5), flicker (false), weight_red/green/blue
+// FlowRetime: vector_detail (0.2), smoothness (0.5), flicker (false), weight_red/green/blue
 // RIFE:  model ("" = newest installed), use_gpu (true), resolution ("auto" | "full" | "half" | "quarter")
 #include <chrono>
 #include <cmath>
@@ -220,7 +220,7 @@ private:
 
 void registerRetimeNodes() {
     auto& r = NodeRegistry::instance();
-    r.add("OFlow", [] { return std::make_unique<RetimeNode>(false); });
+    r.add("FlowRetime", [] { return std::make_unique<RetimeNode>(false); });
     r.add("RIFE", [] { return std::make_unique<RetimeNode>(true); });
 }
 

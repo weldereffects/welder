@@ -113,7 +113,7 @@
   },
   {
    "name": "Vectors",
-   "type": "VectorGenerator",
+   "type": "MotionVectors",
    "inputs": [
     "Plate"
    ],

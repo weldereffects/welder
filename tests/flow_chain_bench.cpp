@@ -1,4 +1,4 @@
-// FlowBreath over VectorGenerator on a big scan sequence: time per frame at a proxy scale, per node
+// FlowBreath over MotionVectors on a big scan sequence: time per frame at a proxy scale, per node
 // (tests/flow_chain_bench [scale] [frames]). Writes a short 4608x3164 EXR sequence to the temp
 // folder first (a texture drifting a few pixels a frame).
 #include <chrono>
@@ -45,7 +45,7 @@ int main(int argc, char** argv) {
     c->lastFrame = 1001 + frames;
     Node* rd = c->addNode("Read", "Read1", json{{"file", (dir / "scan.####.exr").string()}, {"first", 1001}, {"last", 1001 + frames}});
     Node* tf = c->addNode("Transform", "Transform1", json{{"translate", json::array({1.5, 0.5})}});
-    Node* vg = c->addNode("VectorGenerator", "VectorGenerator1", json{{"directions", std::getenv("VG_DIRS") ? std::getenv("VG_DIRS") : "auto"}});
+    Node* vg = c->addNode("MotionVectors", "VectorGenerator1", json{{"directions", std::getenv("VG_DIRS") ? std::getenv("VG_DIRS") : "auto"}});
     Node* fb = c->addNode("FlowBreath", "FlowBreath1");
     c->setInput(tf, 0, rd);
     c->setInput(vg, 0, tf);

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The viewer lists a deep node's samples under the cursor (welder_ui driven with scripted mouse
-# input, see STRATA_TEST_DEEPHOVER in src/ui/main.cpp): a ScanlineRender of a red card in front of
+# input, see STRATA_TEST_DEEPHOVER in src/ui/main.cpp): a SceneRender of a red card in front of
 # a blue one, merged with a fog, viewed; the cursor rests on the middle of the red card. The viewer
 # must list three samples: the fog at 1, the red card at 3 and the blue one at 10.
 #
@@ -27,7 +27,7 @@ cat > "$WORK/comp.weld" <<'JSON'
   {"name": "Fog", "type": "DeepFromImage", "inputs": ["Fog_c"], "params": {"z_from": "constant", "z": 1, "volume": 1.5}},
   {"name": "Sc", "type": "Scene", "inputs": ["Near", "Far"]},
   {"name": "Cam", "type": "Camera"},
-  {"name": "SR", "type": "ScanlineRender", "inputs": [null, "Sc", "Cam"]},
+  {"name": "SR", "type": "SceneRender", "inputs": [null, "Sc", "Cam"]},
   {"name": "M", "type": "DeepMerge", "inputs": ["SR", "Fog"]}
  ]}
 JSON

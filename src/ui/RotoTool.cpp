@@ -1357,7 +1357,7 @@ void snapSelectedToEdges(App& app, UiState& ui, Node* n) {
 static bool hasViewerTools(const Node* n) {
     const std::string& t = n->type;
     return t == "Roto" || t == "RotoPaint" || t == "PowerRoto" || t == "SplineWarp" || t == "SplineFlow" || t == "Tracker" || t == "PlanarTracker" ||
-           t == "CameraTracker" || t == "FlowField" || t == "TrackMask" || t == "Transform" || t == "Position" || t == "CornerPin2D" ||
+           t == "CameraTracker" || t == "FlowField" || t == "TrackMask" || t == "Transform" || t == "Position" || t == "FourPoint" ||
            t == "TransformMasked" || t == "GridWarp" || t == "Markup" || t == "VanishingCamera" || hasKnobHandles(t);
 }
 

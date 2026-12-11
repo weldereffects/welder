@@ -117,7 +117,7 @@ KnobDef InfoRow(const char* info, const char* label) {
     return k;
 }
 
-// OFlow and RIFE share timing, shutter and resampling; the motion knobs differ.
+// FlowRetime and RIFE share timing, shutter and resampling; the motion knobs differ.
 std::vector<KnobDef> retimeKnobs(bool rife) {
     std::vector<KnobDef> k = {
         Ch("channels", "channels", "all"),
@@ -232,7 +232,7 @@ std::vector<NodeDef> build() {
                   Same(B("raw", "raw data", false)),
                   Div("@ext Options"),
                   When(B("deep", "deep", false,
-                         "Writes the input's deep samples (DeepRead, DeepMerge, ScanlineRender ...) as a deep scanline EXR: "
+                         "Writes the input's deep samples (DeepRead, DeepMerge, SceneRender ...) as a deep scanline EXR: "
                          "the data window is the input's bbox, depths are always float, compression none, rle or zips "
                          "(the others write zips). A flat input goes as one sample a pixel at its depth.Z."), "@ext=exr"),
                   When(Width(C("datatype", "datatype", "half", {"half", "float"}), 90), "@ext=exr"),
@@ -610,13 +610,13 @@ std::vector<NodeDef> build() {
                  "similar patches averaged in the frame, at several sizes so blotchy low-frequency noise goes too. The noise level is measured from the image (or from a sample box you drag over a flat area). "
                  "Fine / medium / coarse set how much noise of each size is removed; sharpen restores crispness. Output noise: what it "
                  "removed (a clean plate for CADGrain's degrain input, or a grain sample)."});
-    d.push_back({"VectorGenerator", "Time",
+    d.push_back({"MotionVectors", "Time",
                  {F("vector_detail", "vector detail", 0.3, 0.05, 1, "Resolution of the flow (1 = every pixel; lower is faster and smoother)"),
                   F("smoothness", "smoothness", 0.5, 0, 1), Tip(B("flicker", "flicker / lighting changes", false), "Match on gradients, not brightness: for flickering or changing light"),
                   Tip(C("directions", "directions", "auto", {"auto", "both", "forward", "backward"}),
                       "Which vectors to solve (each direction is a full optical flow).\nauto: only backward when everything it feeds "
                       "reads only backward (FlowBreath's vectors), else both")},
-                 "Motion vectors from optical flow, like the classic VectorGenerator: forward.u / .v (where each pixel goes on the next frame) and "
+                 "Motion vectors from optical flow, in the standard channels: forward.u / .v (where each pixel goes on the next frame) and "
                  "backward.u / .v (the previous frame), in pixels per frame. For VectorBlur, IDistort, FlowMap (advect) or export in an EXR."});
     d.push_back({"FlowField", "Draw",
                  {C("base", "flow", "noise", {"none", "noise", "direction", "vortex", "image contours", "image slope"}),
@@ -650,7 +650,7 @@ std::vector<NodeDef> build() {
                   Div("sampling"), C("edges", "edges", "clamp", {"clamp", "repeat", "mirror", "black"}), C("filter", "filter", "cubic", {"impulse", "bilinear", "cubic"})},
                  "Moves src along a flow map. loop: two copies half a cycle apart, each pushed along the flow and cross-faded as it stretches "
                  "- an endless flow (water, lava, clouds). advect: carries the start frame along the flow frame by frame (follow a plate's "
-                 "motion with VectorGenerator). The flow input: forward.u / .v (FlowField, VectorGenerator, CG) or an RG flowmap image."});
+                 "motion with MotionVectors). The flow input: forward.u / .v (FlowField, MotionVectors, CG) or an RG flowmap image."});
     d.push_back({"DepthMix", "Merge",
                  {S("channel", "depth / matte channel", "depth.Z"),
                   C("depth_math", "it holds", "1/z", {"1/z", "z", "0 near - 1 far", "1 near - 0 far"}),
@@ -662,7 +662,7 @@ std::vector<NodeDef> build() {
                   B("empty_is_far", "nothing there counts as far", true), F("soften", "soften (px)", 0, 0, 50),
                   C("output", "view", "result", {"result", "weight"}), F("mix", "mix", 1, 0, 1)},
                  "Mixes A (an effect) over B (the plate) by depth: strong in the background, gentle on the actor. Depth from the depth "
-                 "input, else B or A: ScanlineRender's depth.Z (geometry from the CameraTracker), an EXR's depth, a depth map. A matte "
+                 "input, else B or A: SceneRender's depth.Z (geometry from the CameraTracker), an EXR's depth, a depth map. A matte "
                  "works too (channel A, '1 near - 0 far': a person matte keeps the effect off the person)."});
     d.push_back({"SurfaceLock", "Transform",
                  {[] {
@@ -680,7 +680,7 @@ std::vector<NodeDef> build() {
                   B("flip_g", "flip green (RG flowmap)", false),
                   Div("sampling"), C("edges", "edges", "clamp", {"clamp", "repeat", "mirror", "black"}), C("filter", "filter", "cubic", {"impulse", "bilinear", "cubic"})},
                  "Sticks an effect to the plate's surfaces: design it on the reference frame (a pattern, paint, a noise) and it moves "
-                 "with what it covers as the camera moves, before and after that frame. Vectors: VectorGenerator on the plate "
+                 "with what it covers as the camera moves, before and after that frame. Vectors: MotionVectors on the plate "
                  "(forward.u / .v), or vectors written to an EXR earlier and read back (much faster on long shots). 'animated' keeps the effect's "
                  "own animation; 'hold reference' carries the reference frame's. This is the smart vector workflow: paint a fix on one frame, "
                  "carry it through the shot."});
@@ -846,7 +846,7 @@ std::vector<NodeDef> build() {
                                F("rotate", "rotated", 0, -45, 45), XY("translate", "moved (px)", json::array({0, 0}), -100, 100),
                                XY("center", "around", "$center", 0, 4096),
                                F("flow_amount", "flow push", 1, -4, 4,
-                                 "With vectors on the flow input (VectorGenerator, FlowField): trails follow the motion"),
+                                 "With vectors on the flow input (MotionVectors, FlowField): trails follow the motion"),
                                F("hue_shift", "hue shift", 0, -180, 180), F("saturation", "saturation", 1, 0, 2),
                                F("blur", "blurred (px)", 0, 0, 20), C("edges", "outside the frame", "black", {"black", "clamp", "mirror"})}),
                      "Video feedback: each frame is the source mixed with the previous result, zoomed, turned, moved, pushed along the "
@@ -900,14 +900,14 @@ std::vector<NodeDef> build() {
                   C("despill_limit", "limit", "balance", {"balance", "average", "max", "min"}),
                   B("restore_luminance", "restore luminance", false),
                   Div("output"), C("output", "view", "final", {"final", "intermediate", "matte", "status"})},
-                 "Colour-difference screen keyer (Keylight style). Inputs: source, garbage matte, core matte. "
+                 "Colour-difference screen keyer. Inputs: source, garbage matte, core matte. "
                  "final = despilled and premultiplied; intermediate = despilled, unpremultiplied; status: black / grey / white."});
-    d.push_back({"IBKColour", "Keyer",
+    d.push_back({"PlateExtend", "Keyer",
                  {C("screen_type", "screen type", "green", {"green", "blue"}),
                   F("threshold", "threshold", 0.05, 0, 0.5, "How much the screen channel must exceed the others to count as screen"),
                   F("erode", "erode", 2, 0, 20, "Stay this far (px) from the edges of the foreground")},
-                 "Builds a clean plate of the screen (alpha: where the screen was found). Feed it to IBKGimme's c input."});
-    d.push_back({"IBKGimme", "Keyer",
+                 "Builds a clean plate of the screen (alpha: where the screen was found). Feed it to EdgeKey's c input."});
+    d.push_back({"EdgeKey", "Keyer",
                  {C("screen_type", "screen type", "green", {"green", "blue"}),
                   F("red_weight", "red weight", 0.5, 0, 1), F("blue_green_weight", "blue/green weight", 0.5, 0, 1),
                   B("screen_subtraction", "screen subtraction", true), B("use_bkg_luminance", "use bkg luminance", false),
@@ -915,7 +915,7 @@ std::vector<NodeDef> build() {
                     "Measure pixels brighter than the screen relative to their brightness, so bright (over 1.0) highlights\n"
                     "with a slight screen tint are not keyed out. Off: the classic difference"; return k; }(),
                   Pick("screen_color", "screen colour (no c input)", json::array({0, 1, 0, 1}), pickTip)},
-                 "Image-based keyer. Inputs: fg, c (clean plate, e.g. from IBKColour), bg (for bkg luminance), garbage and core mattes."});
+                 "Image-based keyer. Inputs: fg, c (clean plate, e.g. from PlateExtend), bg (for bkg luminance), garbage and core mattes."});
     d.push_back({"ChromaKeyer", "Keyer",
                  {Pick("screen_color", "screen colour", json::array({0, 0, 0, 1}), pickTip),
                   F("tolerance", "tolerance", 0.15, 0, 1, "Colours this close to the screen are fully keyed"),
@@ -1324,12 +1324,12 @@ std::vector<NodeDef> build() {
                       F("detail_size", "detail size (px)", 4, 1, 50, "The window texture is measured over"),
                       F("detail_gain", "detail gain", 12, 0.5, 100, "How little texture counts as textured"),
                       Div("flow adhesion"),
-                      F("adhesion", "flow adhesion", 1, 0, 1, "With vectors (VectorGenerator) on the vectors input: 1 = the swirls ride on moving surfaces, 0 = they stay on the screen"),
+                      F("adhesion", "flow adhesion", 1, 0, 1, "With vectors (MotionVectors) on the vectors input: 1 = the swirls ride on moving surfaces, 0 = they stay on the screen"),
                       I("reference", "reference frame", 1, -100000, 100000), I("reanchor", "re-anchor every (frames)", 48, 0, 10000),
                       C("view", "view", "result", {"result", "displacement", "detail mask"}),
                       Width(C("filter", "filter", "cubic", {"impulse", "bilinear", "cubic", "keys", "lanczos4"}), 110)}),
             "Surfaces breathe: the plate is gently pushed around by curl noise that rides along with the plate's motion (connect "
-            "VectorGenerator to the vectors input), strongest where there is texture, so foliage and fabric ripple while the sky holds."});
+            "MotionVectors to the vectors input), strongest where there is texture, so foliage and fabric ripple while the sky holds."});
         d.push_back({"FractalFold", "Stylize",
             withMask({I("symmetry", "symmetry (N)", 6, 1, 64), F("tile_size", "tile size (px)", 0, 0, 4000, "0: one kaleidoscope around the centre; above 0: a grid of them"),
                       F("rotation", "rotation", 0, -360, 360), PickXY(XY("center", "center", "$center", 0, 4096)),
@@ -1356,12 +1356,12 @@ std::vector<NodeDef> build() {
         d.push_back({"TemporalTracer", "Time",
             withMask({I("trail_length", "trail length (frames)", 8, 1, 24), F("decay", "decay", 0.75, 0, 1, "Each frame back is this much weaker (exponential); the trail is normalised so it never adds more than intensity x one copy"),
                       C("decay_curve", "decay curve", "exponential", {"exponential", "linear"}),
-                      F("velocity_threshold", "velocity threshold (px/frame)", 1.5, 0, 50, "With vectors (VectorGenerator): only pixels moving faster than this leave trails"),
+                      F("velocity_threshold", "velocity threshold (px/frame)", 1.5, 0, 50, "With vectors (MotionVectors): only pixels moving faster than this leave trails"),
                       F("velocity_softness", "softness (px/frame)", 1, 0, 50),
                       Col4("trail_tint", "trail tint", json::array({1, 1, 1, 1})), F("phase_shift", "phase shift (deg / frame)", 20, -180, 180, "Hue turn per frame back"),
                       F("intensity", "intensity", 1, 0, 4), C("blend", "blend", "add", {"add", "screen", "max"})}),
             "Luminous trails behind moving things only: earlier frames weighted by decay and by how fast each pixel was moving "
-            "(connect VectorGenerator to the vectors input), so a still background stays sharp. Each step back can turn in hue."});
+            "(connect MotionVectors to the vectors input), so a still background stays sharp. Each step back can turn in hue."});
         d.push_back({"FilmBurnTransition", "MoGraph", trans(burnLook({})),
             "A burns away to reveal B: the cut is hidden in a spreading film burn."});
         auto leak = [](std::vector<KnobDef> k) {
@@ -1413,7 +1413,7 @@ std::vector<NodeDef> build() {
             B("pixelate", "pixelate to the screen's pixels", true)}),
             "The picture as a screen shows it close up: pixels made of red, green and blue subpixels with dark gaps; fades to an even tone when too small to resolve (no moire)."});
     }
-    d.push_back({"KillOutline", "Keyer",
+    d.push_back({"EdgeClean", "Keyer",
                  withMask({C("remove", "remove", "light outline", {"light outline", "dark outline", "both"}),
                            F("size", "size", 4, 0.5, 50, "How far the clean colour from inside the edge is spread outward (px)"),
                            F("erode", "erode", 1, 0, 20, "How far inside the edge the clean colour is taken from (px)"),
@@ -1500,10 +1500,10 @@ std::vector<NodeDef> build() {
                       C("field_order", "field order", "upper first", {"upper first", "lower first"})},
                      "30 to 24 fps: the 3:2 pulldown taken out, the split frame rebuilt from its fields."});
     }
-    d.push_back({"OFlow", "Time", retimeKnobs(false),
+    d.push_back({"FlowRetime", "Time", retimeKnobs(false),
                  "Retimes with optical flow: slow motion, speed ramps, frame-rate changes, motion blur."});
     d.push_back({"RIFE", "Time", retimeKnobs(true),
-                 "Retimes with the RIFE neural network: cleaner in-betweens than OFlow on hard motion. Uses the GPU when there is one."});
+                 "Retimes with the RIFE neural network: cleaner in-betweens than FlowRetime on hard motion. Uses the GPU when there is one."});
     // ---------------------------------------------------------------- Channel
     d.push_back({"Shuffle", "Channel",
                  {J("mapping", "mapping", json::array(),
@@ -1645,7 +1645,7 @@ std::vector<NodeDef> build() {
         d.push_back({"ColorTransfer", "Color", colorMask(ct),
                      "Transfers Target's colour statistics (mean and spread in a perceptual space) onto Source."});
     }
-    d.push_back({"MinColor", "Color",
+    d.push_back({"MatchMin", "Color",
                  colorMask({Ch("channels", "channels", "rgb"), C("mode", "mode", "offset", {"offset", "scale"}), Col("target", "target", 0, -1, 1),
                             B("per_frame", "analyse every frame", true),
                             When(Field(I("analysis_frame", "analysis frame", 1, -100000, 100000), 70), "per_frame=false")}),
@@ -1677,7 +1677,7 @@ std::vector<NodeDef> build() {
             k.push_back(When(F("fringe", "colour fringe", 0, 0, 0.5, "Red's disc a little bigger than green's, blue's a little smaller"), "filter_type=disc|bladed"));
             return k;
         };
-        d.push_back({"ZDefocus", "Filter",
+        d.push_back({"DepthDefocus", "Filter",
                      bokeh({S("depth", "depth channel", "depth.Z"), C("math", "depth math", "1/z", {"1/z", "z", "direct"}),
                             F("focus_plane", "focus plane (distance)", 5, 0, 1000), B("use_focus_point", "focus on a point", false),
                             When(XY("focus_point", "focus point", "$center", 0, 4096), "use_focus_point=true"),
@@ -1685,10 +1685,10 @@ std::vector<NodeDef> build() {
                             F("maximum", "maximum", 40, 0, 500), I("layers", "layers", 16, 2, 64),
                             C("output", "output", "result", {"result", "focal plane setup", "coc"}),
                             B("use_deep", "use deep samples", true,
-                              "With a deep input (DeepRead, ScanlineRender ...): every sample is blurred at its own depth, so what's "
+                              "With a deep input (DeepRead, SceneRender ...): every sample is blurred at its own depth, so what's "
                               "behind an out-of-focus edge shows through its blur. Off: the flattened image and its depth.Z."),
                             F("mix", "mix", 1, 0, 1)}),
-                     "Depth of field from a depth channel (depth.Z from ScanlineRender / BlenderRender is 1 / distance), or from "
+                     "Depth of field from a depth channel (depth.Z from SceneRender / BlenderRender is 1 / distance), or from "
                      "a deep input's samples. Blur = size x |1 - focus / distance|, up to maximum; 'pick focus' sets the focus plane from the viewer."});
         d.push_back({"Defocus", "Filter",
                      bokeh({F("defocus", "defocus (px)", 10, 0, 500), F("mix", "mix", 1, 0, 1)}),
@@ -1700,7 +1700,7 @@ std::vector<NodeDef> build() {
                       C("depth_math", "depth math", "1/z", {"1/z", "z"}), B("invert", "invert vectors", false),
                       Ch("channels", "channels", "rgba"), F("mix", "mix", 1, 0, 1)},
                      "Motion blur from motion vectors (pixels per frame, e.g. forward.u / forward.v from BlenderRender or "
-                     "ScanlineRender). Objects smear over a still background; with depth, foreground edges stay correct."});
+                     "SceneRender). Objects smear over a still background; with depth, foreground edges stay correct."});
     }
     d.push_back({"Median", "Filter", withMask({Ch("channels", "channels", "rgba"), F("size", "size", 3, 0, 25, "Radius in pixels")}),
                  "Each pixel becomes the median of its neighbourhood: removes specks and dust, keeps edges."});
@@ -1768,7 +1768,7 @@ std::vector<NodeDef> build() {
         d.push_back({rays, "Filter", withMask(k),
                      vol ? "Light streaks from the bright parts of the image, out from a centre." : "Streaks of the image towards or away from a centre (a zoom smear)."});
     }
-    d.push_back({"BumpBoss", "Filter",
+    d.push_back({"BumpLight", "Filter",
                  withMask({Ch("channels", "channels", "rgb"), F("depth", "depth", 5, 0, 50), F("light_angle", "light angle", 135, -180, 180),
                            F("light_elevation", "light elevation", 45, 0, 90), F("ambient", "ambient", 0.3, 0, 1)}),
                  "Lights the image as if its brightness (or the bump input's) were a relief."});
@@ -1957,7 +1957,7 @@ std::vector<NodeDef> build() {
                  {F("shutter", "shutter (frames)", 0.5, 0, 4), Width(C("shutteroffset", "shutter offset", "centred", {"centred", "start", "end"}), 100),
                   I("samples", "samples", 16, 2, 128), F("max_length", "max length (px)", 200, 1, 2000),
                   B("output_vectors", "output motion vectors (forward.u / v) instead", false)},
-                 "Motion blur from a transform: connect the Transform (Tracker, CornerPin...) to the transform input."});
+                 "Motion blur from a transform: connect the Transform (Tracker, FourPoint...) to the transform input."});
     d.push_back({"AdjustBBox", "Transform", {Split(XY("numpixels", "add pixels", json::array({25, 25}), -500, 500))},
                  "Grows (or with negative values, crops) the bounding box."});
     d.push_back({"BlackOutside", "Transform", {}, "A black pixel around the bounding box, so edges that extend show black."});
@@ -1975,7 +1975,7 @@ std::vector<NodeDef> build() {
                       Width(C("filter", "filter", "cubic", {"impulse", "cubic", "keys", "lanczos4", "lanczos6", "bilinear"}), 110)},
                      "Converts between panoramic projections (latlong, cube cross, angular map, mirror ball, fisheye) and rotates the panorama."});
     }
-    d.push_back({"TVIScale", "Transform", {C("scale", "scale", "2x", {"2x", "4x"}), F("detail", "detail", 0.3, 0, 1)},
+    d.push_back({"SmartUpscale", "Transform", {C("scale", "scale", "2x", {"2x", "4x"}), F("detail", "detail", 0.3, 0, 1)},
                  "Upscales 2x or 4x with a sharp filter and some detail recovery."});
     d.push_back({"GridWarp", "Transform",
                  withMask({Comps(XY("grid_size", "grid size", json::array({5, 5}), 2, 32), {"columns", "rows"}),
@@ -2011,7 +2011,7 @@ std::vector<NodeDef> build() {
                  "Deep nodes take them as they are; any other node sees them flattened."});
     d.push_back({"DeepToImage", "Deep",
                  {Tip(Width(C("depth", "depth", "1/z", {"1/z", "z", "none"}), 90),
-                      "depth.Z of the nearest visible sample: 1/z (what ScanlineRender and ZDefocus use), z (the distance) or none")},
+                      "depth.Z of the nearest visible sample: 1/z (what SceneRender and DepthDefocus use), z (the distance) or none")},
                  "Flattens deep samples front to back into an ordinary image."});
     auto zlimit = [](std::vector<KnobDef> k) {
         k.push_back(Div("Depth range"));
@@ -2076,8 +2076,8 @@ std::vector<NodeDef> build() {
                   C("rot_order", "rotation order", "ZXY", rotOrders), Div("Projection"),
                   F("focal", "focal length", 50, 5, 300, "mm"), F("haperture", "horiz aperture", 24.576, 1, 50, "film back width, mm"),
                   F("vaperture", "vert aperture", 18.672, 1, 50, "film back height, mm"), F("near", "near", 0.1, 0.001, 10)},
-                 "A 3D camera (looks down -Z, +Y up). Feed it to Card3D; a solved CameraTracker can export one."});
-    d.push_back({"Card3D", "3D",
+                 "A 3D camera (looks down -Z, +Y up). Feed it to Plane3D; a solved CameraTracker can export one."});
+    d.push_back({"Plane3D", "3D",
                  {XYZ("translate", "translate", json::array({0, 0, 0}), -100, 100), XYZ("rotate", "rotate", json::array({0, 0, 0}), -180, 180),
                   XYZ("scaling", "scale", json::array({1, 1, 1}), 0, 10), F("uniform_scale", "uniform scale", 1, 0, 10),
                   XYZ("pivot", "pivot", json::array({0, 0, 0}), -100, 100), C("rot_order", "rotation order", "ZXY", rotOrders),
@@ -2134,7 +2134,7 @@ std::vector<NodeDef> build() {
                       "Houdini, Blender or other compositors")},
                  "A camera solved from lines drawn on a still along the scene's axes - floor edges, a building's corners. Drag lines in "
                  "the viewer (red X, green Y up, blue Z), drag the origin cross onto the ground, set the scale. Feed it to Scene3D's cam input, "
-                 "Card3D or ScanlineRender like a Camera."});
+                 "Plane3D or SceneRender like a Camera."});
     auto xform = [&](std::vector<KnobDef> extra) {
         std::vector<KnobDef> k = {XYZ("translate", "translate", json::array({0, 0, 0}), -100, 100),
                                   XYZ("rotate", "rotate", json::array({0, 0, 0}), -180, 180),
@@ -2203,10 +2203,10 @@ std::vector<NodeDef> build() {
                      "and remesh here. UVs are kept through every edit."});
     }
     d.push_back({"TransformGeo", "3D", xform({}), "Moves the geometry coming into it."});
-    d.push_back({"Scene", "3D", {}, "Gathers geometry, cameras and axes for ScanlineRender and the 3D view."});
+    d.push_back({"Scene", "3D", {}, "Gathers geometry, cameras and axes for SceneRender and the 3D view."});
     d.push_back({"Project3D", "3D", {B("crop", "crop", true)},
                  "A material: projects its img through its cam input onto the geometry it feeds (camera projection)."});
-    d.push_back({"ScanlineRender", "3D",
+    d.push_back({"SceneRender", "3D",
                  {C("antialiasing", "antialiasing", "medium", {"none", "low", "medium", "high"}),
                   C("filter", "texture filter", "trilinear", {"impulse", "bilinear", "trilinear"}),
                   B("z_channel", "depth.Z output", true), B("motion_vectors", "motion vectors (forward / backward)", false),
@@ -2326,7 +2326,7 @@ std::vector<NodeDef> build() {
                       F("motionblur", "motion blur", 0, 0, 4), F("shutter", "shutter", 0.5, 0, 2),
                       C("shutteroffset", "shutter offset", "centred", {"centred", "start", "end"})},
                      "Reference-linked tracking: applies the motion of the node on its link input (a Tracker, PlanarTracker, "
-                     "CornerPin2D, Transform...) relative to this node's own reference frame. Copy it anywhere in the tree, each "
+                     "FourPoint, Transform...) relative to this node's own reference frame. Copy it anywhere in the tree, each "
                      "with its own reference frame. Linked to another ReferenceLink with nothing on its image input (a hub), it "
                      "follows whatever that one links to - reconnect the hub to swap the tracking everywhere."});
     }
@@ -2347,7 +2347,7 @@ std::vector<NodeDef> build() {
                      "the whole image onto the card; Match Move makes something lined up with the plate at the reference frame "
                      "follow the card; Stabilize holds the card's surface still. Concatenates with other transforms."});
     }
-    d.push_back({"CornerPin2D", "Transform",
+    d.push_back({"FourPoint", "Transform",
                  {XY("to1", "to1", "$corner1", -4000, 8000), XY("to2", "to2", "$corner2", -4000, 8000),
                   XY("to3", "to3", "$corner3", -4000, 8000), XY("to4", "to4", "$corner4", -4000, 8000),
                   Div("from"), XY("from1", "from1", "$corner1", -4000, 8000), XY("from2", "from2", "$corner2", -4000, 8000),
@@ -2510,7 +2510,7 @@ std::vector<NodeDef> build() {
                              "CC-BY-NC-4.0 (non-commercial use only)"),
                          Tip(C("kind", "depth", "relative", {"relative", "metric (metres)"}),
                              "relative: the scene's shape, no units (enough for DepthMix). metric: distance in metres "
-                             "(depth.Z = 1 / metres, like ScanlineRender's), to line up with a 3D scene"),
+                             "(depth.Z = 1 / metres, like SceneRender's), to line up with a 3D scene"),
                          Tip(I("max_size", "max size", 1280, 256, 4096), "The frames are made this small (long side) for the model; "
                                                                         "the depth is scaled back up to the plate"),
                          Tip(I("input_size", "detail", 518, 280, 1036), "The model's working size: higher = finer depth edges, slower, more GPU memory"),
@@ -2518,7 +2518,7 @@ std::vector<NodeDef> build() {
                          B("fp32", "full precision (slower)", false),
                          C("view", "view", "plate + depth.Z", {"plate + depth.Z", "depth (grey)"})}),
                  "Video Depth Anything: depth for the whole shot that holds steady from frame to frame (no flicker), as depth.Z. "
-                 "Feed it to DepthMix's depth input, ZDefocus, or anything that reads depth. Runs on the ML worker."});
+                 "Feed it to DepthMix's depth input, DepthDefocus, or anything that reads depth. Runs on the ML worker."});
     d.push_back({"CorridorKey", "AI",
                  frames({Tip(C("view", "view", "keyed", {"keyed", "plate + matte", "matte"}),
                              "keyed: CorridorKey's despilled foreground with its matte. plate + matte: your plate untouched, "
@@ -2527,7 +2527,7 @@ std::vector<NodeDef> build() {
                          Tip(F("despill", "despill", 0.5, 0, 1), "How much green / blue spill CorridorKey takes out of the foreground"),
                          Div("hint"),
                          Tip(C("hint_frames", "use hint", "every frame", {"every frame", "first frame", "none"}),
-                             "The hint input: a rough matte (white = keep), e.g. a quick Keylight or a garbage roto. "
+                             "The hint input: a rough matte (white = keep), e.g. a quick ScreenKeyer or a garbage roto. "
                              "Without one, CorridorKey picks the subject itself"),
                          Tip(C("hint_channel", "hint from", "alpha", {"alpha", "luminance"}), "Which part of the hint input is the matte"),
                          Tip(F("hint_quality", "hint trust", 0.95, 0.05, 1),

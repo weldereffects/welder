@@ -5,7 +5,7 @@
 //               winning; tile / neighbour max velocity as in McGuire et al. 2012),
 //               so moving objects smear over a still background and turn transparent
 //               at their edges, as in a real motion-blurred render
-//   ZDefocus    depth of field from a depth channel: depth layers by circle of
+//   DepthDefocus    depth of field from a depth channel: depth layers by circle of
 //               confusion, each blurred with a bokeh kernel (disc, bladed iris,
 //               gaussian, or an image), composited back to front
 //   Defocus     the same lens blur at one size everywhere
@@ -469,7 +469,7 @@ inline void boostHighlights(float* rgba, float thr, float gain) {
     rgba[2] *= s;
 }
 
-// ------------------------------------------------------------------ ZDefocus
+// ------------------------------------------------------------------ DepthDefocus
 class ZDefocusNode : public Node {
 public:
     int maxInputs() const override { return 3; }
@@ -999,7 +999,7 @@ public:
 
 void registerCGNodes() {
     auto& r = NodeRegistry::instance();
-    r.add("ZDefocus", [] { return std::make_unique<ZDefocusNode>(); });
+    r.add("DepthDefocus", [] { return std::make_unique<ZDefocusNode>(); });
     r.add("Defocus", [] { return std::make_unique<DefocusNode>(); });
     r.add("VectorBlur", [] { return std::make_unique<VectorBlurNode>(); });
 }

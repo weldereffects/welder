@@ -1,6 +1,6 @@
 // More filters: Median, DirBlur, MotionBlur (automatic, from optical flow), Convolve, Matrix,
 // EdgeExtend, DropShadow, Soften, Bilateral, Laplacian, GodRays, VolumeRays, Inpaint,
-// DegrainSimple, DegrainBlue, BumpBoss, ZSlice.
+// DegrainSimple, DegrainBlue, BumpLight, ZSlice.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -1095,7 +1095,7 @@ class VolumeRaysNode : public RaysBase {
     bool addDefault() const override { return true; }
 };
 
-// ------------------------------------------------------------------ BumpBoss
+// ------------------------------------------------------------------ BumpLight
 // Lights the image as if its luminance (or the bump input's) were a height map.
 class BumpBossNode : public Node {
 public:
@@ -1180,7 +1180,7 @@ void registerFilterExtraNodes() {
     r.add("DegrainBlue", [] { return std::make_unique<DegrainBlueNode>(); });
     r.add("GodRays", [] { return std::make_unique<GodRaysNode>(); });
     r.add("VolumeRays", [] { return std::make_unique<VolumeRaysNode>(); });
-    r.add("BumpBoss", [] { return std::make_unique<BumpBossNode>(); });
+    r.add("BumpLight", [] { return std::make_unique<BumpBossNode>(); });
     r.add("ZSlice", [] { return std::make_unique<ZSliceNode>(); });
 }
 

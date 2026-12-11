@@ -1,6 +1,6 @@
 // 2D tracking: track storage, pattern matching, and the transforms derived
 // from tracks (shared by the Tracker node, the editor's tracking jobs and the
-// exports to Transform / CornerPin2D / roto shapes).
+// exports to Transform / FourPoint / roto shapes).
 //
 // A Tracker node's "tracks" param is a list of
 //   {"name": "track 1", "enabled": true, "T": true, "R": false, "S": false,

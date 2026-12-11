@@ -9,7 +9,7 @@ Two kinds:
             scene without real units. Each shot segment is scaled so its near end is
             about 1. Written as "Z" holding the disparity - already the classic depth.Z sense.
   metric    distance in metres (Metric-Video-Depth-Anything). Welder turns it into
-            depth.Z = 1 / metres, like ScanlineRender's.
+            depth.Z = 1 / metres, like SceneRender's.
 
 Weights (models.json): Small - Apache 2.0; Base / Large - CC-BY-NC-4.0 (non-commercial).
 

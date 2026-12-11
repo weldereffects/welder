@@ -188,7 +188,7 @@ THE EDITOR
     multiply). Every size is in full-resolution pixels and follows proxy mode.
 
   GPU PROCESSING (Vulkan)
-    Transform, CornerPin2D, Tracker / Stabilize transforms, Defocus, ZDefocus,
+    Transform, FourPoint, Tracker / Stabilize transforms, Defocus, DepthDefocus,
     Blur and Sharpen run on the graphics card when there is one (any Vulkan GPU:
     NVIDIA, AMD, Intel; the driver provides it, nothing to install). Results
     match the CPU's, so viewer and farm renders agree. Edit > Preferences shows
@@ -214,7 +214,7 @@ THE EDITOR
     "also where the comp changed" makes new grain wherever the comp differs
     from the degrained plate, without painting a mask.
 
-  DENOISE (Filter > Denoise; like Reduce Noise / Neat Video)
+  DENOISE (Filter > Denoise)
     Defaults work on most plates: noise level "auto" measures the noise on
     flat areas of each frame. Two passes:
       temporal  averages each pixel with the frames either side ("temporal
@@ -230,7 +230,7 @@ THE EDITOR
     For a regrain workflow: Denoise the plate, comp, then CADGrain with the
     Denoise as the "degrain" input. The spatial pass runs on the GPU.
 
-  MORPH DISSOLVE (Merge > MorphDissolve; like Premiere's Morph Cut)
+  MORPH DISSOLVE (Merge > MorphDissolve)
     Transition from A to B where both warp towards each other along the
     optical flow while they dissolve, so a face or object moves into place
     instead of showing twice. timing: "frames" (start + length, eased) or
@@ -241,7 +241,7 @@ THE EDITOR
     morph - leave it on unless the clips are already framed the same.
     "dissolve bias" makes the colour change earlier or later than the shape.
 
-  WARP STABILIZE (Transform > WarpStabilize; like After Effects' Warp Stabilizer)
+  WARP STABILIZE (Transform > WarpStabilize)
     Press Analyse: it tracks features through the input's frame range in the
     background (progress in the panel; press again to stop) and measures the
     camera's position, rotation and scale on every frame. Things moving on
@@ -307,7 +307,7 @@ THE EDITOR
     a key per frame.
 
   FLOW MAPS AND MOTION VECTORS
-    VectorGenerator (Time): the plate's motion as channels, as is standard:
+    MotionVectors (Time): the plate's motion as channels, as is standard:
       forward.u / .v (where each pixel goes on the next frame) and
       backward.u / .v (the previous one), in pixels per frame. Use them in
       VectorBlur, IDistort, FlowMap (advect), or write them into an EXR for
@@ -337,12 +337,12 @@ THE EDITOR
               areas fade at different times so it doesn't pulse.
       advect  carries the "start frame" along the flow, frame after frame:
               paint or a texture that follows the plate's motion (flow from
-              VectorGenerator) or a painted current. It builds frame by frame,
+              MotionVectors) or a painted current. It builds frame by frame,
               so playing forward is quick; jumping far ahead works through
               the frames in between.
 
   TRANSFORMS CONCATENATE (as is standard)
-    A chain of Transform, Position, CornerPin2D, Tracker, PlanarTracker and
+    A chain of Transform, Position, FourPoint, Tracker, PlanarTracker and
     WarpStabilize nodes (and a Reformat at the end of one) is worked out as
     one transform and the image is resampled once, with the last node's
     filter: stacking them costs about the same as one and doesn't soften the
@@ -493,14 +493,13 @@ THE EDITOR
     transform: none / match-move / stabilize, with a reference frame. T
     tracks give the translation; two or more R / S tracks give rotation and
     scale.
-    Export: Transform (match-move or stabilize, baked keys), CornerPin2D
+    Export: Transform (match-move or stabilize, baked keys), FourPoint
     (four tracks), and in a Roto panel: transform > "match-move from
     tracker" bakes a tracker onto a shape.
-    .nk scripts: Tracker4 and CornerPin2D are imported.
+    .nk scripts: Tracker4 and corner pin nodes are imported.
 
   PLANAR TRACKING (PlanarTracker in the Tra toolbar group)
-    Tracks a flat surface (a screen, a wall, a sign) with perspective, like
-    Mocha or the advanced edition's planar tracker. Open its properties, then in the viewer:
+    Tracks a flat surface (a screen, a wall, a sign) with perspective. Open its properties, then in the viewer:
     Ctrl+Alt+click   start drawing the region (blue): click points around
                      a flat, textured area; click the first point or press
                      Enter to close it. Backspace removes the last point,
@@ -514,7 +513,7 @@ THE EDITOR
     drift; it stops where the match falls below "min match". Draw the
     region on the plane only - leave out things passing in front of it.
     transform: none / match-move / stabilize.
-    Export: CornerPin2D (match-move or stabilize). In a Roto panel,
+    Export: FourPoint (match-move or stabilize). In a Roto panel,
     transform > "match-move from tracker" bakes the planar track onto a
     shape's points (with perspective).
     .nk scripts: advanced-edition PlanarTracker nodes are imported.
@@ -524,7 +523,7 @@ THE EDITOR
     image into their img input as the texture; Axis (parent things to it
     through their axis input); TransformGeo; Scene (gathers geometry);
     Camera; Project3D (camera projection: image + camera, plugged into a
-    geometry's img input); ScanlineRender (bg, obj/scn, cam: renders the
+    geometry's img input); SceneRender (bg, obj/scn, cam: renders the
     scene back into the comp, with depth.Z).
     THE 3D VIEWER: Tab over the Viewer switches 2D / 3D (viewing a 3D node
     switches by itself). Maya's controls:
@@ -545,14 +544,14 @@ THE EDITOR
     isn't moved). The CameraTracker's point cloud and camera path show in
     the 3D view.
     In the 2D Viewer, the selected 3D object's manipulator is drawn over a
-    ScanlineRender's image, through its camera: drag it there too
+    SceneRender's image, through its camera: drag it there too
     (W move, E rotate, Shift+R scale; R stays the red channel).
 
   2D TRANSFORM HANDLES
     With a Transform's properties open, the viewer shows the classic jack: drag
     the centre to translate, Ctrl+drag it to move the pivot (the image
     stays put), drag the arm to rotate, the circle to scale, its small
-    squares to scale x or y. Position: drag its handle. CornerPin2D: drag
+    squares to scale x or y. Position: drag its handle. FourPoint: drag
     the four "to" corners. Animated values get a key on the current frame.
 
   VIEWER HANDLES ON OTHER NODES
@@ -601,7 +600,7 @@ THE EDITOR
        the floor makes it y = 0 (the blue grid shows it); "set origin" puts
        (0, 0, 0) at the selected points; select 2 points, type their real
        distance and "= distance" to set the scale.
-    5. Export: "Camera" (a Camera node with keys), "Card3D on selection" (a
+    5. Export: "Camera" (a Camera node with keys), "Plane3D on selection" (a
        card on the plane of the selected points, ready for an image in its
        img input), or files: .nk (a Camera2), .chan, and a Blender
        script (Scripting > Open > Run Script) that builds the camera and the
@@ -658,8 +657,8 @@ THE EDITOR
        camera, the points and the PointsToMesh move together, and with
        "move linked nodes with it" on (the default) so do: Cameras exported
        from the tracker (older exports too, while they still match the
-       solve), Card3Ds looking through the tracker or those cameras, the
-       geometry a ScanlineRender renders through them (an Axis above a
+       solve), Plane3Ds looking through the tracker or those cameras, the
+       geometry a SceneRender renders through them (an Axis above a
        card moves, not the card), and any 3D node you select along with
        the tracker. Hover the checkbox to see the list. Animated nodes
        keep their animation (each key moves); a transform driven by an
@@ -674,10 +673,10 @@ THE EDITOR
     the plate, comp, then a second LensDistortion set to redistort puts the
     lens back. Its "stmap" output writes the mapping as an ST map for other
     programs; STMap applies one.
-    Card3D renders an image on a card through a Camera or a CameraTracker.
+    Plane3D renders an image on a card through a Camera or a CameraTracker.
     Not yet: zoom shots, pure tripod pans (the camera must move a little for
     3D), hand-placed tracks.
-    .nk scripts: Camera and Card3D nodes are imported.
+    .nk scripts: Camera and card nodes are imported.
 
   AI NODES (the AI toolbar group; full notes in docs\ML.md)
     AlphaGen       a matte for a clip without a green screen (LTX Alpha Gen)
@@ -741,9 +740,9 @@ THE EDITOR
     Blender on it and the next few ("frames per launch"). The panel shows
     what Blender is doing; the timeline's "cache" button renders the range.
 
-  RETIMING (OFlow and RIFE in the Tim toolbar group)
+  RETIMING (FlowRetime and RIFE in the Tim toolbar group)
     Slow motion, speed ramps and frame-rate changes with real in-between
-    frames, like the classic OFlow / Kronos.
+    frames from optical flow.
     timing        output speed (0.5 = half speed, negative = backwards),
                   input speed, or frame: animate "frame" to choose which
                   input frame each output frame shows (speed ramps).
@@ -755,7 +754,7 @@ THE EDITOR
                   are warped with the colour); the rest take the nearest frame.
     shutter       samples > 1 averages in-betweens into motion blur;
                   shutter time is in output frames (0.5 = 180 degrees).
-    OFlow computes optical flow: raise "vector detail" for fine motion,
+    FlowRetime computes optical flow: raise "vector detail" for fine motion,
     lower "smoothness" to follow detail, turn on "flicker compensation"
     for changing light.
     RIFE uses the RIFE neural network (Practical-RIFE v4, in bin\models\rife):
@@ -764,10 +763,10 @@ THE EDITOR
     the CPU. The panel shows the device. "resolution: auto" runs plates
     larger than ~2K at half or quarter size. Add other ncnn RIFE models by
     copying their folder into bin\models\rife.
-    .nk scripts: OFlow2 and Kronos are imported as OFlow.
+    .nk scripts: the classic optical-flow retimers are imported as FlowRetime.
 
   KEYING (the Key toolbar group)
-    ScreenKeyer   Keylight-style colour-difference keyer. Press "pick" next to
+    ScreenKeyer   Colour-difference keyer. Press "pick" next to
                   screen colour, then click or drag a box over the screen in
                   the viewer (it samples the keyer's input, so you can view
                   the keyer while picking). Tune screen gain / balance, clip
@@ -775,8 +774,8 @@ THE EDITOR
                   View: final (despilled, premultiplied), intermediate,
                   matte, status (black = keyed, white = solid, grey = in
                   between). Inputs: source, garbage matte, core matte.
-    IBKColour ->  IBKColour builds a clean plate of the screen from the
-    IBKGimme      plate; connect it to IBKGimme's c input for an even key on
+    PlateExtend ->  PlateExtend builds a clean plate of the screen from the
+    EdgeKey      plate; connect it to EdgeKey's c input for an even key on
                   an unevenly lit screen.
     ChromaKeyer   key by chroma distance from a picked screen colour.
     Keyer         the classic Keyer: luminance / channel / saturation / greenscreen
@@ -788,8 +787,8 @@ THE EDITOR
     HueKeyer, Difference, Despill  , as is standard.
     Every colour knob has a "pick" button (samples what the viewer shows).
     Esc over the viewer stops picking.
-    .nk scripts: Keylight, IBKColour / IBKGimme, Keyer, Difference,
-    ChromaKeyer and HueKeyer are translated (Keylight -> ScreenKeyer).
+    .nk scripts: the OFX colour-difference keyer, the image-based keyers, Keyer,
+    Difference, ChromaKeyer and HueKeyer are translated (to ScreenKeyer, PlateExtend / EdgeKey ...).
 
   CREATIVE NODES
     Noise (Ima group): 19 types (perlin, value, blocky, turbulence, ridged,
@@ -815,9 +814,9 @@ THE EDITOR
 
   CG PASSES (motion vectors, depth, cryptomatte)
     VectorBlur (Fil): motion blur from forward.u / forward.v vectors
-    (BlenderRender's "motion vectors" pass, or ScanlineRender with "motion
+    (BlenderRender's "motion vectors" pass, or SceneRender with "motion
     vectors" on). Shutter in frames; with a depth channel, edges occlude right.
-    ZDefocus (Fil): depth of field from depth.Z. Set the focus plane, or
+    DepthDefocus (Fil): depth of field from depth.Z. Set the focus plane, or
     "pick focus" and click what should be sharp; "focal plane setup" shows
     red in front, green in focus, blue behind. Bokeh: disc, bladed iris,
     gaussian, or your own image in the "filter" input; highlights can bloom.
@@ -825,7 +824,7 @@ THE EDITOR
     Cryptomatte (Key): turn on the cryptomatte pass in BlenderRender, then
     "pick mattes" and click objects in the viewer (Ctrl+click removes), or
     add them by name. "preview colours" tints each object.
-    ScanlineRender: motion blur samples and shutter; motion vectors output.
+    SceneRender: motion blur samples and shutter; motion vectors output.
 
   COLOUR (OpenColorIO, ACES)
     Project Settings > Color: the OCIO config (built-in ACES studio config,
@@ -976,7 +975,7 @@ PSYCHEDELIC LOOKS THAT STAY IN THE PLATE
   hue-shifted and blurred a little more each frame: tracers, trails,
   tunnels. mode: mix (feedback = how long trails last), add / max / screen
   (feedback = how bright), under (trails only behind src's alpha). zoom
-  above 1 streams outward, below 1 falls inward. Put VectorGenerator of
+  above 1 streams outward, below 1 falls inward. Put MotionVectors of
   the plate on the flow input and the trails follow the motion (flow
   push). The mask input limits where it shows (invert a person matte:
   trails everywhere but the actor). Every knob can be driven by a
@@ -990,7 +989,7 @@ PSYCHEDELIC LOOKS THAT STAY IN THE PLATE
   the distance, gentle on the actor (amount near / far, curve). The depth
   comes from the depth input, or from B / A when they carry it: the AI
   Depth node on the plate (simplest: no tracking needed), a
-  ScanlineRender with depth.Z on (geometry from the CameraTracker, e.g.
+  SceneRender with depth.Z on (geometry from the CameraTracker, e.g.
   PointsToMesh), an EXR's depth, a depth map (set "it holds"). A matte works
   too: channel A, "1 near - 0 far" - a person matte keeps the effect off the
   person. "near / far from the frame" sets the range automatically; view >
@@ -999,16 +998,16 @@ PSYCHEDELIC LOOKS THAT STAY IN THE PLATE
   SurfaceLock (Transform): design an effect on the reference frame (a noise,
   paint, a pattern) and it sticks to the surfaces it covers as the camera
   moves, before and after that frame. Inputs: the effect, and
-  VectorGenerator on the plate. effect: animated keeps the effect's own
+  MotionVectors on the plate. effect: animated keeps the effect's own
   animation (an evolving noise riding on the wall); hold reference carries
   the reference frame's. For big camera moves the 3D way is steadier:
-  project onto the CameraTracker's geometry with ScanlineRender.
+  project onto the CameraTracker's geometry with SceneRender.
 
-  A starting recipe for a trip shot: plate -> VectorGenerator; effect
+  A starting recipe for a trip shot: plate -> MotionVectors; effect
   (Noise > GradientMap > Kaleidoscope) -> SurfaceLock (vectors = the
-  VectorGenerator) -> DepthMix over the plate (depth from the Depth node,
+  MotionVectors) -> DepthMix over the plate (depth from the Depth node,
   or an actor matte) ->
-  Feedback (flow = the VectorGenerator, zoom 1.01, hue shift 5).
+  Feedback (flow = the MotionVectors, zoom 1.01, hue shift 5).
 
 COMMAND-LINE RENDERER
   bin\welder.exe render examples\demo.weld -f 1-24 -v
@@ -1048,5 +1047,5 @@ OFX PLUGINS
   folders listed in OFX_PLUGIN_PATH (separate with ;). Welder.bat adds the
   bundled ofx-test-plugins folder. Installed plugins appear under the OFX
   toolbar button and in Tab search.
-  Commercial plugins (Sapphire, Neat Video, ...) are untested so far; plugins
+  Commercial plugins are untested so far; plugins
   that only support 8-bit images are refused with an explanation.

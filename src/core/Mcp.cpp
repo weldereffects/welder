@@ -375,7 +375,7 @@ const std::vector<Tool>& tools() {
          }},
         {"sample_deep", "Read deep samples",
          "Every deep sample (colour, alpha, Z front and ZBack back depth, as distances; null = infinitely far) of one "
-         "pixel [x, y] of a node, front to back. A deep node (DeepRead, DeepMerge, ScanlineRender...) gives all its samples; a flat node gives "
+         "pixel [x, y] of a node, front to back. A deep node (DeepRead, DeepMerge, SceneRender...) gives all its samples; a flat node gives "
          "one sample per pixel.",
          R"J({"type":"object","properties":{"node":{"type":"string"},"frame":{"type":"number"},"x":{"type":"number"},"y":{"type":"number"}},
             "required":["node","x","y"]})J",

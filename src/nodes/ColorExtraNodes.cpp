@@ -1,6 +1,6 @@
 // More colour nodes: Exposure, ColorLookup, HueCorrect, HSVTool, SoftClip, ColorMatrix, Posterize,
 // Toe, RollOffContrast, CrossTalk, Histogram (levels), ClipTest, PLogLin, MatchGrade, ColorTransfer,
-// MinColor, HistEQ, CMSTestPattern.
+// MatchMin, HistEQ, CMSTestPattern.
 //
 // The per-pixel ones share RGBOp: channels (which of R G B A are written), (un)premult by,
 // mask input and mix, like the other colour nodes.
@@ -624,7 +624,7 @@ class ColorTransferNode : public MatchBase {
     }
 };
 
-// ------------------------------------------------------------------ MinColor / HistEQ (whole-frame analysis of the input)
+// ------------------------------------------------------------------ MatchMin / HistEQ (whole-frame analysis of the input)
 class FrameStatOp : public RGBOp {
 public:
     void paramsChanged() override { cache_.clear(); }
@@ -647,7 +647,7 @@ protected:
     }
 };
 
-// MinColor: the darkest value of each channel over the frame goes to `target` (offset), or the
+// MatchMin: the darkest value of each channel over the frame goes to `target` (offset), or the
 // image is scaled so it does ("scale").
 class MinColorNode : public FrameStatOp {
     Fn prepare(RenderArgs& a, const Image&) override {
@@ -756,7 +756,7 @@ void registerColorExtraNodes() {
     r.add("PLogLin", [] { return std::make_unique<PLogLinNode>(); });
     r.add("MatchGrade", [] { return std::make_unique<MatchGradeNode>(); });
     r.add("ColorTransfer", [] { return std::make_unique<ColorTransferNode>(); });
-    r.add("MinColor", [] { return std::make_unique<MinColorNode>(); });
+    r.add("MatchMin", [] { return std::make_unique<MinColorNode>(); });
     r.add("HistEQ", [] { return std::make_unique<HistEQNode>(); });
     r.add("CMSTestPattern", [] { return std::make_unique<CMSTestPatternNode>(); });
 }

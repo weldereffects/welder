@@ -1,6 +1,6 @@
 // Retime quality / speed check on synthetic scenes with known in-betweens.
 //   retime_bench [width height]
-// Prints PSNR of Blend, OFlow and RIFE against the true middle frame.
+// Prints PSNR of Blend, FlowRetime and RIFE against the true middle frame.
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -69,7 +69,7 @@ int main(int argc, char** argv) {
         json j = {{"strata", 1}, {"format", {{"width", W}, {"height", H}}}, {"frame_range", {1, 10}}, {"nodes", nodes}};
         return Comp::fromJson(j, std::filesystem::temp_directory_path());
     };
-    auto truth = make("OFlow", json::object());
+    auto truth = make("FlowRetime", json::object());
     Engine te;
     // the true frame 1.5
     Image gt(Box(0, 0, W, H), rgbaChannels());
@@ -128,13 +128,13 @@ int main(int argc, char** argv) {
         }(), ms);
     };
     std::printf("%dx%d, background (3,1) px/frame, disc (-8,2) px/frame, middle frame\n", W, H);
-    run("frame (nearest)", "OFlow", {{"method", "frame"}});
-    run("blend", "OFlow", {{"method", "blend"}});
+    run("frame (nearest)", "FlowRetime", {{"method", "frame"}});
+    run("blend", "FlowRetime", {{"method", "blend"}});
     for (double d : {0.2, 0.5, 1.0})
         for (double s : {0.25, 0.5, 0.75}) {
             char l[64];
             std::snprintf(l, sizeof l, "oflow detail %.1f smooth %.2f", d, s);
-            run(l, "OFlow", {{"vector_detail", d}, {"smoothness", s}});
+            run(l, "FlowRetime", {{"vector_detail", d}, {"smoothness", s}});
         }
     if (rife::available())
         for (auto& m : rife::models()) {

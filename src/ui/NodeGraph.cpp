@@ -639,7 +639,7 @@ void createNode(App& app, UiState& ui, const std::string& type, const json& para
         const std::string f = app.comp->defaultWriteFile();
         if (!f.empty()) params0["file"] = f;
     }
-    if (type == "IBKGimme" && !params0.contains("hdr")) params0["hdr"] = true;  // a new one keeps HDR highlights (#164)
+    if (type == "EdgeKey" && !params0.contains("hdr")) params0["hdr"] = true;  // a new one keeps HDR highlights (#164)
     if (type == "EdgeExtend" && !params0.contains("mode")) {  // a new one carries the edge's own colours (#164); older scripts: the smooth fill
         params0["mode"] = "edge colours";
         params0["erode"] = 1;
@@ -3400,8 +3400,8 @@ void drawNodeGraph(App& app, UiState& ui) {
                 items.push_back({d.type, d.type, json::object()});
         // What other apps call the job: the nodes that do it here
         static const std::vector<std::pair<std::string, std::vector<std::string>>> kJobs = {
-            {"smart vector", {"SurfaceLock", "VectorGenerator"}}, {"smartvector", {"SurfaceLock", "VectorGenerator"}},
-            {"vector distort", {"SurfaceLock"}}, {"vectordistort", {"SurfaceLock"}}, {"motion vectors", {"VectorGenerator"}},
+            {"smart vector", {"SurfaceLock", "MotionVectors"}}, {"smartvector", {"SurfaceLock", "MotionVectors"}},
+            {"vector distort", {"SurfaceLock"}}, {"vectordistort", {"SurfaceLock"}}, {"motion vectors", {"MotionVectors"}},
         };
         if (q.size() >= 4)
             for (auto& [job, types] : kJobs)

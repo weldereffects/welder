@@ -1,6 +1,6 @@
 // Retiming: the timing curve (which source frame each output frame shows),
 // dense optical flow, and motion-compensated frame interpolation. Used by the
-// OFlow node (flow computed here) and the RIFE node (flow from the RIFE
+// FlowRetime node (flow computed here) and the RIFE node (flow from the RIFE
 // network); both end in the same warp-and-blend, so every channel (alpha,
 // depth, AOVs) is retimed from the original float data.
 #pragma once
@@ -27,7 +27,7 @@ class Node;
 namespace strata::retime {
 
 // ---------------------------------------------------------------- timing
-// Params (OFlow / Kronos):
+// Params (FlowRetime):
 //   "timing": "output speed" | "input speed" | "frame"
 //   "speed" (output speed), "input_speed", "frame" (source frame, animated)
 //   "input_first" / "input_last": the input range; it anchors the speed and

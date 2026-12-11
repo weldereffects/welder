@@ -6,7 +6,7 @@
 // and selection: click or drag a box (Shift adds, Ctrl removes), Delete
 // deletes the selected tracks, Esc stops tracking or solving.
 // Panel: track features, solve, scene orientation from the selected points,
-// exports (Camera node, Card3D on the selection, .nk / .chan / Blender files).
+// exports (Camera node, Plane3D on the selection, .nk / .chan / Blender files).
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -660,7 +660,7 @@ void drawCamTrackerPanel(App& app, UiState& ui, Node* n) {
         row("");
         kit::checkbox("move linked nodes with it", &st.carryLinked);
         if (ImGui::IsItemHovered()) {
-            std::string tip = "Cameras exported from this solve, Card3Ds and ScanlineRender geometry looking through it,\n"
+            std::string tip = "Cameras exported from this solve, Plane3Ds and SceneRender geometry looking through it,\n"
                               "and any selected 3D nodes get the same move, so they stay on the plate.";
             auto ln = scenemove::linked(*app.comp, n, {app.selection.begin(), app.selection.end()});
             tip += ln.empty() ? std::string("\n\nNothing linked yet.") : "\n\nNow:";
@@ -932,7 +932,7 @@ void drawCamTrackerPanel(App& app, UiState& ui, Node* n) {
     ImGui::EndDisabled();
     ImGui::SameLine();
     ImGui::BeginDisabled(sel.empty());
-    if (ImGui::Button("Card3D on selection")) {
+    if (ImGui::Button("Plane3D on selection")) {
         const int fr = (int)std::lround(app.frame);
         const camsolve::Cam* cm = sol->at(fr);
         if (!cm) cm = &sol->cams.front();
@@ -968,14 +968,14 @@ void drawCamTrackerPanel(App& app, UiState& ui, Node* n) {
                        {"uniform_scale", r4(us)}};
         app.checkpoint();
         app.edit([&app, params, uij, name](Comp& cc) {
-            Node* t = cc.addNode("Card3D", "Card3D", params, uij);
+            Node* t = cc.addNode("Plane3D", "Plane3D", params, uij);
             cc.setInput(t, 1, cc.find(name));
             app.selection = {t->name};
             app.message("added " + t->name + " on the selected points (camera: " + name + "); connect the image to its img input");
         });
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("A Card3D on the plane of the selected points (3+), or facing the camera (1-2), rendered through this solve");
+        ImGui::SetTooltip("A Plane3D on the plane of the selected points (3+), or facing the camera (1-2), rendered through this solve");
     ImGui::EndDisabled();
     ImGui::SameLine();
     if (ImGui::Button("Scene3D")) {  // the solve as a Scene3D (cards placed on its points), the selection carried over

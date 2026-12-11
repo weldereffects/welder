@@ -677,7 +677,7 @@ REFLINK_NK = r"""CornerPin2D {
  to2 {{curve x1001 900 920} {curve x1001 300 310}}
  to3 {{curve x1001 900 920} {curve x1001 700 710}}
  to4 {{curve x1001 500 520} {curve x1001 700 710}}
- name Mocha_Pin
+ name Planar_Pin
 }
 CornerPin2D {
  to1 {{input.to1} {input.to1}}
@@ -789,7 +789,7 @@ class GizmoNativeImport(unittest.TestCase):
         _, report, n = convert(REFLINK_NK)
         hub = n["INPUT_PIN_0"]
         self.assertEqual(hub["type"], "ReferenceLink")
-        self.assertEqual(hub["inputs"], [None, "Mocha_Pin"])  # a hub: follows what's on its input
+        self.assertEqual(hub["inputs"], [None, "Planar_Pin"])  # a hub: follows what's on its input
         lp = n["LINKED_PIN_1"]
         self.assertEqual(lp["type"], "ReferenceLink")
         self.assertEqual(lp["inputs"], ["Plate", "INPUT_PIN_0"])  # linked to the hub (written after it)
@@ -801,7 +801,7 @@ class GizmoNativeImport(unittest.TestCase):
         self.assertEqual(lt["inputs"][1], "INPUT_TRANSFORM_1")  # linked to a node further down the script
         self.assertEqual(lt["params"]["reference_frame"], 1010)
         self.assertEqual(n["INPUT_TRANSFORM_1"]["type"], "ReferenceLink")
-        self.assertEqual(n["Mocha_Pin"]["type"], "CornerPin2D")  # an ordinary corner pin stays one
+        self.assertEqual(n["Planar_Pin"]["type"], "FourPoint")  # an ordinary corner pin stays one
         g = n["Glow_Exponential1"]
         self.assertEqual(g["type"], "ExpoGlow")
         self.assertEqual(g["params"]["size"], 25)
@@ -845,9 +845,9 @@ class KeyerImport(unittest.TestCase):
         self.assertEqual(ky["params"]["range"], [0.1, 0.2, 1, 1])
         _, _, n2 = convert("Constant { inputs 0 name P }\nIBKColourV3 { screen_type blue erode 3 name C }\n"
                            "IBKGimmeV3 { inputs 2 screen_type blue name G }\n")
-        self.assertEqual(n2["C"]["type"], "IBKColour")
+        self.assertEqual(n2["C"]["type"], "PlateExtend")
         self.assertEqual(n2["C"]["params"]["screen_type"], "blue")
-        self.assertEqual(n2["G"]["type"], "IBKGimme")
+        self.assertEqual(n2["G"]["type"], "EdgeKey")
 
 
 TRACKER_NK = """Tracker4 {
@@ -925,7 +925,7 @@ class TrackerImport(unittest.TestCase):
     def test_cornerpin(self):
         _, _, n = convert("Constant { inputs 0 name C }\nCornerPin2D { to1 {10 20} to2 {100 20} to3 {100 90} to4 {10 90} "
                           "from1 {0 0} from2 {90 0} from3 {90 70} from4 {0 70} name CP }\n")
-        self.assertEqual(n["CP"]["type"], "CornerPin2D")
+        self.assertEqual(n["CP"]["type"], "FourPoint")
         self.assertEqual(n["CP"]["params"]["to2"], [100, 20])
 
 
@@ -994,7 +994,7 @@ class RetimeImport(unittest.TestCase):
     def test_oflow_and_kronos(self):
         _, _, n = convert(OFLOW_NK)
         p = n["OF1"]["params"]
-        self.assertEqual(n["OF1"]["type"], "OFlow")
+        self.assertEqual(n["OF1"]["type"], "FlowRetime")
         self.assertEqual(p["method"], "blend")
         self.assertEqual(p["timing"], "frame")
         self.assertEqual(p["input_first"], 1001)
@@ -1004,7 +1004,7 @@ class RetimeImport(unittest.TestCase):
         self.assertEqual(p["filter"], "cubic")
         self.assertEqual(p["shutter_samples"], 3)
         k = n["K1"]["params"]
-        self.assertEqual(n["K1"]["type"], "OFlow")
+        self.assertEqual(n["K1"]["type"], "FlowRetime")
         self.assertAlmostEqual(k["speed"], 0.25)
         self.assertEqual(n["K1"]["inputs"], ["OF1"])
 
@@ -1021,7 +1021,7 @@ VectorGenerator {
 }
 """)
         p = n["VG1"]["params"]
-        self.assertEqual(n["VG1"]["type"], "VectorGenerator")
+        self.assertEqual(n["VG1"]["type"], "MotionVectors")
         self.assertAlmostEqual(p["vector_detail"], 0.5)
         self.assertAlmostEqual(p["smoothness"], 0.7)
         self.assertTrue(p["flicker"])
@@ -1062,7 +1062,7 @@ class CameraImport(unittest.TestCase):
         self.assertEqual(cam["params"]["translate"][1], 1.5)
         self.assertEqual(cam["params"]["translate"][0]["keys"][2], [3.0, 2.0])
         card = n["Card1"]
-        self.assertEqual(card["type"], "Card3D")
+        self.assertEqual(card["type"], "Plane3D")
         self.assertEqual(card["params"]["rotate"], [0.0, 25.0, 0.0])
         self.assertEqual(card["params"]["uniform_scale"], 4.0)
         self.assertEqual(card["inputs"], ["Plate", "Cam1"])
@@ -1127,7 +1127,7 @@ class Scene3DImport(unittest.TestCase):
         self.assertEqual(n["Ball"]["params"]["radius"], 0.5)
         self.assertEqual(n["Scn"]["type"], "Scene")
         self.assertEqual(n["Ax"]["type"], "Axis")
-        self.assertEqual(n["SR"]["type"], "ScanlineRender")
+        self.assertEqual(n["SR"]["type"], "SceneRender")
         self.assertEqual(n["SR"]["params"]["antialiasing"], "medium")
         self.assertEqual(len(n["SR"]["inputs"]), 3)
 
@@ -1522,7 +1522,7 @@ AdjBBox { numpixels {10 10} name AB }
 Constant { inputs 0 name Key }
 KillOutline { name KO1 }
 """)
-        self.assertEqual(n["KO1"]["type"], "KillOutline")
+        self.assertEqual(n["KO1"]["type"], "EdgeClean")
         self.assertEqual(n["KO1"]["inputs"], ["Key"])
         self.assertNotIn("KillOutline", report["unsupported_classes"])
 

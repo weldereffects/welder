@@ -209,7 +209,7 @@ bool gpuWarpBlur(const Image& src, const std::vector<Mat3>& invs, const Filter& 
 
 // Shared implementation for matrix-driven nodes.
 // Transforms concatenate, as is standard: a chain of them (Transform, Position,
-// CornerPin2D, Tracker, PlanarTracker, WarpStabilize, and a Reformat at its
+// FourPoint, Tracker, PlanarTracker, WarpStabilize, and a Reformat at its
 // end) multiplies its matrices and samples the source once, with the last
 // node's filter - so stacked transforms cost one resample and don't soften
 // the image at every step. The chain stops at a node with motion blur, one
@@ -666,7 +666,7 @@ public:
     }
 };
 
-// CornerPin2D: maps the four "from" corners onto the four "to" corners.
+// FourPoint: maps the four "from" corners onto the four "to" corners.
 // params: to1..to4, from1..from4 (default: the format corners, bottom-left
 // first, counter-clockwise), invert, filter.
 class CornerPin2DNode : public MatrixNode {
@@ -700,7 +700,7 @@ public:
 };
 
 // ReferenceLink: the classic reference-linked corner pins / transforms / trackers, as one node. The
-// node on its link input (a Tracker, PlanarTracker, CornerPin2D, Transform or any 2D transform)
+// node on its link input (a Tracker, PlanarTracker, FourPoint, Transform or any 2D transform)
 // supplies the motion; this node applies that motion relative to its own reference frame:
 // M(frame) * M(reference)^-1 (match-move), or its inverse (stabilize). Many ReferenceLinks can
 // share one link, each with its own reference frame; and a ReferenceLink with nothing on its
@@ -1055,7 +1055,7 @@ public:
     }
 };
 
-// Card3D: places the image on a card in 3D and renders it through a camera
+// Plane3D: places the image on a card in 3D and renders it through a camera
 // (input 1: a Camera or a solved CameraTracker; default: a 50 mm camera at the
 // origin). The card sits at z = -1 in its own space, sized by the "lens-in"
 // focal / h.aperture so that with default settings the image is unchanged;
@@ -1810,7 +1810,7 @@ public:
     }
 };
 
-// ------------------------------------------------------------------ TVIScale
+// ------------------------------------------------------------------ SmartUpscale
 // Upscales by 2 or 4 with a sharp (lanczos) filter and a touch of detail recovery.
 class TVIScaleNode : public Node {
 public:
@@ -2006,8 +2006,8 @@ public:
 void registerTransformNodes() {
     NodeRegistry::instance().add("Tracker", [] { return std::make_unique<TrackerNode>(); });
     NodeRegistry::instance().add("PlanarTracker", [] { return std::make_unique<PlanarTrackerNode>(); });
-    NodeRegistry::instance().add("Card3D", [] { return std::make_unique<Card3DNode>(); });
-    NodeRegistry::instance().add("CornerPin2D", [] { return std::make_unique<CornerPin2DNode>(); });
+    NodeRegistry::instance().add("Plane3D", [] { return std::make_unique<Card3DNode>(); });
+    NodeRegistry::instance().add("FourPoint", [] { return std::make_unique<CornerPin2DNode>(); });
     auto& r = NodeRegistry::instance();
     r.add("Transform", [] { return std::make_unique<TransformNode>(); });
     r.add("TransformMasked", [] { return std::make_unique<TransformMaskedNode>(); });
@@ -2017,7 +2017,7 @@ void registerTransformNodes() {
     r.add("BlackOutside", [] { return std::make_unique<BlackOutsideNode>(); });
     r.add("Tile", [] { return std::make_unique<TileNode>(); });
     r.add("SphericalTransform", [] { return std::make_unique<SphericalTransformNode>(); });
-    r.add("TVIScale", [] { return std::make_unique<TVIScaleNode>(); });
+    r.add("SmartUpscale", [] { return std::make_unique<TVIScaleNode>(); });
     r.add("GridWarp", [] { return std::make_unique<GridWarpNode>(); });
     r.add("ReferenceLink", [] { return std::make_unique<ReferenceLinkNode>(); });
     r.add("CardTransform", [] { return std::make_unique<CardTransformNode>(); });

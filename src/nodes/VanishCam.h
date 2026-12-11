@@ -1,6 +1,6 @@
 // VanishingCamera: a camera (focal length, orientation, position) solved from lines drawn on a
 // still along the scene's axes - the edges of a floor, a building, a table - and handed to
-// Scene3D / Card3D / ScanlineRender like any Camera.
+// Scene3D / Plane3D / SceneRender like any Camera.
 //
 // The maths. Lines that are parallel in the world meet in the image at a vanishing point v
 // (homogeneous, in pixels centred on the frame centre). Through a pinhole with focal length f

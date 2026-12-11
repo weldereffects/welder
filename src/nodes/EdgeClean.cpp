@@ -1,7 +1,7 @@
-// KillOutline: takes out the light (or dark) rim a key leaves around its edge.
+// EdgeClean: takes out the light (or dark) rim a key leaves around its edge.
 //
 // A keyed edge often keeps a thin outline of the old background: brighter than the subject
-// against a light screen, darker against a dark one. KillOutline finds the clean colour just
+// against a light screen, darker against a dark one. EdgeClean finds the clean colour just
 // inside the edge (the matte eroded by "erode", its colour spread outward over "size" pixels
 // by a normalized blur), and in the edge band - where the matte isn't solid core - holds each
 // pixel's colour to it: a light outline can't be brighter than the colour inside, a dark one
@@ -167,6 +167,6 @@ public:
 
 }  // namespace
 
-void registerKillOutline() { NodeRegistry::instance().add("KillOutline", [] { return std::make_unique<KillOutlineNode>(); }); }
+void registerKillOutline() { NodeRegistry::instance().add("EdgeClean", [] { return std::make_unique<KillOutlineNode>(); }); }
 
 }  // namespace strata
