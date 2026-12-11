@@ -434,6 +434,7 @@ struct CurveEditorState {
     KeySel dragHandleKey;
     int dragHandleSide = 1;
     bool snap = true;
+    bool hideFlat = false;  // hide curves whose keys all hold one value
 };
 struct DopeSheetState {
     double f0 = 0, f1 = 100;

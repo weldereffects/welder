@@ -56,7 +56,7 @@ inline ExprHook& linkHook() {
 // The curve's "pre" / "post" say what it does before its first key / after its last (#139):
 //   "constant" (the default: the end key's value), "linear" (on along the end tangent),
 //   "loop" (the keys repeat), "pingpong" (forwards, then backwards) or "relative" (repeats,
-//   each cycle starting where the last ended).
+//   each cycle starting where the last ended). "pre_count" / "post_count" limit the repeats (then hold).
 inline const json* keyOpts(const json& keys, size_t i) {
     const json& k = keys[i];
     return k.size() > 2 && k[2].is_object() ? &k[2] : nullptr;
@@ -104,9 +104,45 @@ inline double evalCurveIn(const json& v, double frame);
 
 inline double evalCurveKeys(const json& v, double frame);
 
-inline double evalCurve(const json& v, double frame) { return evalCurveKeys(v, frame); }
+// The curve's noise modifier (#166), live on top of its keys: "noise": {"amount", "scale" (frames
+// from one bump to the next), "seed", "detail" (octaves, 1-4), "first" / "last" (only between these
+// frames, fading in and out over a bump; absent: everywhere)}. Smooth value noise, -amount..amount.
+inline double curveNoise(const json& v, double frame) {
+    auto it = v.find("noise");
+    if (it == v.end() || !it->is_object()) return 0.0;
+    const json& n = *it;
+    const double amt = n.value("amount", 0.0);
+    if (amt == 0) return 0.0;
+    const double scale = std::max(0.01, n.value("scale", 10.0));
+    const unsigned seed = (unsigned)n.value("seed", 1);
+    const int detail = std::clamp(n.value("detail", 1), 1, 4);
+    auto hash = [seed](long long i) {  // -1..1 for an integer lattice point
+        unsigned long long h = (unsigned long long)i * 0x9E3779B97F4A7C15ULL ^ ((unsigned long long)seed * 0xC2B2AE3D27D4EB4FULL);
+        h ^= h >> 31, h *= 0xBF58476D1CE4E5B9ULL, h ^= h >> 27, h *= 0x94D049BB133111EBULL, h ^= h >> 33;
+        return (double)(h & 0xFFFFFF) / 0x7FFFFF - 1.0;
+    };
+    double sum = 0, norm = 0, a = 1, x = frame / scale;
+    for (int o = 0; o < detail; ++o) {
+        const double fl = std::floor(x), t = x - fl, u = t * t * (3 - 2 * t);
+        const long long i = (long long)fl + o * 7919;
+        sum += a * (hash(i) + (hash(i + 1) - hash(i)) * u);
+        norm += a;
+        a *= 0.5;
+        x *= 2;
+    }
+    double r = amt * sum / norm;
+    if (n.contains("first") && n.contains("last") && n["first"].is_number() && n["last"].is_number()) {
+        const double f0 = n["first"].get<double>(), f1 = n["last"].get<double>();
+        if (frame <= f0 || frame >= f1) return 0.0;
+        const double ramp = std::min({1.0, (frame - f0) / scale, (f1 - frame) / scale});
+        r *= ramp;
+    }
+    return r;
+}
 
-// The keys (and what they do before the first / after the last).
+inline double evalCurve(const json& v, double frame) { return evalCurveKeys(v, frame) + curveNoise(v, frame); }
+
+// The keys alone (and what they do before the first / after the last), without a modifier.
 inline double evalCurveKeys(const json& v, double frame) {
     const json& keys = v["keys"];
     if (!keys.is_array() || keys.empty()) return 0.0;
@@ -119,6 +155,12 @@ inline double evalCurveKeys(const json& v, double frame) {
     // (the end keys' slopes on the curve's side: the tangent the curve really has there)
     if (mode == "linear") return before ? va + keySlope(v, 0, 1) * (frame - a) : vb + keySlope(v, n - 1, 0) * (frame - b);
     if (mode != "loop" && mode != "pingpong" && mode != "relative") return before ? va : vb;
+    // "pre_count" / "post_count": repeat that many times, then hold where the last repeat ended (0: forever)
+    if (const int cnt = v.value(before ? "pre_count" : "post_count", 0); cnt > 0) {
+        const double P0 = b - a;
+        if (before && frame < a - cnt * P0) frame = a - cnt * P0;
+        if (!before && frame > b + cnt * P0) frame = b + cnt * P0 - 1e-9 * P0;
+    }
     const double P = b - a, c = std::floor((frame - a) / P), t = frame - a - c * P;  // cycle c, t into it
     if (mode == "pingpong") return evalCurveIn(v, (long long)c % 2 != 0 ? b - t : a + t);
     double r = evalCurveIn(v, a + t);
