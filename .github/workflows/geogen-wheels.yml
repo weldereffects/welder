@@ -75,6 +75,7 @@ jobs:
         shell: bash
         run: |
           python -m pip install --no-deps dist/*.whl
+          python -m pip install "triton-windows>=3.4,<3.5"  # flex_gemm's kernels import triton (same pin as requirements-geogen.txt)
           # (no GPU here: importing loads the compiled modules against PyTorch's CUDA runtime)
           python -c "import torch, flex_gemm.kernels.cuda, cumesh, o_voxel._C; print('ok', torch.__version__)"
       - uses: actions/upload-artifact@v4
