@@ -17,6 +17,9 @@ fetch() {  # <url> <commit> <folder>
 }
 
 fetch https://github.com/JeffreyXiang/FlexGEMM "$FLEX_GEMM_COMMIT" "$dest/flex_gemm"
+# MSVC (through nvcc) needs "template" before a member template called on a tensor whose type depends on
+# the generic lambda's T ("error: type name is not allowed"); GCC accepts both.
+sed -i 's/\([a-z_]*\)\.data_ptr<T>(/\1.template data_ptr<T>(/g' "$dest/flex_gemm/flex_gemm/kernels/cuda/spconv/sparse_neighbor_map.cu"
 
 fetch https://github.com/JeffreyXiang/CuMesh "$CUMESH_COMMIT" "$dest/cumesh"
 # CuMesh's BVH (cumesh._cubvh, from the cubvh submodule) is based on instant-ngp's, under NVIDIA's
