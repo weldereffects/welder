@@ -2163,6 +2163,35 @@ std::vector<NodeDef> build() {
                  "A cylinder along Y."});
     d.push_back({"ReadGeo", "3D", xform({Div("File"), File("file", "file")}), "Reads an OBJ model (with its UVs), textured with its img input."});
     {
+        // GeoGen: the generate settings first, then the transform (like other geometry)
+        std::vector<KnobDef> k = {
+            InfoRow("pointmesh", ""),
+            Tip(C("quality", "quality", "High", {"Draft", "High", "Ultra"}),
+                "Draft: 512 voxels, quick (fits 8-12 GB). High: 1024. Ultra: 1536, finest detail, slowest"),
+            Tip(I("seed", "seed", 0, 0, 2147483647), "Another seed gives another take on the hidden sides"),
+            Tip(I("triangles", "triangles", 200000, 1000, 2000000), "The mesh is simplified to about this many"),
+            C("texture_size", "texture size", "2048", {"1024", "2048", "4096"}),
+            Tip(C("vram", "GPU memory", "Auto", {"Auto", "Full", "Low"}),
+                "Low moves each model to the GPU only while it runs (TRELLIS.2's low-VRAM mode): slower, fits 12-16 GB. "
+                "Auto: Low below 24 GB"),
+            Tip(I("steps", "steps", 0, 0, 100), "Sampling steps for each stage; 0: the model's own"),
+            Tip(B("use_alpha", "use image alpha", true),
+                "A picture with an alpha cut-out is used as it is; otherwise the object is cut out by BiRefNet (or by the mask input)"),
+            Tip(C("mask_channel", "mask from", "alpha", {"alpha", "luminance"}), "Which channel of the mask input says what the object is"),
+            Btn("geogen_save", "Save GLB + OBJ...",
+                "The generated files: GLB (PBR material) and OBJ with its MTL and texture maps, as generated (without this node's transform)"),
+            Btn("abc_export", "Alembic (.abc)...", "The mesh, placed by this node's transform, as Alembic")};
+        auto t = xform({});
+        k.push_back(Div("Transform"));
+        k.insert(k.end(), t.begin(), t.end());
+        d.push_back({"GeoGen", "AI", k,
+                     "Image to 3D: TRELLIS.2 (Microsoft, MIT) makes a textured mesh of the object in the picture on the img input "
+                     "(the frame shown when you press Generate 3D). Geometry like ReadGeo: view it in 3D, feed it to Scene or "
+                     "ScanlineRender, export GLB / OBJ / Alembic. Its 2D output is the baked texture. The object is cut out by "
+                     "the image's alpha, the mask input, or BiRefNet. Needs an NVIDIA GPU (24 GB for High at full speed; "
+                     "Draft or GPU memory Low for 12-16 GB). Runs on the ML worker."});
+    }
+    {
         auto k = xform({});
         k.insert(k.begin(),
                  {InfoRow("pointmesh", ""), Btn("pointmesh_obj", "Export OBJ..."),

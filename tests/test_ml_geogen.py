@@ -368,9 +368,9 @@ class TestJob(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(self.job, r["files"][k])), k)
         self.assertEqual(r["mesh"], "out/geogen.obj")
         self.assertEqual(r["texture_frame"], 7)
-        tex = np.load(os.path.join(out, "texture.7.npy"))
+        tex = np.load(os.path.join(out, "rgba.7.npy"))
         self.assertEqual(tex.shape, (256, 256, 4))
-        self.assertEqual(r["outputs"]["texture"]["frames"], [7])
+        self.assertEqual(r["outputs"]["rgba"]["frames"], [7])
         # +Y up: the box's corners came through the axis swap
         with open(os.path.join(out, "geogen.obj"), encoding="utf-8") as f:
             vs = [ln for ln in f if ln.startswith("v ")]

@@ -49,6 +49,7 @@ own source and build scripts are public, so you can rebuild Welder against a mod
 | SAM 2 code (the segmentation tools) | Apache-2.0 | `bin/ml/strata_ml/vendor/sam2pkg/LICENSE` |
 | Video Depth Anything code (the depth tools) | Apache-2.0 | `bin/ml/strata_ml/vendor/video_depth_anything/LICENSE` |
 | DWPose code via easy_dwpose (LTX Union Control pose) | Apache-2.0 | `bin/ml/strata_ml/vendor/dwpose/LICENSE` |
+| TRELLIS.2 inference code (the GeoGen node) | MIT | `bin/ml/strata_ml/vendor/trellis2pkg/LICENSE` |
 
 The AI models these tools use are not included. They are downloaded from Hugging Face when you
 first use them, each under the licence on its Hugging Face page. Check a model's licence before
@@ -56,6 +57,9 @@ using it on paid work: some (the larger Video Depth Anything models, for example
 non-commercial use only, and LTX has its own licence terms. CorridorKey (Corridor Digital) is not
 included either, code or weights: the CorridorKey node downloads both from Corridor Digital's GitHub
 and Hugging Face pages, under the Corridor Key Licence 2.0.
+GeoGen's compiled helpers (FlexGEMM, CuMesh, o-voxel; MIT) are downloaded by ML setup as wheels this
+repository's GitHub workflow builds; CuMesh is built without its BVH, which carries NVIDIA's
+non-commercial source licence. GeoGen never installs nvdiffrast or RMBG-2.0 (both non-commercial).
 
 The Windows build is compiled with MinGW-w64; its runtime libraries are linked statically under
 the GCC Runtime Library Exception and the MinGW-w64 licences.

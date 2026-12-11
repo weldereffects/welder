@@ -11,6 +11,8 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <sstream>
+#include <stdexcept>
 #include <thread>
 
 #include "../core/Comp.h"
@@ -493,6 +495,155 @@ public:
         return s;
     }
 };
+
+// ================================================================= GeoGen
+// TRELLIS.2: a textured mesh from one picture (strata_ml/tasks/geogen.py). Geometry like ReadGeo (axis input,
+// transform knobs; Scene, ScanlineRender, the 3D view, Alembic export all take it); its own image is the baked
+// base colour texture, which is what the mesh is textured with. The worker writes out/geogen.obj (+ .mtl, the
+// PNG maps and .glb) and the texture again as the "rgba" output.
+class GeoGenNode : public MLNode, public geo::MeshSource {
+public:
+    int maxInputs() const override { return 3; }
+    std::string inputLabel(int i) const override { return i == 0 ? "img" : i == 1 ? "axis" : "mask"; }
+    bool timeDependent() const override { return false; }
+    std::string slotLabel(const std::string&) const override { return "Generate 3D"; }
+
+    // ------------------------------------------------------------ the mesh
+    std::shared_ptr<const geo::Mesh> sourceMesh(double, std::string* status) override {
+        const std::string key = result("main");
+        std::lock_guard<std::mutex> l(m_);
+        if (key != key_) {
+            key_ = key;
+            mesh_.reset();
+            error_.clear();
+            if (!key.empty()) {
+                auto r = ml::jobResult(key);
+                const std::string rel = r ? r->value("mesh", std::string()) : std::string();
+                if (rel.empty()) {
+                    error_ = "the result has no mesh";
+                } else {
+                    std::string err;
+                    auto m = geo::loadObj((std::filesystem::path(ml::jobDir(key)) / rel).string(), &err);
+                    if (m) mesh_ = std::move(m);
+                    else error_ = err.empty() ? "can't read the mesh" : err;
+                }
+            }
+        }
+        if (status) {
+            if (key.empty()) *status = "";
+            else if (!error_.empty()) *status = "error: " + error_;
+            else if (mesh_) {
+                auto r = ml::jobResult(key);
+                *status = r ? r->value("message", std::string()) : std::string();
+            }
+        }
+        return mesh_;
+    }
+
+    // ------------------------------------------------------------ the texture (the node's image)
+    int textureSize() const {
+        auto r = ml::jobResult(result("main"));
+        int s = r ? r->value("texture_size", 0) : 0;
+        return s > 0 ? s : 1024;
+    }
+    Format format(Engine& e, double) override {
+        Format f;
+        f.width = f.height = textureSize();
+        f.pixelAspect = 1.0;
+        return scaledFormat(f, e.scale());
+    }
+    Box dod(Engine& e, double f) override {
+        Format fm = format(e, f);
+        return Box(0, 0, fm.width, fm.height);
+    }
+    ChannelSet channels(Engine&, double) override { return rgbaChannels(); }
+    void render(RenderArgs& a, Image& out) override {
+        std::fill(out.data.begin(), out.data.end(), 0.0f);
+        auto r = resultJson("main");
+        if (!r) return;
+        const int tf = r->value("texture_frame", 1);
+        fillFromOutput(a, out, "main", "rgba", {{out.ch("R"), 0}, {out.ch("G"), 1}, {out.ch("B"), 2}, {out.ch("A"), 3}}, tf);
+    }
+
+    JobSpec spec(const std::string&, Engine&) override {
+        JobSpec s;
+        s.task = "geogen";
+        const int f = (int)std::lround(runFrame);
+        InputSpec img{"img", 0, true};
+        img.frame = f;
+        img.maxSize = 2048;  // (TRELLIS.2 looks at 1024 at most)
+        InputSpec mask{"mask", 2, false};
+        mask.frame = f;
+        mask.maxSize = 2048;
+        s.inputs = {img, mask};
+        s.first = s.last = f;
+        s.params = pick(params, {{"quality", "High"}, {"seed", 0}, {"triangles", 200000}, {"vram", "Auto"},
+                                 {"steps", 0}, {"mask_channel", "alpha"}, {"use_alpha", true}});
+        const std::string ts = params.str("texture_size", "2048");
+        s.params["texture_size"] = std::atoi(ts.c_str()) > 0 ? std::atoi(ts.c_str()) : 2048;
+        s.params["frame"] = f;
+        s.models = {"trellis2-4b", "trellis-image-ssdec", "dinov3-vitl16", "birefnet"};
+        if (!input(0)) s.error = "connect a picture to the img input";
+        return s;
+    }
+
+private:
+    std::mutex m_;
+    std::string key_ = "\x01";  // (nothing loaded yet)
+    std::shared_ptr<const geo::Mesh> mesh_;
+    std::string error_;
+};
+
+bool saveGeoGenFilesImpl(Node* n, const std::string& path0, std::string* err) {
+    auto* g = dynamic_cast<GeoGenNode*>(n);
+    const std::string key = g ? g->result("main") : "";
+    auto r = ml::jobResult(key);
+    if (!r || !r->contains("files") || !(*r)["files"].is_object()) {
+        if (err) *err = "nothing generated yet";
+        return false;
+    }
+    namespace fs = std::filesystem;
+    fs::path path(path0);
+    const std::string ext = path.extension().string();
+    if (ext == ".glb" || ext == ".obj" || ext == ".GLB" || ext == ".OBJ") path.replace_extension();
+    const std::string base = path.filename().string();
+    if (base.empty()) {
+        if (err) *err = "no file name";
+        return false;
+    }
+    const fs::path dir = path.parent_path(), job = ml::jobDir(key);
+    const json& files = (*r)["files"];
+    // the worker's names start with "geogen": the copies take the chosen name (and the OBJ / MTL say so)
+    auto rename = [&](const std::string& rel) {
+        std::string f = fs::path(rel).filename().string();
+        return f.rfind("geogen", 0) == 0 ? base + f.substr(6) : f;
+    };
+    try {
+        for (auto& [kind, v] : files.items()) {
+            if (!v.is_string()) continue;
+            const fs::path src = job / v.get<std::string>();
+            const fs::path dst = dir / rename(v.get<std::string>());
+            if (kind == "obj" || kind == "mtl") {
+                std::ifstream in(src, std::ios::binary);
+                std::stringstream ss;
+                ss << in.rdbuf();
+                std::string t = ss.str();
+                for (const char* name : {"geogen_basecolor.png", "geogen_metallic_roughness.png", "geogen.mtl"}) {
+                    const std::string from = name, to = rename(name);
+                    for (size_t p = t.find(from); p != std::string::npos; p = t.find(from, p + to.size()))
+                        t.replace(p, from.size(), to);
+                }
+                if (!ml::writeFile(dst.string(), t)) throw std::runtime_error("can't write " + dst.string());
+            } else {
+                fs::copy_file(src, dst, fs::copy_options::overwrite_existing);
+            }
+        }
+    } catch (const std::exception& e) {
+        if (err) *err = e.what();
+        return false;
+    }
+    return true;
+}
 
 // ================================================================= Depth
 // Video Depth Anything: depth for the whole shot, steady from frame to frame. The worker writes
@@ -1874,6 +2025,8 @@ public:
 
 }  // namespace
 
+bool saveGeoGenFiles(Node* n, const std::string& path, std::string* err) { return saveGeoGenFilesImpl(n, path, err); }
+
 CorridorKeyFolderStatus corridorKeyFolderStatus(Node* n) {
     CorridorKeyFolderStatus st;
     auto* ck = dynamic_cast<CorridorKeyNode*>(n);
@@ -2076,5 +2229,6 @@ void registerMLNodes() {
     r.add("CorridorKey", [] { return std::make_unique<mlnodes::CorridorKeyNode>(); });
     r.add("TrackMask", [] { return std::make_unique<mlnodes::TrackMaskNode>(); });
     r.add("NeRF", [] { return std::make_unique<mlnodes::NeRFNode>(); });
+    r.add("GeoGen", [] { return std::make_unique<mlnodes::GeoGenNode>(); });
 }
 }  // namespace strata

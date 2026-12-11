@@ -1,5 +1,6 @@
 // Pixel-level regression tests for the engine and built-in nodes.
 // Every test builds a small comp in JSON, renders it, and checks exact values.
+#include <algorithm>
 #include <array>
 #include <random>
 #include <chrono>
@@ -1504,6 +1505,88 @@ int main(int argc, char** argv) {
         CHECK(ft.width == 48 && ft.height == 64);
     });
 
+    test("GeoGen: the generated mesh is geometry textured with the node's own image; Save copies the files", [&] {
+        auto root = tmp / "geogen";
+        std::filesystem::remove_all(root);
+        const std::string key = "geogentestjob";
+        auto job = root / "home" / "jobs" / key;
+        std::filesystem::create_directories(job / "out");
+        auto put = [](const std::filesystem::path& p, const std::string& t) { std::ofstream(p, std::ios::binary) << t; };
+        put(job / "job.json", R"({"task": "geogen"})");
+        put(job / "status.json", R"({"state": "done", "progress": 1})");
+        put(job / "result.json", R"({"message": "2 triangles, 8px textures", "mesh": "out/geogen.obj", "texture_frame": 3,
+            "texture_size": 8, "files": {"obj": "out/geogen.obj", "mtl": "out/geogen.mtl",
+            "base_color": "out/geogen_basecolor.png", "glb": "out/geogen.glb"}})");
+        put(job / "out" / "geogen.obj",
+            "mtllib geogen.mtl\no geogen\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\n"
+            "vn 0 0 1\nvn 0 0 1\nvn 0 0 1\nvn 0 0 1\nusemtl geogen\nf 1/1/1 2/2/2 3/3/3\nf 1/1/1 3/3/3 4/4/4\n");
+        put(job / "out" / "geogen.mtl", "newmtl geogen\nmap_Kd geogen_basecolor.png\n");
+        put(job / "out" / "geogen_basecolor.png", "png");
+        put(job / "out" / "geogen.glb", "glb");
+        // the texture: top row red, the rest green (rows top first, as the worker writes them)
+        std::vector<float> tex(8 * 8 * 4, 0.0f);
+        for (int y = 0; y < 8; ++y)
+            for (int x = 0; x < 8; ++x) {
+                float* p = &tex[((size_t)y * 8 + x) * 4];
+                p[y == 0 ? 0 : 1] = 1.0f;
+                p[3] = 1.0f;
+            }
+        CHECK(ml::writeNpy((job / "out" / "rgba.3.npy").string(), tex.data(), 8, 8, 4, false));
+        ml::setHome((root / "home").string());
+        auto c = comp(json::array({
+            {{"name", "Pic"}, {"type", "Constant"}, {"params", {{"color", {0.5, 0.5, 0.5, 1}}}}},
+            {{"name", "G"}, {"type", "GeoGen"}, {"inputs", {"Pic"}},
+             {"params", {{"ml", {{"main", {{"job", key}, {"result", key}}}}}, {"translate", {0, 2, 0}}}}},
+            {{"name", "Empty"}, {"type", "GeoGen"}},
+        }));
+        Node* g = c->find("G");
+        CHECK(geo::isGeometry(g) && geo::is3D(g));
+        auto m = geo::meshOf(g, 1, 1.0);
+        CHECK(m && m->triangles() == 2 && m->UV.size() == 12);
+        CHECK(geo::meshStatus(g, 1) == "2 triangles, 8px textures");
+        Engine e;
+        auto objs = geo::geometryOf(g, 1, &e);
+        CHECK(objs.size() == 1);
+        if (objs.size() == 1) {
+            CHECK(objs[0].mat.kind == geo::Material::Texture && objs[0].mat.image == g);  // its own image, not Pic
+            CHECK_NEAR(objs[0].xform.translation().y, 2, 1e-9);
+        }
+        Format f = g->format(e, 1);
+        CHECK(f.width == 8 && f.height == 8);
+        auto im = render(*c, "G");
+        CHECK(px(im, 2, 7, "R") > 0.9f && px(im, 2, 7, "G") < 0.1f);  // the file's top row at the top (y up)
+        CHECK(px(im, 2, 0, "G") > 0.9f && px(im, 2, 0, "R") < 0.1f);
+        // nothing generated: no mesh, an empty square
+        Node* none = c->find("Empty");
+        CHECK(!geo::meshOf(none, 1, 1.0));
+        CHECK(geo::geometryOf(none, 1, &e).empty());
+        // what Generate would send
+        auto* mn = dynamic_cast<mlnodes::MLNode*>(g);
+        CHECK(mn != nullptr);
+        if (mn) {
+            mn->runFrame = 4;
+            auto s = mn->spec("main", e);
+            CHECK(s.task == "geogen" && s.error.empty() && s.first == 4 && s.last == 4);
+            CHECK(s.params.value("frame", 0) == 4 && s.params.value("texture_size", 0) == 2048);
+            CHECK(s.params.value("quality", std::string()) == "High");
+            CHECK(s.inputs.size() == 2 && s.inputs[0].frame && *s.inputs[0].frame == 4 && s.inputs[1].index == 2);
+            CHECK(std::find(s.models.begin(), s.models.end(), "trellis2-4b") != s.models.end());
+            CHECK(!dynamic_cast<mlnodes::MLNode*>(none)->spec("main", e).error.empty());  // no picture
+        }
+        // Save: the files, named after the chosen file, referring to each other by the new names
+        auto out = root / "saved";
+        std::filesystem::create_directories(out);
+        std::string err;
+        CHECK(mlnodes::saveGeoGenFiles(g, (out / "chair.glb").string(), &err));
+        CHECK(err.empty());
+        CHECK(std::filesystem::exists(out / "chair.glb") && std::filesystem::exists(out / "chair_basecolor.png"));
+        std::ifstream objf(out / "chair.obj"), mtlf(out / "chair.mtl");
+        std::string obj((std::istreambuf_iterator<char>(objf)), {}), mtl((std::istreambuf_iterator<char>(mtlf)), {});
+        CHECK(obj.find("mtllib chair.mtl") != std::string::npos);
+        CHECK(mtl.find("map_Kd chair_basecolor.png") != std::string::npos);
+        CHECK(!mlnodes::saveGeoGenFiles(none, (out / "x.glb").string(), &err) && !err.empty());
+        ml::setHome("");
+    });
     test("ML: models installed by hand in the Welder folder's models/ are found", [&] {
         const json& reg = ml::registry();  // loaded before the app dir changes
         if (!reg.contains("models")) {

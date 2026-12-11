@@ -14,6 +14,7 @@ working, and the node shows the result when it's ready.
 | **Depth** | Video Depth Anything: depth for the whole shot that stays steady from frame to frame (no flicker), as depth.Z. Relative (the scene's shape) or metric (metres). Splits a cut sequence at its cuts. | Video Depth Anything Small (Apache 2.0); Base / Large (non-commercial) |
 | **CorridorKey** | CorridorKey 2.0 by Corridor Digital: AI green / blue screen keying that looks at the whole clip, so the matte holds steady and hair, motion blur and glass keep their real colour. An optional hint input (a rough matte) steers it. Outputs the despilled foreground with its matte. | CorridorKey 2.0 (its own licence: free to use on commercial work, not for resale) |
 | **TrackMask** | Track and mask: up to 16 objects. Click an object on any frame (Shift+click what isn't it, or drag a box), or find objects from text, and SAM 2.1 masks each one and follows it through the shot, forwards and backwards. Correction keyframes hold the track to a frame you checked; only the frames an edit changes are tracked again. Each object goes into its own channels (alpha by default). | SAM 2.1 (Apache 2.0); OWLv2 for text (Apache 2.0) |
+| **GeoGen** | Image to 3D: a textured mesh (PBR base colour, roughness, metallic) of the object in one picture. Geometry like ReadGeo: the 3D view, Scene, ScanlineRender and Alembic take it; **Save GLB + OBJ** writes the files. The object is cut out by the picture's alpha, the mask input or BiRefNet. NVIDIA only (its own environment, venv-geogen): 24 GB for High at full speed, Draft or GPU memory Low for 12–16 GB. | TRELLIS.2-4B (MIT) + DINOv3 ViT-L (Meta's DINOv3 licence, gated) + BiRefNet (MIT) |
 | **NeRF** | A NeRF of the shot, trained with joint camera optimisation. **Train**, then **Render** through any camera. | none (trained per shot) |
 
 Two 3D nodes work without the worker:
@@ -24,13 +25,16 @@ Two 3D nodes work without the worker:
 ## Setting up (once)
 
 1. Open any AI node's properties. The **ML** section shows the worker.
-2. Click **Set up ML**. A console window builds three Python environments in
-   `%LOCALAPPDATA%\Welder\ml`. This needs about 20 GB of disk, a current
+2. Click **Set up ML**. A console window builds the Python environments in
+   `%LOCALAPPDATA%\Welder\ml`. This needs about 25 GB of disk, a current
    NVIDIA driver and an internet connection. It installs:
    * `venv`: Python 3.12 and PyTorch 2.8 (CUDA 12.8), with Lightricks' LTX-2
      pipelines and MapAnything.
    * `venv-splat`: Python 3.10 and PyTorch 2.4 (CUDA 12.4), with gsplat's
      prebuilt CUDA kernels for fast splat training.
+   * `venv-geogen` (NVIDIA only): Python 3.12 and PyTorch 2.8 (CUDA 12.8) with
+     TRELLIS.2's CUDA helpers (FlexGEMM, CuMesh, o-voxel), prebuilt by Welder's GitHub
+     workflow, for GeoGen.
    * `venv-corridorkey`: Python 3.12 and PyTorch 2.9.1 (CUDA 12.8) for
      CorridorKey, which needs older numpy and transformers than the others.
 

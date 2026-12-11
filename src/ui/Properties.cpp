@@ -3286,6 +3286,18 @@ void buttonAction(Ctx& c, const std::string& action) {
         });
         return;
     }
+    if (action == "geogen_save") {  // GeoGen: the generated GLB / OBJ / maps, named after the chosen file
+        std::string name = c.node->name;
+        App* app = &c.app;
+        openFileDialog(c.ui, "Save generated mesh (GLB + OBJ)", true, {".glb"}, [app, name](const std::string& path) {
+            Node* n = app->node(name);
+            if (!n) return;
+            std::string err;
+            if (!mlnodes::saveGeoGenFiles(n, path, &err)) app->message(name + ": " + err);
+            else app->message(name + ": saved " + path + " (and the OBJ, MTL and texture maps beside it)");
+        });
+        return;
+    }
     if (action == "corridorkey_save") {
         std::string err;
         if (!mlnodes::saveCorridorKeyToFolder(c.node, &err)) c.app.message(c.node->name + ": " + err);

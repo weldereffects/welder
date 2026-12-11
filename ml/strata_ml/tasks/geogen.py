@@ -15,7 +15,7 @@ fine-tune of. The image encoder is DINOv3 (Meta's DINOv3 Licence: gated on Huggi
 The job: img (the picture; one frame, the one shown when Run was pressed) and an optional mask (white =
 the object). Without a mask, the image's own alpha is used when it has one, else BiRefNet cuts the
 object out. Outputs, in out/: <name>.obj / .mtl / _basecolor.png / _metallic_roughness.png, <name>.glb
-when trimesh is there, and the base colour again as the "texture" output (linear RGBA) the node shows.
+when trimesh is there, and the base colour again as the "rgba" output (linear RGBA) the node shows.
 """
 
 import json
@@ -297,7 +297,7 @@ def run_core(ctx, p):
     n = trellis_to_welder(onrm.cpu().numpy())
     files, texture = write_outputs(ctx.out_dir, name, v, of.cpu().numpy(), ouv.cpu().numpy(), n, maps, mask,
                                    mesh.layout)
-    ctx.write_frame("texture", frame, texture)
+    ctx.write_frame("rgba", frame, texture)  # (Welder converts "rgba" outputs to the working space)
     secs = time.time() - t0
     tris = int(of.shape[0])
     return ctx.result(message=f"{tris:,} triangles, {size}px textures, {secs:.0f} s", mesh=f"out/{files['obj']}",
