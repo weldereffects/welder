@@ -508,8 +508,9 @@ json newStrokeJson(const RotoState& r, const json& items, double frame, bool nam
 // The live preview of a stroke being painted (the classic paint feedback): a mesh over the stroke
 // whose vertices carry the brush's coverage, worked out as the renderer does it (soft edge, spacing,
 // pressure, no dab pile-up). A clone shows the viewer's own pixels from its source - through the
-// viewer's display transform, so they match - and a brush its colour; tools whose result needs a
-// render (reveal, repair, blur, sharpen, smear, eraser) show where they act, lightly, until it lands.
+// viewer's display transform, so they match - a brush its colour, and dodge, burn, blur and sharpen
+// their effect on the viewer's pixels (the viewer's shader works it out as the render does, #166);
+// tools whose result needs a render (reveal, repair, smear, eraser) show where they act, lightly, until it lands.
 void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, const json& s) {
     const auto pts = roto::strokePoints(s, 0);
     if (pts.empty() || xf.zoom <= 0) return;
@@ -538,10 +539,12 @@ void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, cons
     // than once rendered (blended on the display's values), so strokes seemed to shrink when they landed (#166)
     const bool paintLive = tool == "paint" && vi.tex && !vi.bounds.empty() && s.contains("color") && s["color"].is_array() &&
                            s["color"].size() >= 4;
-    const bool textured = (tool == "clone" || paintLive) && vi.tex && !vi.bounds.empty();
+    const int fxMode = tool == "dodge" ? 2 : tool == "burn" ? 3 : tool == "blur" ? 4 : tool == "sharpen" ? 5 : 0;
+    const bool fxLive = fxMode && vi.tex && !vi.bounds.empty() && vi.scale > 0;
+    const bool textured = (tool == "clone" || paintLive || fxLive) && vi.tex && !vi.bounds.empty();
     // clone: destination -> source (rotate / scale about the stroke's start, then the offset), as the renderer
     double m00 = 1, m01 = 0, m10 = 0, m11 = 1, mtx = 0, mty = 0;
-    if (textured && !paintLive) {
+    if (textured && !paintLive && !fxLive) {
         double ox = 0, oy = 0;
         if (s.contains("offset") && s["offset"].is_array() && s["offset"].size() == 2) ox = s["offset"][0].get<double>(), oy = s["offset"][1].get<double>();
         const double rot = s.value("source_rotate", 0.0) * M_PI / 180.0, scl = std::max(1e-3, s.value("source_scale", 1.0));
@@ -557,6 +560,15 @@ void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, cons
         for (int k = 0; k < 3; ++k) dp.paintRGB[k] = s["color"][k].get<float>() * a;
         dp.paint = 1;
         ca = 1;  // (the vertex alpha is the coverage x opacity: the shader does the rest)
+    } else if (fxLive) {  // the effect on the viewer's own pixels, as the render will work it out (Roto.cpp)
+        const double effect = s.value("effect", 1.0);
+        const std::string range = s.value("range", std::string("all"));
+        const double rb = tool == "sharpen" ? size * 0.08 : size * 0.25 * std::max(0.1, effect);  // (image pixels)
+        dp.paint = fxMode;
+        dp.paintFx[0] = (float)effect;
+        dp.paintFx[1] = range == "shadows" ? 1.f : range == "midtones" ? 2.f : range == "highlights" ? 3.f : 0.f;
+        dp.paintFx[2] = (float)std::max(1.0, std::round(rb * vi.scale));
+        ca = 1;
     } else if (tool == "paint" && s.contains("color") && s["color"].is_array() && s["color"].size() >= 4) {
         cr = std::clamp(s["color"][0].get<float>(), 0.f, 1.f), cg = std::clamp(s["color"][1].get<float>(), 0.f, 1.f);
         cb = std::clamp(s["color"][2].get<float>(), 0.f, 1.f), ca = std::clamp(s["color"][3].get<float>(), 0.f, 1.f);
