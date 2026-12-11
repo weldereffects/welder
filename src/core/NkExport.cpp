@@ -338,13 +338,13 @@ struct Writer {
         };
         auto raw = [&](const std::string& knob, const std::string& text) { b.knobs.push_back({knob, text}); };
         auto maskChannel = [&](const char* nkKnob) {
-            // auto (Welder's default: alpha, else luminance, else red) goes as Nuke's default, alpha
+            // auto (Welder's default: alpha, else luminance, else red) goes as the format's default, alpha
             if (!has("mask_channel") || !p["mask_channel"].is_string()) return;
             std::string mc = p["mask_channel"].get<std::string>(), l = mc;
             for (auto& ch : l) ch = (char)std::tolower((unsigned char)ch);
             if (l == "auto" || l.empty()) return;
             if (l == "luminance" || l == "luma" || l == "lum") {
-                warnings.push_back(name + ": mask from luminance has no Nuke equivalent; exported as the mask's alpha");
+                warnings.push_back(name + ": mask from luminance has no .nk equivalent; exported as the mask's alpha");
                 return;
             }
             raw(nkKnob, nkChannel(mc));

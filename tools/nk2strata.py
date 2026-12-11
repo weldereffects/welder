@@ -763,8 +763,8 @@ COMPRESSION = {"none": "none", "Zip (1 scanline)": "zips", "Zip (16 scanlines)":
 # right tangent (relative when flag bit 13 is set). The feather curve stores
 # offsets from the main curve. Floats are decimal or IEEE-754 bits in hex (x43d68000).
 
-# Stroke tool ('tt'). Nuke numbers its tools in the toolbox's order: brush, eraser, clone, reveal,
-# dodge, burn, blur, sharpen, smear - from 17 in the scripts Nuke 16 writes, from 7 in older ones.
+# Stroke tool ('tt'). The format numbers its tools in the toolbox's order: brush, eraser, clone, reveal,
+# dodge, burn, blur, sharpen, smear - from 17 in scripts from version 16, from 7 in older ones.
 _ROTO_TOOL_ORDER = ["paint", "eraser", "clone", "reveal", "dodge", "burn", "blur", "sharpen", "smear"]
 ROTO_TOOLS = {base + k: t for base in (7, 17) for k, t in enumerate(_ROTO_TOOL_ORDER)}
 ROTO_LIFE = {0: "all", 1: "to", 2: "single", 3: "from", 4: "range"}
@@ -1017,7 +1017,7 @@ def roto_item(group, warn):
     if not cps:
         return None
     nkeys = max(1, len(times))
-    # Strokes: Nuke writes them as open catmullrom curves, and leaves out every attribute at its
+    # Strokes: the format writes them as open catmullrom curves, and leaves out every attribute at its
     # default (a 25 px brush has no 'bs')
     tt = int(roto_float(attrs.get("tt", 0)))
     is_stroke = "bs" in attrs or ctype in ("stroke", "brush", "catmullrom") or (tt in ROTO_TOOLS and tt >= 17)
@@ -1097,7 +1097,7 @@ def roto_item(group, warn):
         item["visible"] = False
     ltt = int(roto_float(attrs.get("ltt", 0)))
     if ltt in ROTO_LIFE and ltt != 0:
-        # frames left out are at Nuke's default, frame 1
+        # frames left out are at the format's default, frame 1
         item["life"] = {"type": ROTO_LIFE[ltt], "start": roto_float(attrs.get("ltn", 1)),
                         "end": roto_float(attrs.get("ltm", 1))}
     t, mx = roto_transform(group)
@@ -1405,16 +1405,16 @@ class Translator:
     def run(self):
         with open(self.path, "rb") as f:
             raw = f.read()
-        # Nuke Indie (.nkind) and Non-commercial (.nknc) scripts are the same text as .nk when they
+        # Indie (.nkind) and Non-commercial (.nknc) scripts are the same text as .nk when they
         # are plain; when the edition saved them encrypted they can't be read (issue #18).
         sample = raw[:65536]
         binary = sum(1 for b in sample if b < 9 or (13 < b < 32)) if sample else 0
         if sample and (binary > len(sample) // 20 or b"{" not in sample):
             ext = os.path.splitext(self.path)[1].lower()
-            raise SystemExit("%s doesn't look like a Nuke script as text%s. Copy the nodes in Nuke (Ctrl+C) and "
+            raise SystemExit("%s doesn't look like a .nk script as text%s. Copy the nodes in the app that saved it (Ctrl+C) and "
                              "paste them into Welder's node graph instead, or save the script as .nk if your edition can."
                              % (os.path.basename(self.path),
-                                " (Nuke saves %s scripts encrypted)" % ext if ext in (".nkind", ".nknc") else ""))
+                                " (%s scripts can be saved encrypted)" % ext if ext in (".nkind", ".nknc") else ""))
         text = raw.decode("utf-8", errors="replace")
         cmds = split_commands(text)
         self.process(cmds, prefix="", group_inputs=None)
@@ -3097,7 +3097,7 @@ class Translator:
             return v[:4]
 
         if "keylight" in klass.lower():
-            # Foundry Keylight (OFX): Source, Bg, InM (core), OutM (garbage)
+            # Keylight (OFX): Source, Bg, InM (core), OutM (garbage)
             sc = first_knob("screenColour", "screenColor")
             if sc:
                 c4 = color4(sc)

@@ -902,7 +902,7 @@ int main(int argc, char** argv) {
         CHECK_NEAR(px(img, 10, 10, "A"), 1.0, 1e-6);
     });
 
-    test("merge over: an A with no alpha channel is solid, as in Nuke (#30)", [] {
+    test("merge over: an A with no alpha channel is solid, the classic behaviour (#30)", [] {
         auto c = comp(json::array({
             {{"name", "B"}, {"type", "Constant"}, {"params", {{"color", {0, 0, 1, 1}}}}},
             {{"name", "C"}, {"type", "Constant"}, {"params", {{"color", {0.5, 0.4, 0, 1}}}}},
@@ -1442,7 +1442,7 @@ int main(int argc, char** argv) {
         CHECK_NEAR(at("GxA"), 0.4, 1e-6);  // no alpha, A asked for: no effect, as before
         CHECK_NEAR(at("GxL"), 0.4 + 0.4 * luma, 1e-5);
         CHECK_NEAR(at("MkL"), 0.4 + (0.25 - 0.4) * luma, 1e-5);
-        // .nk: auto writes no mask channel (Nuke's default, alpha); an explicit one as before
+        // .nk: auto writes no mask channel (the format's default, alpha); an explicit one as before
         json nodes = json::parse(R"([{"name": "M", "type": "Radial"}, {"name": "Pl", "type": "Constant"},
             {"name": "G1", "type": "Grade", "inputs": ["Pl", "M"], "params": {"mask_channel": "auto"}},
             {"name": "G2", "type": "Grade", "inputs": ["Pl", "M"], "params": {"mask_channel": "R"}}])");

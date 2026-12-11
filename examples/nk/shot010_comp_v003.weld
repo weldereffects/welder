@@ -405,7 +405,7 @@
         "Merge_Glow"
       ],
       "params": {
-        "plugin": "uk.co.thefoundry.noisereduction",
+        "plugin": "com.example.noisereduction",
         "version": 2,
         "values": {
           "amount": 0.5
@@ -415,7 +415,7 @@
       "ui": {
         "x": 0,
         "y": 0,
-        "nk_class": "OFXuk.co.thefoundry.noisereduction_v2"
+        "nk_class": "OFXcom.example.noisereduction_v2"
       }
     },
     {

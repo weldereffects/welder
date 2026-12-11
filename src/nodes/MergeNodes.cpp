@@ -57,7 +57,7 @@ int mergeOpId(const std::string& op) {
 // Merge A into `out` (which holds B) for the (out, A) channel pairs. The
 // operation is a template parameter so the per-pixel maths inlines.
 // a, b = alphas of A and B at the pixel; A, B = channel values. aNone: A's alpha where A has no
-// alpha channel (1: solid, as in Nuke, so an RGB plate goes over rather than adding onto B).
+// alpha channel (1: solid, the classic behaviour, so an RGB plate goes over rather than adding onto B).
 template <class F>
 void mergeRows(Image& out, const Image& Aimg, const std::vector<std::pair<int, int>>& pairs, int Aa, int outA,
                bool alphaMasking, float aNone, F fn) {

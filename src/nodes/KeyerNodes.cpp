@@ -306,8 +306,8 @@ public:
 
 // ------------------------------------------------------------------ Keyer 
 // params: operation, range [A, B, C, D] (0 below A, ramps to 1 at B, 1 to C,
-// ramps to 0 at D), invert. The key value goes to alpha. The default range is 0 1 1 1, as in
-// Nuke, so a new Keyer's alpha follows the measured value (0 0 1 1 made it solid white, #31).
+// ramps to 0 at D), invert. The key value goes to alpha. The default range is 0 1 1 1, the
+// classic default, so a new Keyer's alpha follows the measured value (0 0 1 1 made it solid white, #31).
 class KeyerNode : public Node {
 public:
     int maxInputs() const override { return 3; }

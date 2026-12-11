@@ -2090,7 +2090,7 @@ std::vector<NodeDef> build() {
                   Same(Btn("scene3d_import", "import FBX / Alembic...", "Read a tracked camera and its points from an .fbx or .abc file into this node")),
                   Same(Btn("abc_export", "export Alembic...",
                            "Write the camera, the cards and the points (and any geometry feeding this node) to an .abc file, Y up, "
-                           "for Nuke, Maya, Houdini or Blender")),
+                           "for Maya, Houdini, Blender or other compositors")),
                   InfoRow("scene3d", "scene"), Div("Imported camera"),
                   XYZ("translate", "translate", json::array({0, 0, 0}), -100, 100), XYZ("rotate", "rotate", json::array({0, 0, 0}), -180, 180),
                   C("rot_order", "rotation order", "ZXY", rotOrders), F("focal", "focal length", 50, 5, 300, "mm"),
@@ -2130,8 +2130,8 @@ std::vector<NodeDef> build() {
                   Btn("vcam_camera", "Camera node", "A Camera node with this camera baked in (for export, or to animate from)"),
                   Same(Btn("vcam_scene3d", "Scene3D with a floor card", "A Scene3D on this camera with a card lying on the ground at the origin")),
                   Btn("abc_export", "Alembic (.abc)...",
-                      "Write this camera, with the cards and points of every Scene3D built on it, to an .abc file (Y up) for Nuke, "
-                      "Maya, Houdini or Blender")},
+                      "Write this camera, with the cards and points of every Scene3D built on it, to an .abc file (Y up) for Maya, "
+                      "Houdini, Blender or other compositors")},
                  "A camera solved from lines drawn on a still along the scene's axes - floor edges, a building's corners. Drag lines in "
                  "the viewer (red X, green Y up, blue Z), drag the origin cross onto the ground, set the scale. Feed it to Scene3D's cam input, "
                  "Card3D or ScanlineRender like a Camera."});

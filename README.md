@@ -213,4 +213,4 @@ SAM 2 and Video Depth Anything (Apache-2.0). Builds link OpenColorIO (BSD-3), FF
 and ncnn (BSD-3). AI models are downloaded on request and keep their own licenses, shown in the app.
 
 The editor follows the classic layout and workflow conventions but uses its own
-visual design; no Foundry artwork, icons or branding are used.
+visual design; no other vendor's artwork, icons or branding are used.

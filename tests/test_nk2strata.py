@@ -567,8 +567,8 @@ class RotoImport(unittest.TestCase):
         self.assertEqual(brush["color"], [1.0, 0.0, 0.0, 1.0])
         self.assertTrue(any("roto" in w["message"] for w in report["warnings"]))
 
-    def test_rotopaint_strokes_nuke16(self):
-        # As Nuke 16 writes them (issue #5): open catmullrom curves with a bare {cc ..}, tool numbers
+    def test_rotopaint_strokes_v16(self):
+        # As version 16 writes them (issue #5): open catmullrom curves with a bare {cc ..}, tool numbers
         # from 17 (brush) / 19 (clone), and attributes at their defaults left out (no 'bs', no 'ltn')
         nk = """Root {
  format "2048 1556 0 0 2048 1556 1 2K"
@@ -610,7 +610,7 @@ RotoPaint {
         self.assertEqual(brush["kind"], "stroke")
         self.assertEqual(brush["tool"], "paint")
         self.assertEqual(brush["points"], [[40.0, 40.0, 1.0], [80.0, 40.0, 1.0]])
-        self.assertEqual(brush["size"], 25.0)  # left out: Nuke's default
+        self.assertEqual(brush["size"], 25.0)  # left out: the format's default
         self.assertEqual(brush["color"], [0.752, -0.038, 0.072, 1.0])
         self.assertEqual(brush["life"], {"type": "single", "start": 1.0, "end": 1.0})
         self.assertNotIn("transform", brush)  # {tx 1 x y}: only the pivot
@@ -828,7 +828,7 @@ class GizmoNativeImport(unittest.TestCase):
 class KeyerImport(unittest.TestCase):
     def test_keylight_ibk_keyer(self):
         text = ("Constant { inputs 0 color {0.1 0.6 0.15 1} name Plate }\n"
-                "OFXuk.co.thefoundry.keylight.keylight_v201 { show \"Final Result\" screenColour {0.1 0.6 0.15} "
+                "OFXcom.example.keylight.keylight_v201 { show \"Final Result\" screenColour {0.1 0.6 0.15} "
                 "screenGain 1.1 screenClipMax 0.9 name Keylight1 }\n"
                 "push $cut\n"
                 "Keyer { operation \"greenscreen keyer\" range {0.1 0.2 1 1} name Keyer1 }\n")
