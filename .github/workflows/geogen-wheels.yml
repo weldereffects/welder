@@ -87,8 +87,12 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 240
     container: nvidia/cuda:12.8.1-devel-ubuntu22.04
+    env:
+      DEBIAN_FRONTEND: noninteractive  # tzdata (pulled in by software-properties-common) otherwise waits for input forever
+      TZ: Etc/UTC
     steps:
       - name: tools
+        timeout-minutes: 20
         run: |
           apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates python3.12 python3.12-venv python3.12-dev software-properties-common || {
             apt-get install -y --no-install-recommends software-properties-common && add-apt-repository -y ppa:deadsnakes/ppa &&
