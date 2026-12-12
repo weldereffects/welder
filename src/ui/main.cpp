@@ -1641,6 +1641,12 @@ int main(int argc, char** argv) {
                     } else if (what == "rototool") {  // the active Roto's tool, by its toolbar name
                         Node* rn = app.node(ui.roto.node);
                         if (!rn || !rotoSetToolByName(app, ui, rn, arg)) std::printf("KEYS no roto tool %s\n", arg.c_str());
+                    } else if (what == "brush") {  // brush=size,effect[,range]: the paint toolbar's brush
+                        float bs = 25, be = 1;
+                        char rg[32] = "";
+                        std::sscanf(arg.c_str(), "%f,%f,%31s", &bs, &be, rg);
+                        ui.roto.brushSize = bs, ui.roto.brushEffect = be;
+                        if (*rg) ui.roto.brushRange = rg;
                     } else if (what == "cloneoffset") {  // the clone's source offset (image pixels), as if Ctrl+clicked
                         float dx = 0, dy = 0;
                         std::sscanf(arg.c_str(), "%f,%f", &dx, &dy);

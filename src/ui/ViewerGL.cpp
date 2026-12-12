@@ -91,7 +91,7 @@ void* keepParams(const DisplayParams& d) {
 struct Program {
     GLuint prog = 0;
     bool failed = false;
-    GLint uProj = -1, uTex = -1, uGain = -1, uGamma = -1, uSat = -1, uChannel = -1, uMatte = -1, uRaw = -1, uPaint = -1, uPaintRGB = -1;
+    GLint uProj = -1, uTex = -1, uGain = -1, uGamma = -1, uSat = -1, uChannel = -1, uMatte = -1, uRaw = -1, uPaint = -1, uPaintRGB = -1, uPaintFx = -1;
     std::vector<std::pair<GLuint, GLenum>> luts;  // texture, target (units 1..n)
     std::vector<GLint> lutSamplers;
 };
@@ -128,6 +128,7 @@ uniform int Matte;
 uniform int Raw;
 uniform int Paint;      // a paint stroke's preview: PaintRGB over the picture by Frag_A, in the working space
 uniform vec3 PaintRGB;  // (premultiplied by the brush colour's alpha)
+uniform vec3 PaintFx;   // dodge / burn / blur / sharpen: effect, tone range (0 all 1 shadows 2 mids 3 highs), radius (texels)
 out vec4 Out_Color;
 )";
 const char* kSrgbDisplay = R"(
@@ -141,8 +142,34 @@ vec4 OCIODisplay(vec4 c) {
 const char* kFSMain = R"(
 void main() {
     vec4 c = texture(Texture, Frag_UV);
-    if (Paint != 0) {  // as the render will blend it: linear light, then the display transform (#166)
+    if (Paint == 1) {  // as the render will blend it: linear light, then the display transform (#166)
         c.rgb = PaintRGB * Frag_A + c.rgb * (1.0 - Frag_A);
+        c.a = Frag_A + c.a * (1.0 - Frag_A);
+    } else if (Paint >= 2) {  // the effect tools, worked out as the render does them (Roto.cpp), on the viewer's pixels
+        if (any(lessThan(Frag_UV, vec2(0.0))) || any(greaterThan(Frag_UV, vec2(1.0)))) discard;  // (off the picture: nothing to change)
+        vec3 here = c.rgb, src = here;
+        float e = PaintFx.x;
+        if (Paint == 2 || Paint == 3) {  // dodge / burn, weighted by the tone range
+            vec3 t = clamp(here, 0.0, 1.0);
+            int tm = int(PaintFx.y + 0.5);
+            vec3 w = tm == 1 ? (1.0 - t) * (1.0 - t) : tm == 2 ? 4.0 * t * (1.0 - t) : tm == 3 ? t * t : vec3(1.0);
+            src = Paint == 2 ? here * (1.0 + 0.5 * e * w) : here * max(vec3(0.0), 1.0 - 0.5 * e * w);
+        } else {  // blur / sharpen: the render's box blur (a grid of about 7 x 7 samples)
+            int r = max(1, int(PaintFx.z + 0.5));
+            int st = max(1, r / 3);
+            int n = min(r / st, 8);
+            vec2 texel = 1.0 / vec2(textureSize(Texture, 0));
+            vec3 sum = vec3(0.0);
+            float cnt = 0.0;
+            for (int dy = -n; dy <= n; ++dy)
+                for (int dx = -n; dx <= n; ++dx) {
+                    sum += texture(Texture, Frag_UV + vec2(float(dx * st), float(dy * st)) * texel).rgb;
+                    cnt += 1.0;
+                }
+            vec3 bl = sum / cnt;
+            src = Paint == 4 ? bl : here + (here - bl) * e;
+        }
+        c.rgb = src * Frag_A + here * (1.0 - Frag_A);
         c.a = Frag_A + c.a * (1.0 - Frag_A);
     }
     vec3 rgb = c.rgb;
@@ -245,6 +272,7 @@ Program* program(const std::shared_ptr<const color::GpuShader>& ocio) {
     P.uRaw = pGetUniformLocation(p, "Raw");
     P.uPaint = pGetUniformLocation(p, "Paint");
     P.uPaintRGB = pGetUniformLocation(p, "PaintRGB");
+    P.uPaintFx = pGetUniformLocation(p, "PaintFx");
     if (ocio) {
         GLint prevTex = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
@@ -281,6 +309,7 @@ void bindDisplayProgram(const ImDrawList*, const ImDrawCmd* cmd) {
     pUniform1i(P->uRaw, g_params.raw);
     if (P->uPaint >= 0) pUniform1i(P->uPaint, g_params.paint);
     if (P->uPaintRGB >= 0) pUniform3f(P->uPaintRGB, g_params.paintRGB[0], g_params.paintRGB[1], g_params.paintRGB[2]);
+    if (P->uPaintFx >= 0) pUniform3f(P->uPaintFx, g_params.paintFx[0], g_params.paintFx[1], g_params.paintFx[2]);
     if (!P->luts.empty()) {
         for (size_t i = 0; i < P->luts.size(); ++i) {
             pActiveTexture(kTexture0 + 1 + (GLenum)i);
