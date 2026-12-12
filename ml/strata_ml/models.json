@@ -346,6 +346,36 @@
    "license": "Apache 2.0",
    "license_url": "https://huggingface.co/facebook/sam2.1-hiera-large"
   },
+  "tapnextpp-256": {
+   "label": "TAPNext++ 256 (AITracker: point tracking, Quality Fast 256)",
+   "repo": "google-deepmind/tapnet",
+   "installer": "tapnext",
+   "input_size": 256,
+   "url": "https://storage.googleapis.com/dm-tapnet/tapnextpp/tapnextpp_ckpt.pt",
+   "files": [
+    "tapnextpp_256.onnx"
+   ],
+   "size_gb": 3.6,
+   "gated": false,
+   "license": "Apache 2.0 (code and weights, Google DeepMind)",
+   "license_url": "https://github.com/google-deepmind/tapnet/blob/main/LICENSE",
+   "install_note": "TAPNext++ isn't a Hugging Face download: Google publishes it as a PyTorch checkpoint, which Welder converts to ONNX on this machine. By hand (with the ML environment's python, from Welder's ml folder):\n  python -m strata_ml.tasks.tapnext_export --ckpt <checkpoint> --size 256 --out \"<this folder>/tapnextpp_256.onnx\"\nwith the checkpoint from https://storage.googleapis.com/dm-tapnet/tapnextpp/tapnextpp_ckpt.pt. The node also needs ONNX Runtime 1.32.0 (the native library, from its GitHub releases; the CUDA 12 build for NVIDIA cards) unpacked so <ML home>/onnxruntime/lib holds onnxruntime.dll (or libonnxruntime.so), or set WELDER_ONNXRUNTIME to its folder."
+  },
+  "tapnextpp-512": {
+   "label": "TAPNext++ 512 (AITracker: point tracking, Quality High 512)",
+   "repo": "google-deepmind/tapnet",
+   "installer": "tapnext",
+   "input_size": 512,
+   "url": "https://storage.googleapis.com/gresearch/tapnextpp/tapnextpp_512.ckpt",
+   "files": [
+    "tapnextpp_512.onnx"
+   ],
+   "size_gb": 3.6,
+   "gated": false,
+   "license": "Apache 2.0 (code and weights, Google DeepMind)",
+   "license_url": "https://github.com/google-deepmind/tapnet/blob/main/LICENSE",
+   "install_note": "TAPNext++ isn't a Hugging Face download: Google publishes it as a PyTorch checkpoint, which Welder converts to ONNX on this machine. By hand (with the ML environment's python, from Welder's ml folder):\n  python -m strata_ml.tasks.tapnext_export --ckpt <checkpoint> --size 512 --out \"<this folder>/tapnextpp_512.onnx\"\nwith the checkpoint from https://storage.googleapis.com/gresearch/tapnextpp/tapnextpp_512.ckpt. The node also needs ONNX Runtime 1.32.0 (the native library, from its GitHub releases; the CUDA 12 build for NVIDIA cards) unpacked so <ML home>/onnxruntime/lib holds onnxruntime.dll (or libonnxruntime.so), or set WELDER_ONNXRUNTIME to its folder."
+  },
   "owlv2-base": {
    "label": "OWLv2 base (TrackMask: find objects from text)",
    "repo": "google/owlv2-base-patch16-ensemble",

@@ -158,6 +158,9 @@ add_library(strata_core STATIC
   src/nodes/VanishCam.cpp
   src/nodes/ai_tracker/AITrackerNode.cpp
   src/nodes/ai_tracker/TrackMath.cpp
+  src/nodes/ai_tracker/OnnxBackend.cpp
+  src/nodes/ai_tracker/TrackingWorker.cpp
+  src/nodes/ai_tracker/models/TapNextTracker.cpp
   third_party/ufbx/ufbx.c
   src/nodes/Scanline.cpp
   src/nodes/CamTrack.cpp
@@ -189,6 +192,8 @@ add_library(strata_core STATIC
   src/nodes/UtilityNodes.cpp
   src/ofx/OfxHost.cpp)
 target_include_directories(strata_core PUBLIC src)
+# ONNX Runtime's headers (the AITracker); the library itself is loaded at run time (OnnxBackend.cpp)
+target_include_directories(strata_core PUBLIC third_party/onnxruntime/include)
 target_link_libraries(strata_core PUBLIC strata_thirdparty strata_openexr strata_alembic Threads::Threads ${CMAKE_DL_LIBS})
 if(WIN32)
   target_link_libraries(strata_core PUBLIC shell32 dbghelp mpr ws2_32 crypt32)
@@ -409,6 +414,9 @@ if(Python3_FOUND)
            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
   add_test(NAME ml_corridorkey
            COMMAND ${Python3_EXECUTABLE} -m unittest tests/test_ml_corridorkey.py
+           WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+  add_test(NAME ml_tapnext
+           COMMAND ${Python3_EXECUTABLE} -m unittest tests/test_ml_tapnext.py
            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
   add_test(NAME nk_importer
            COMMAND ${Python3_EXECUTABLE} -m unittest tests/test_nk2strata.py

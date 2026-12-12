@@ -1,6 +1,7 @@
 #include "TrackMath.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace strata::aitrack {
 
@@ -29,21 +30,22 @@ Vec2 normalizedToScreen(const ViewMap& v, Vec2 n, double W, double H) { return v
 
 int qualitySize(const std::string& quality) { return quality.find("512") != std::string::npos ? 512 : 256; }
 
-Letterbox letterbox(double W, double H, int size) {
-    Letterbox lb;
-    lb.size = size;
-    if (W <= 0 || H <= 0 || size <= 0) return lb;
-    lb.scale = std::min(size / W, size / H);
-    lb.offX = (size - W * lb.scale) * 0.5;
-    lb.offY = (size - H * lb.scale) * 0.5;
-    return lb;
+Vec2 pixelToModel(Vec2 px, double W, double H) {
+    const Vec2 n = pixelToNormalized(px, W, H);
+    return {n.x * kModelSpace, n.y * kModelSpace};
 }
 
-Vec2 pixelToModel(const Letterbox& lb, Vec2 px, double H) { return {lb.offX + px.x * lb.scale, lb.offY + (H - px.y) * lb.scale}; }
+Vec2 modelToPixel(Vec2 m, double W, double H) { return normalizedToPixel({m.x / kModelSpace, m.y / kModelSpace}, W, H); }
 
-Vec2 modelToPixel(const Letterbox& lb, Vec2 m, double H) {
-    if (lb.scale == 0) return {0, 0};
-    return {(m.x - lb.offX) / lb.scale, H - (m.y - lb.offY) / lb.scale};
+Vec2 inputPixelToSource(double i, double j, int S, double W, double H) {
+    // the centre of input pixel (i, j) is normalized ((i + 0.5) / S, (j + 0.5) / S)
+    return normalizedToPixel({(i + 0.5) / S, (j + 0.5) / S}, W, H);
+}
+
+double visibilityFromLogit(double logit) {
+    if (logit >= 0) return 1.0 / (1.0 + std::exp(-logit));
+    const double e = std::exp(logit);
+    return e / (1.0 + e);
 }
 
 }  // namespace strata::aitrack

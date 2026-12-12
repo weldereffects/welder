@@ -15,6 +15,8 @@ tqdm
 hydra-core
 # DWPose for LTX Union Control (pose); its code is bundled in strata_ml/vendor/dwpose. CPU is quick enough
 onnxruntime
+# AITracker: converting TAPNext++ to ONNX (its code is bundled in strata_ml/vendor/tapnext)
+onnx
 # LTX-2.5 (Lightricks' official pipelines), pinned to a tested commit
 ltx-core @ https://github.com/Lightricks/LTX-2/archive/9ec55f9f22798a3198d9c923856824821bc3317e.zip#subdirectory=packages/ltx-core
 ltx-pipelines @ https://github.com/Lightricks/LTX-2/archive/9ec55f9f22798a3198d9c923856824821bc3317e.zip#subdirectory=packages/ltx-pipelines

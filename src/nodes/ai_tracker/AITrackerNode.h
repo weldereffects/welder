@@ -1,5 +1,5 @@
-// AITracker: point tracking for an image-model tracker (phase 1: the node, its points and their
-// keyframes; no model yet). The image passes through untouched: the node only holds tracks.
+// AITracker: point tracking with an image model (TAPNext++: TrackingWorker.h runs it, the editor
+// keys its results here). The image passes through untouched: the node only holds tracks.
 //
 // Params (besides the knobs in core/Schema.cpp):
 //   "points": [{"name": "point 1", "enabled": true,
@@ -8,7 +8,7 @@
 //               "vis": {"keys": [[frame, 0..1], ...], "interp": "linear"}}, ...]
 // x / y are keyframe space (ai_tracker/TrackMath.h: full-resolution pixels, (0, 0) bottom-left,
 // +y up, like the Tracker's track_x / track_y). vis is the point's visibility: 1 seen, 0 hidden
-// (occluded or off frame); the model writes its confidence there in phase 2. Each one is an
+// (occluded or off frame); tracking keys the model's confidence there. Each one is an
 // ordinary animated value (core/Params.h), so the Curve Editor and Dope Sheet show and edit them
 // in place as "<point name> x / y / visibility", with every curve tool (keys, tangents, noise,
 // fill gaps) working on them as on any knob. A value may also be a plain number (never keyed).

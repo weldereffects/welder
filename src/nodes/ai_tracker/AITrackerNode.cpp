@@ -99,8 +99,8 @@ json newPoint(const json& points, double frame, double x, double y) {
 // ================================================================= the node
 namespace {
 
-// Phase 1 passes the image through whatever the settings say (Output: MatchMove / Stabilize
-// arrive with the tracking in phase 2), so the plate is never touched: the engine hands input 0
+// For now the image passes through whatever the settings say (Output: MatchMove / Stabilize are
+// still to come), so the plate is never touched: the engine hands input 0
 // on as it is, and with nothing connected the node is empty.
 class AITrackerNode : public Node {
 public:

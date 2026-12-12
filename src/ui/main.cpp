@@ -2071,6 +2071,52 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        // STRATA_TEST_AITRACKER_TRACK="x,y": with an AITracker's panel open: Add Point and click at image
+        // position (x, y) on the current frame, Track Forward, wait for it, Track Backward, wait, print the
+        // point's keys (tools/ai_tracker_model_test.sh: the real tracking model).
+        if (const char* tt = std::getenv("STRATA_TEST_AITRACKER_TRACK"); tt && *tt && !opt.screenshot.empty()) {
+            double a[2] = {0, 0};
+            std::sscanf(tt, "%lf,%lf", &a[0], &a[1]);
+            ImGuiIO& tio = ImGui::GetIO();
+            Node* an = activeAITracker(app);
+            static int stage = 0, waitFrom = 0;
+            static double seed = 0;
+            aiTest = stage < 9;
+            if (an) {
+                if (frameCount == 20) {
+                    seed = app.frame;
+                    aiTrackerButton(app, an, "ait_add_point");
+                }
+                if (frameCount == 22) {
+                    ImVec2 p = aiTrackerTestScreen(a[0], a[1]);
+                    tio.AddMousePosEvent(p.x, p.y);
+                }
+                if (frameCount == 24) tio.AddMouseButtonEvent(0, true);
+                if (frameCount == 26) tio.AddMouseButtonEvent(0, false);
+                if (frameCount == 28) tio.AddMousePosEvent(5, 5);
+                if (frameCount == 30 && stage == 0) {
+                    std::printf("AITRACK placed %s\n", an->params.data.value("points", json::array()).dump().c_str());
+                    stage = startAITracking(app, an, 1) ? 1 : 9;
+                    waitFrom = frameCount;
+                }
+                auto ended = [&] { return !aiTrackerTracking() && frameCount > waitFrom + 3; };
+                if (stage == 1 && ended()) stage = 2, waitFrom = frameCount;
+                if (stage == 2 && frameCount > waitFrom + 3) {  // (the last results keyed)
+                    app.frame = seed;
+                    std::printf("AITRACK forward %s\n", an->params.data.value("points", json::array()).dump().c_str());
+                    stage = startAITracking(app, an, -1) ? 3 : 9;
+                    waitFrom = frameCount;
+                }
+                if (stage == 3 && ended()) stage = 4, waitFrom = frameCount;
+                if (stage == 4 && frameCount > waitFrom + 3) {
+                    std::printf("AITRACK both %s\n", an->params.data.value("points", json::array()).dump().c_str());
+                    for (auto& m : app.log) std::printf("AITRACK log: %s\n", m.c_str());
+                    std::fflush(stdout);
+                    stage = 9;
+                }
+                if (frameCount % 30 == 0 && stage < 9) std::fflush(stdout);
+            }
+        }
         // STRATA_TEST_VANISH="x:x1,y1,x2,y2;z:...;o:x,y": with a VanishingCamera's panel open, for each item
         // press 1 / 2 / 3 (x / y / z) over the viewer and drag a line between the two image positions,
         // or ("o") drag the origin cross to x, y; then print the lines and the solved camera
@@ -2493,6 +2539,7 @@ int main(int argc, char** argv) {
         profBuildMax = std::max(profBuildMax, buildMs);
         app.pollTracking();
         app.pollML();
+        aiTrackerPoll(app);
         mark("tracking and AI results");
         // a mouse button held (a handle, a knob or a pan being dragged): the viewer keeps up at a lower
         // resolution if it must; letting go renders full quality
@@ -2629,7 +2676,7 @@ int main(int argc, char** argv) {
                 std::printf("%s %s (%dx%d)\n", ok ? "wrote" : "failed to write", opt.screenshot.c_str(), fbw, fbh);
                 break;
             }
-            if (frameCount > 2000 && !scanning && !holdTest) {
+            if (frameCount > 2000 && !scanning && !holdTest && !aiTest && !aiTrackerTracking()) {
                 std::fprintf(stderr, "screenshot timed out\n");
                 break;
             }

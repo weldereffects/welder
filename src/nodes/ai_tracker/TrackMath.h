@@ -11,8 +11,7 @@
 //     node side can be tested headless.
 //   - normalized image space: (u, v) in [0, 1] over the whole frame, (0, 0) at the TOP-left
 //     corner and +v down, as image models take and return coordinates. u = x / W, v = 1 - y / H.
-// And for the model input (phase 2) the frame is letterboxed into a square of the quality's size
-// (256 or 512): scaled to fit, centred, with bars top / bottom or left / right.
+// And the tracking model's own space (below): the frame stretched to a square.
 //
 // Pixel convention: a coordinate is a position, not an index. Pixel i covers [i, i + 1), its
 // centre is i + 0.5; normalized 0 and 1 are the frame's outer edges.
@@ -49,17 +48,21 @@ struct ViewMap {
 Vec2 screenToNormalized(const ViewMap& v, Vec2 screen, double W, double H);
 Vec2 normalizedToScreen(const ViewMap& v, Vec2 n, double W, double H);
 
-// ---- model input (phase 2)
-// The square model grid for a Quality choice: "Fast 256" -> 256, "High 512" -> 512.
+// ---- the tracking model (TAPNext++, models/TapNextTracker.h)
+// The frame is stretched (not letterboxed: the model was trained on frames squashed to a square)
+// to the model's input size S x S (256 for Fast, 512 for High). The model's coordinates are always
+// in a 256 x 256 space ("model space") whatever S is: (0, 0) the top-left corner, (256, 256) the
+// bottom-right, x right, y down.
+inline constexpr double kModelSpace = 256;
+// The input size for a Quality choice: "Fast 256" -> 256, "High 512" -> 512.
 int qualitySize(const std::string& quality);
-// The frame fitted into a size x size square, centred: model = offset + pixel-from-top-left * scale.
-struct Letterbox {
-    int size = 256;
-    double scale = 1, offX = 0, offY = 0;
-};
-Letterbox letterbox(double W, double H, int size);
-// keyframe space (y up) <-> model grid pixels (y down)
-Vec2 pixelToModel(const Letterbox& lb, Vec2 px, double H);
-Vec2 modelToPixel(const Letterbox& lb, Vec2 m, double H);
+// keyframe space <-> model space
+Vec2 pixelToModel(Vec2 px, double W, double H);
+Vec2 modelToPixel(Vec2 m, double W, double H);
+// The keyframe-space position that the centre of model input
+// pixel (i, j) (row j from the top) samples, for an S x S input: the area-average resampler's map.
+Vec2 inputPixelToSource(double i, double j, int S, double W, double H);
+// The visibility the model's logit stands for (a logistic: 0 at -inf, 0.5 at 0, 1 at +inf).
+double visibilityFromLogit(double logit);
 
 }  // namespace strata::aitrack

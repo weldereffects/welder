@@ -6,13 +6,21 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <memory>
+#include <mutex>
+#include <shared_mutex>
 #include <set>
 
 #include "AITrackerNode.h"
 #include "TrackMath.h"
+#include "TrackingWorker.h"
+#include "color/Color.h"
+#include "core/Engine.h"
 #include "ui/Panels.h"
 
 namespace strata::ui {
+
+std::string trackingLine();
 
 namespace {
 
@@ -38,6 +46,16 @@ struct OverlayState {
     json orig;               // the points as they were when the drag started
 } gS;
 ViewXf gLastXf;
+
+// The tracking job (one at a time, whichever AITracker started it).
+struct TrackRun {
+    aitrack::TrackingWorker worker;
+    std::string node;            // the AITracker it keys
+    std::string label;           // "forward" / "backward" / "both ways"
+    int keyed = 0;               // samples keyed so far
+    bool reported = true;        // the end has been reported
+} gRun;
+std::unique_ptr<Engine> gTrackEngine;  // the worker's own engine (only the worker thread renders on it)
 
 double r3(double v) { return std::round(v * 1000) / 1000; }
 
@@ -194,6 +212,8 @@ void drawAITrackerViewer(App& app, UiState&, ImDrawList* dl, ImVec2 p0, ImVec2 p
                           pts[gS.hot].value("name", std::string()).c_str(), s.x, s.y, nv.x, nv.y, (int)std::lround(s.vis * 100));
             dl->AddText(ImVec2(p0.x + 10, p0.y + 24), IM_COL32(220, 220, 220, 220), label);
         }
+        const std::string tl = trackingLine();
+        if (!tl.empty()) dl->AddText(ImVec2(p0.x + 10, p0.y + 40), IM_COL32(255, 220, 90, 240), (tl + "   (Esc cancels)").c_str());
     }
 
     // ---- mouse
@@ -246,6 +266,11 @@ bool aiTrackerHotkeys(App& app, UiState&) {
     if (!n || gS.node != n->name) return false;
     ImGuiIO& io = ImGui::GetIO();
     auto pressed = [&](ImGuiKey k) { return !io.KeyCtrl && !io.KeyShift && !io.KeyAlt && ImGui::IsKeyPressed(k, false); };
+    if (pressed(ImGuiKey_Escape) && gRun.worker.running() && gRun.node == n->name) {
+        gRun.worker.cancel();
+        app.message(n->name + ": cancelling the track");
+        return true;
+    }
     if (pressed(ImGuiKey_Escape) && gS.addArmed) {
         gS.addArmed = false;
         return true;
@@ -260,6 +285,16 @@ bool aiTrackerHotkeys(App& app, UiState&) {
 bool aiTrackerInfo(App& app, Node* n, const std::string& info) {
     if (info != "aitracker_points") return false;
     syncNode(n);
+    if (gRun.worker.running()) {
+        const auto st = gRun.worker.status();
+        const float f = st.total > 0 ? (float)st.done / st.total : 0.0f;
+        char over[120];
+        std::snprintf(over, sizeof(over), "%s %d / %d", st.stage.c_str(), st.done, st.total);
+        ImGui::ProgressBar(f, ImVec2(-80, 0), over);
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) gRun.worker.cancel();
+        if (!st.device.empty()) ImGui::TextDisabled("on %s%s%s", st.device.c_str(), st.note.empty() ? "" : ": ", st.note.c_str());
+    }
     const double frame = app.frame;
     const json& pts = aitrack::pointsOf(n->params.data);
     if (pts.empty()) {
@@ -328,6 +363,146 @@ bool aiTrackerInfo(App& app, Node* n, const std::string& info) {
     return true;
 }
 
+bool aiTrackerTracking() { return gRun.worker.running(); }
+
+bool startAITracking(App& app, Node* n, int dir) {
+    syncNode(n);
+    const std::string name = n->name;
+    const char* label = dir > 0 ? "forward" : dir < 0 ? "backward" : "both ways";
+    if (gRun.worker.running()) {
+        app.message(name + ": tracking is already running (" + gRun.node + ", " + gRun.label + ") - Esc or Cancel stops it");
+        return false;
+    }
+    if (!n->input(0)) {
+        app.message(name + ": connect a plate to track");
+        return false;
+    }
+    const double seed = app.frame;
+    const json& pts = aitrack::pointsOf(n->params.data);
+    std::vector<int> which;
+    for (int i = 0; i < (int)pts.size(); ++i)
+        if (pts[i].value("enabled", true) && (gS.sel.empty() || gS.sel.count(i))) which.push_back(i);
+    aitrack::TrackJob job;
+    for (int i : which) {
+        const aitrack::PointSample s = aitrack::sampleAt(pts[i], seed);
+        if (!s.ok) continue;
+        job.points.push_back(i);
+        job.seedPx.push_back({s.x, s.y});
+    }
+    if (job.points.empty()) {
+        app.message(name + (pts.empty() ? ": add a point first (Add Point, then click in the viewer)"
+                                        : ": no enabled point to track here (tick a point, or select the ones to track)"));
+        return false;
+    }
+    const auto range = app.playRange();
+    job.seed = seed, job.first = std::min(range.first, seed), job.last = std::max(range.second, seed);
+    if ((dir > 0 && seed >= job.last) || (dir < 0 && seed <= job.first) || job.first >= job.last) {
+        app.message(name + ": nothing to track " + label + " from this frame (the timeline's range ends here)");
+        return false;
+    }
+    job.direction = dir;
+    const Format fmt = nodeFormatUI(app, n, seed);
+    job.W = fmt.width, job.H = fmt.height;
+    const json& P = n->params.data;
+    const int size = aitrack::qualitySize(P.value("quality", std::string("Fast 256")));
+    job.pauseWhenHidden = P.value("when_hidden", std::string("Keep Tracking")) == "Pause";
+    job.modelPath = aitrack::tapNextModelPath(size);
+    if (job.modelPath.empty()) {
+        app.message(name + ": the tracking model (" + aitrack::tapNextModelId(size) +
+                    ") isn't installed - download it in the ML panel's model list");
+        return false;
+    }
+    // what the viewer shows: the comp's OCIO display and view (Raw counts as the default view: the
+    // model needs display-referred pixels whatever the viewer is set to)
+    std::string config, working, display, view;
+    if (app.comp) {
+        config = color::configOf(app.comp.get());
+        working = color::workingOf(app.comp.get());
+        if (color::haveOCIO()) {
+            const auto& pr = app.comp->project;
+            display = pr.viewerDisplay.empty() ? color::defaultDisplay(config) : pr.viewerDisplay;
+            view = pr.viewerView.empty() || pr.viewerView == "Raw" ? color::defaultView(config, display) : pr.viewerView;
+        }
+    }
+    // the seed frame keeps (or gets) its own key: the points as they are there
+    app.checkpoint();
+    {
+        const std::vector<int> idx = job.points;
+        const std::vector<aitrack::Vec2> at = job.seedPx;
+        editPoints(app, name, [idx, at, seed](json& q) {
+            for (size_t k = 0; k < idx.size(); ++k)
+                if (idx[k] < (int)q.size() && !aitrack::hasKeyAt(q[idx[k]]["x"], seed)) aitrack::keyPosition(q[idx[k]], seed, at[k].x, at[k].y);
+        });
+    }
+    App* ap = &app;
+    auto source = [ap, name, config, working, display, view](double frame, int S, std::vector<float>& rgb, std::string* err) {
+        if (!gTrackEngine) {
+            EngineOptions o;
+            o.cacheBytes = size_t(512) << 20;
+            gTrackEngine = std::make_unique<Engine>(o);
+        }
+        std::shared_lock<std::shared_timed_mutex> lock(ap->compM);
+        Node* t = ap->comp ? ap->comp->find(name) : nullptr;
+        Node* src = t ? t->input(0) : nullptr;
+        if (!src) {
+            if (err) *err = "the AITracker or its input went away";
+            return false;
+        }
+        return aitrack::renderModelFrame(*gTrackEngine, src, frame, S, config, working, display, view, rgb, err);
+    };
+    std::string err;
+    if (!gRun.worker.start(job, source, {}, &err)) {
+        app.message(name + ": " + err);
+        return false;
+    }
+    gRun.node = name, gRun.label = label, gRun.keyed = 0, gRun.reported = false;
+    app.message(name + ": tracking " + std::to_string(job.points.size()) + (job.points.size() == 1 ? " point " : " points ") + label +
+                " from frame " + std::to_string((int)seed) + " (Esc cancels)");
+    return true;
+}
+
+void aiTrackerPoll(App& app) {
+    if (gRun.reported && !gRun.worker.running()) return;
+    std::vector<aitrack::TrackSample> got = gRun.worker.take();
+    if (!got.empty()) {  // keyed into the same undo step the Track button opened
+        gRun.keyed += (int)got.size();
+        editPoints(app, gRun.node, [got](json& q) {
+            for (const auto& s : got) {
+                if (s.point >= (int)q.size()) continue;
+                json& p = q[s.point];
+                if (s.position) aitrack::keyPosition(p, s.frame, r3(s.x), r3(s.y));
+                aitrack::keyVisibility(p, s.frame, r3(s.vis));
+            }
+        });
+    }
+    const aitrack::TrackingWorker::Status st = gRun.worker.status();
+    if (!st.running && !gRun.reported) {
+        gRun.worker.join();
+        gRun.reported = true;
+        std::string m = gRun.node + ": ";
+        if (!st.error.empty()) m += "tracking stopped: " + st.error;
+        else if (st.cancelled) m += "tracking cancelled after " + std::to_string(st.done) + " frames (the keys so far stay)";
+        else {
+            char b[160];
+            std::snprintf(b, sizeof(b), "tracked %s, %d frames on %s (%.0f ms a frame)", gRun.label.c_str(), st.done,
+                          st.device.c_str(), st.msPerFrame);
+            m += b;
+        }
+        if (!st.note.empty()) m += " - " + st.note;
+        app.message(m);
+    }
+}
+
+// The job's progress line ("" when none is running).
+std::string trackingLine() {
+    if (!gRun.worker.running()) return "";
+    const auto st = gRun.worker.status();
+    char b[200];
+    std::snprintf(b, sizeof(b), "%s: %s %d / %d  frame %d%s%s", gRun.node.c_str(), st.stage.c_str(), st.done, st.total, (int)st.frame,
+                  st.device.empty() ? "" : "  ", st.device.c_str());
+    return b;
+}
+
 bool aiTrackerButton(App& app, Node* n, const std::string& action) {
     if (action.rfind("ait_", 0) != 0) return false;
     syncNode(n);
@@ -346,8 +521,12 @@ bool aiTrackerButton(App& app, Node* n, const std::string& action) {
         return true;
     }
     if (action == "ait_track_backward" || action == "ait_track_both" || action == "ait_track_forward") {
-        // phase 2: the tracking model. The buttons are wired so the panel and its keys stay as they are.
-        app.message(name + ": AI tracking isn't in this build yet - place and key points by hand for now");
+        const int dir = action == "ait_track_forward" ? 1 : action == "ait_track_backward" ? -1 : 0;
+        startAITracking(app, n, dir);
+        return true;
+    }
+    if (action == "ait_cancel") {
+        if (gRun.worker.running()) gRun.worker.cancel();
         return true;
     }
     return false;

@@ -181,6 +181,12 @@ def download(ctx, params):
                            "by hand (install by hand), or turn offline mode off in the ML panel.")
     total = float(m.get("size_gb", 1.0)) * 1e9
     token = hf_token(ctx.home)
+    if m.get("installer") == "tapnext":  # Google's checkpoint, converted here to ONNX (+ ONNX Runtime)
+        from .tasks.tapnext_export import install as install_tapnext
+        install_tapnext(ctx, m, dest)
+        with open(os.path.join(dest, ".complete"), "w", encoding="utf-8") as f:
+            json.dump({"source": m.get("url"), "time": time.time()}, f)
+        return {"message": f"downloaded {m['label']}"}
     if m.get("installer") == "corridorkey":  # its code from GitHub, then its own download script
         from .tasks.corridorkey import install
         install(ctx, m, dest, token)

@@ -267,7 +267,7 @@ The OCIO nodes also take `unpremult` and `mix`.
 | STMap | inputs: src, stmap. `uv` (the stmap's channels, default `R,G`), `filter`. Each pixel takes src at (u x width, v x height) |
 | Tracker | `tracks` (below), `transform` (`none`, `match-move`, `stabilize`), `reference_frame`, `filter`, `min_score` (0.7), `pattern_update` (`keyframe`, `every frame`) |
 | PlanarTracker | `region` (polygon `[[x, y], ...]` on the reference frame), `surface` (four corner-pin corners on the reference frame), `reference_frame`, `keys` (below), `transform` (`none`, `match-move`, `stabilize`), `filter`, `min_score` (0.75) |
-| AITracker | `points` (below), `quality` (`Fast 256`, `High 512`), `when_hidden` (`Keep Tracking`, `Pause`), `neural_refine`, `track_scale`, `smooth` (0-1), `ai_target` (text), `ai_guide` (`Off`, `Re-center at Cuts`, `Find Start + Cuts`), `output` (`None`, `MatchMove`, `Stabilize`). Passes its input through untouched (the tracking model arrives in a later version) |
+| AITracker | `points` (below), `quality` (`Fast 256`, `High 512`), `when_hidden` (`Keep Tracking`, `Pause`), `neural_refine`, `track_scale`, `smooth` (0-1), `ai_target` (text), `ai_guide` (`Off`, `Re-center at Cuts`, `Find Start + Cuts`), `output` (`None`, `MatchMove`, `Stabilize`). Passes its input through untouched. Tracking keys every frame of `x`, `y` and `vis` (TAPNext++ through ONNX Runtime; `neural_refine`, `track_scale`, `smooth`, `ai_target`, `ai_guide` and `output` are stored but not used yet) |
 
 A Tracker track:
 

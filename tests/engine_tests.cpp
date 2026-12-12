@@ -56,6 +56,7 @@
 #include "nodes/VanishCam.h"
 #include "nodes/ai_tracker/AITrackerNode.h"
 #include "nodes/ai_tracker/TrackMath.h"
+#include "nodes/ai_tracker/TrackingWorker.h"
 #include "nodes/SceneImport.h"
 #include "nodes/PointMesh.h"
 #include "nodes/MeshEdit.h"
@@ -5423,21 +5424,112 @@ int main(int argc, char** argv) {
         Vec2 sn = normalizedToScreen(v, {0.25, 0.75}, W, H), nn = screenToNormalized(v, sn, W, H);
         CHECK_NEAR(nn.x, 0.25, 1e-12);
         CHECK_NEAR(nn.y, 0.75, 1e-12);
-        // the model grid: 16:9 letterboxed into the square, bars top and bottom
+        // the model grid: the frame stretched to a square, coordinates in a 256 x 256 space
         CHECK(qualitySize("Fast 256") == 256 && qualitySize("High 512") == 512);
-        Letterbox lb = letterbox(W, H, 512);
-        CHECK_NEAR(lb.scale, 512 / 1920.0, 1e-12);
-        CHECK_NEAR(lb.offX, 0, 1e-9);
-        CHECK_NEAR(lb.offY, (512 - 1080 * 512 / 1920.0) / 2, 1e-9);
-        Vec2 m = pixelToModel(lb, {0, H}, H);  // the frame's top-left corner: the band's top-left
+        Vec2 m = pixelToModel({0, H}, W, H);  // the frame's top-left corner
         CHECK_NEAR(m.x, 0, 1e-9);
-        CHECK_NEAR(m.y, lb.offY, 1e-9);
-        Vec2 pb = modelToPixel(lb, pixelToModel(lb, {333.3, 777.7}, H), H);
+        CHECK_NEAR(m.y, 0, 1e-9);
+        m = pixelToModel({W, 0}, W, H);  // bottom-right
+        CHECK_NEAR(m.x, 256, 1e-9);
+        CHECK_NEAR(m.y, 256, 1e-9);
+        m = pixelToModel({480, 270}, W, H);
+        CHECK_NEAR(m.x, 64, 1e-9);
+        CHECK_NEAR(m.y, 192, 1e-9);
+        Vec2 pb = modelToPixel(pixelToModel({333.3, 777.7}, W, H), W, H);
         CHECK_NEAR(pb.x, 333.3, 1e-9);
         CHECK_NEAR(pb.y, 777.7, 1e-9);
-        Letterbox tall = letterbox(1000, 2000, 256);  // portrait: bars left and right
-        CHECK_NEAR(tall.offY, 0, 1e-9);
-        CHECK_NEAR(tall.offX, (256 - 128) / 2.0, 1e-9);
+        // input pixel (0, 0) of a 512 input is the top-left cell: its centre in keyframe space
+        Vec2 c = inputPixelToSource(0, 0, 512, W, H);
+        CHECK_NEAR(c.x, 0.5 * W / 512, 1e-9);
+        CHECK_NEAR(c.y, H - 0.5 * H / 512, 1e-9);
+        CHECK_NEAR(visibilityFromLogit(0), 0.5, 1e-12);
+        CHECK(visibilityFromLogit(40) > 0.999 && visibilityFromLogit(-40) < 0.001);
+        CHECK(visibilityFromLogit(-1000) >= 0 && visibilityFromLogit(1000) <= 1);
+    });
+
+    test("AITracker: tracking worker runs forward, backward and both ways from the seed", [] {
+        using namespace aitrack;
+        // frame order
+        auto fw = framesFrom(5, 1, 8, 1), bw = framesFrom(5, 1, 8, -1);
+        CHECK(fw == std::vector<double>({5, 6, 7, 8}));
+        CHECK(bw == std::vector<double>({5, 4, 3, 2, 1}));
+        CHECK(framesFrom(1, 1, 8, -1) == std::vector<double>({1}));
+        // resampling: a 4 x 2 image (rows bottom first) to 2 x 2, top row first, [0, 1] -> [-1, 1]
+        {
+            std::vector<float> img(4 * 2 * 3, 0.f);
+            for (int x = 0; x < 4; ++x)
+                for (int k = 0; k < 3; ++k) img[(1 * 4 + x) * 3 + k] = 1.f;  // the top row (y = 1) white
+            std::vector<float> out;
+            resampleToModel(img.data(), 4, 2, 3, 2, out);
+            CHECK(out.size() == 2 * 2 * 3);
+            CHECK_NEAR(out[0], 1, 1e-6);           // top-left: white
+            CHECK_NEAR(out[(1 * 2 + 1) * 3], -1, 1e-6);  // bottom-right: black
+            std::vector<float> hot(1 * 1 * 3, 7.f);
+            resampleToModel(hot.data(), 1, 1, 3, 2, out);
+            CHECK_NEAR(out[0], 1, 1e-6);  // clamped
+        }
+        // a stand-in model: the point moves +2 model px in x each step it's fed, visibility drops
+        // below 0.5 on frames whose first pixel is dark
+        struct Fake : PointModel {
+            std::vector<Vec2> q;
+            int n = 0;
+            int inputSize() const override { return 8; }
+            void reset(const std::vector<Vec2>& qs) override { q = qs, n = 0; }
+            bool step(const std::vector<float>& f, std::vector<Vec2>& xy, std::vector<double>& vis, std::string*) override {
+                xy.clear(), vis.clear();
+                for (auto p : q) xy.push_back({p.x + 2.0 * n, p.y}), vis.push_back(f[0] < 0 ? 0.1 : 0.9);
+                ++n;
+                return true;
+            }
+            std::string device() const override { return "CPU"; }
+        };
+        auto source = [](double frame, int S, std::vector<float>& rgb, std::string*) {
+            rgb.assign(size_t(S) * S * 3, frame == 3 ? -1.f : 1.f);  // frame 3: the point is hidden
+            return true;
+        };
+        auto factory = [](const TrackJob&, std::string*) { return std::unique_ptr<PointModel>(new Fake); };
+        auto runJob = [&](int dir, bool pause) {
+            TrackJob job;
+            job.points = {0};
+            job.seedPx = {{960, 540}};  // model (128, 128)
+            job.seed = 5, job.first = 1, job.last = 8, job.direction = dir, job.pauseWhenHidden = pause;
+            TrackingWorker w;
+            std::string err;
+            CHECK(w.start(job, source, factory, &err));
+            w.join();
+            auto st = w.status();
+            CHECK(st.finished && !st.running && st.error.empty());
+            return w.take();
+        };
+        auto fwd = runJob(1, false);
+        CHECK(fwd.size() == 3);  // 6, 7, 8: the seed keeps its own key
+        CHECK(fwd[0].frame == 6 && fwd[2].frame == 8);
+        CHECK_NEAR(fwd[0].x, 960 + 2 * 1920 / 256.0, 1e-9);  // one step: +2 model px
+        CHECK_NEAR(fwd[0].y, 540, 1e-9);
+        auto bwd = runJob(-1, true);
+        CHECK(bwd.size() == 4);  // 4, 3, 2, 1
+        CHECK(bwd[0].frame == 4 && bwd[3].frame == 1);
+        CHECK(bwd[1].frame == 3 && bwd[1].vis < 0.5 && !bwd[1].position);  // Pause: visibility only
+        CHECK(bwd[0].position && bwd[2].position);
+        auto keep = runJob(-1, false);
+        CHECK(keep[1].vis < 0.5 && keep[1].position);  // Keep Tracking: the estimate is keyed
+        auto both = runJob(0, false);
+        CHECK(both.size() == 7);
+        // cancel before anything runs: no samples, cancelled
+        {
+            TrackingWorker w;
+            TrackJob job;
+            job.points = {0}, job.seedPx = {{10, 10}}, job.seed = 1, job.first = 1, job.last = 500, job.direction = 1;
+            auto slow = [](double, int S, std::vector<float>& rgb, std::string*) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                rgb.assign(size_t(S) * S * 3, 0.f);
+                return true;
+            };
+            CHECK(w.start(job, slow, factory));
+            w.cancel();
+            w.join();
+            CHECK(w.status().cancelled && w.status().done < 500);
+        }
     });
 
     test("AITracker: passes the plate through; point keys are native curves", [] {

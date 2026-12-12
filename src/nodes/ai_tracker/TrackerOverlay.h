@@ -10,6 +10,8 @@
 //   drag a point                                   move the selected points: x / y keyed on this frame
 //   click on the image                             select nothing; Esc: drop Add Point
 //   Delete / Backspace                             delete the selected points
+//   Track Forward / Backward / Both Ways (panel)   track the selected (or all enabled) points from here
+//   Esc while tracking                             cancel (the keys tracked so far stay)
 // Handles: green when seen (visibility >= 66%), amber when partly hidden, red when hidden (< 33%);
 // filled on frames with a key, a ring between keys. Each shows its name and visibility.
 #pragma once
@@ -33,6 +35,12 @@ void drawAITrackerViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec
 bool aiTrackerHotkeys(App& app, UiState& ui);
 bool aiTrackerInfo(App& app, Node* n, const std::string& info);   // the panel's points list
 bool aiTrackerButton(App& app, Node* n, const std::string& action);  // the panel's ait_* buttons
+// Track the selected points (none selected: every enabled point) from the current frame over the
+// timeline's play range: dir 1 forward, -1 backward, 0 both ways. One undo step for the whole track.
+bool startAITracking(App& app, Node* n, int dir);
+// Each UI frame: keys what the tracking job has tracked since the last call, reports when it ends.
+void aiTrackerPoll(App& app);
+bool aiTrackerTracking();
 
 // (UI tests) the screen position of an image position, as last drawn; whether Add Point is armed
 ImVec2 aiTrackerTestScreen(double x, double y);
