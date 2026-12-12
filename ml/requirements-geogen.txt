@@ -1,0 +1,26 @@
+# GeoGen's environment (venv-geogen, NVIDIA only): TRELLIS.2 image to 3D. PyTorch 2.8.0 (CUDA 12.8) is
+# installed first, then these, then TRELLIS.2's compiled helpers (flex_gemm, cumesh, o_voxel) from
+# requirements-geogen-wheels-*.txt: see setup-ml.bat / setup-ml.sh. TRELLIS.2's own code is bundled in
+# strata_ml/vendor/trellis2pkg. Never nvdiffrast / nvdiffrec (non-commercial licences).
+numpy
+scipy
+pillow
+opencv-python-headless
+safetensors
+huggingface_hub
+packaging
+tqdm
+easydict
+einops
+plyfile
+zstandard
+trimesh
+# DINOv3 (the image encoder) needs transformers 4.56 or newer
+transformers>=4.56,<5
+# BiRefNet's code (in its model download) uses timm and kornia
+timm
+kornia
+# (xformers 0.0.32.post2, TRELLIS.2's sparse attention, is installed by setup with --no-deps: it pins
+# torch==2.8.0, which mustn't swap the CUDA build for another)
+# flex_gemm's kernels are Triton: Linux gets it with PyTorch; on Windows it's triton-windows (MIT)
+triton-windows>=3.4,<3.5; sys_platform == "win32"

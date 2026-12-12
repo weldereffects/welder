@@ -1,0 +1,15 @@
+TRELLIS.2 (image to 3D) - code from https://github.com/microsoft/TRELLIS.2 at commit
+75fbf0183001ed9876c8dbb35de6b68552ee08bd (2026-06-05), Copyright (c) Microsoft Corporation, MIT License
+(LICENSE in this folder).
+
+Changes for Welder: only the inference code of the trellis2 package (models, modules, pipelines,
+representations, utils/elastic_utils). Left out: datasets, trainers, renderers, the texturing pipeline and
+the render / visualisation utilities - they need nvdiffrast / nvdiffrec, whose NVIDIA Source Code Licence
+allows non-commercial use only, so Welder never installs or calls them. The package's __init__ no longer
+imports renderers. Welder bakes textures with its own code (strata_ml/tasks/geogen_bake.py) instead of
+o_voxel.postprocess.to_glb, which uses nvdiffrast.
+This folder goes on sys.path so the package keeps its own name (trellis2).
+
+Its compiled helpers (flex_gemm, cumesh, o_voxel; MIT) are installed in venv-geogen as wheels built by
+.github/workflows/geogen-wheels.yml. The TRELLIS.2-4B weights (MIT), DINOv3 ViT-L/16 (Meta's DINOv3
+Licence, gated) and BiRefNet (MIT) are separate downloads.

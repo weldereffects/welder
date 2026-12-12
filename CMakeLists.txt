@@ -408,6 +408,10 @@ if(Python3_FOUND)
   add_test(NAME ml_corridorkey
            COMMAND ${Python3_EXECUTABLE} -m unittest tests/test_ml_corridorkey.py
            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+  # (skips itself where PyTorch isn't installed)
+  add_test(NAME ml_geogen
+           COMMAND ${Python3_EXECUTABLE} -m unittest tests/test_ml_geogen.py
+           WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
   add_test(NAME nk_importer
            COMMAND ${Python3_EXECUTABLE} -m unittest tests/test_nk2strata.py
            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})

@@ -126,6 +126,11 @@ void workerSection(App& app, const std::string& needPkg) {
                 ImGui::PopTextWrapPos();
             } else if (needPkg == "corridorkey_env")
                 ImGui::TextColored(kBad, "CorridorKey's Python environment isn't set up: click Update ML");
+            else if (needPkg == "geogen_env") {
+                ImGui::PushTextWrapPos(0);
+                ImGui::TextColored(kBad, "GeoGen's Python environment isn't set up: click Update ML (NVIDIA GPUs only)");
+                ImGui::PopTextWrapPos();
+            }
             else
                 ImGui::TextColored(kBad, "the worker's Python has no '%s': click Update ML", needPkg.c_str());
         }
@@ -354,6 +359,7 @@ void drawMLPanel(App& app, UiState& ui, Node* n) {
                       : n->type == "TrackMask"                  ? "hydra"
                       : n->type == "GaussianSplat"              ? "gsplat"
                       : n->type == "CorridorKey"                ? "corridorkey_env"
+                      : n->type == "GeoGen"                     ? "geogen_env"
                                                                 : "";
     workerSection(app, pkg);
 

@@ -5,6 +5,7 @@
 //   Axis          a transform others can be parented to (input: axis)
 //   Card, Cube, Sphere, Cylinder, ReadGeo (OBJ)
 //                 geometry (inputs: img = the texture, axis = parent)
+//   GeoGen        geometry made by the ML worker from a picture (MLNodes.h): its own image is the texture
 //   TransformGeo  moves the geometry coming in (inputs: geo, axis)
 //   Scene         gathers geometry, cameras and axes
 //   Project3D     a material: projects its image through a camera (inputs: img, cam)
@@ -96,8 +97,16 @@ struct SceneData {
     std::vector<PointsItem> points;
 };
 
+// Geometry that isn't built from knobs (GeoGen: a mesh the ML worker made). Such a node is textured with
+// its own image (its 2D output is the texture), not with its img input.
+struct MeshSource {
+    virtual ~MeshSource() = default;
+    // The mesh (object space), null when there's none yet; `status`: what the panel says about it.
+    virtual std::shared_ptr<const Mesh> sourceMesh(double frame, std::string* status) = 0;
+};
+
 // What kind of 3D node this is.
-bool isGeometry(const Node* n);      // Card, Cube, Sphere, Cylinder, ReadGeo
+bool isGeometry(const Node* n);      // Card, Cube, Sphere, Cylinder, ReadGeo, GeoGen, ...
 bool isGeoFlow(const Node* n);       // geometry, TransformGeo, Scene
 bool is3D(const Node* n);            // anything shown in the 3D viewer
 bool isTransformable(const Node* n); // has translate / rotate / scaling knobs
