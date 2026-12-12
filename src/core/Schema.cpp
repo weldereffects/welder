@@ -2187,7 +2187,7 @@ std::vector<NodeDef> build() {
         d.push_back({"GeoGen", "AI", k,
                      "Image to 3D: TRELLIS.2 (Microsoft, MIT) makes a textured mesh of the object in the picture on the img input "
                      "(the frame shown when you press Generate 3D). Geometry like ReadGeo: view it in 3D, feed it to Scene or "
-                     "ScanlineRender, export GLB / OBJ / Alembic. Its 2D output is the baked texture. The object is cut out by "
+                     "SceneRender, export GLB / OBJ / Alembic. Its 2D output is the baked texture. The object is cut out by "
                      "the image's alpha, the mask input, or BiRefNet. Needs an NVIDIA GPU (24 GB for High at full speed; "
                      "Draft or GPU memory Low for 12-16 GB). Runs on the ML worker."});
     }

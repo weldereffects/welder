@@ -498,7 +498,7 @@ public:
 
 // ================================================================= GeoGen
 // TRELLIS.2: a textured mesh from one picture (strata_ml/tasks/geogen.py). Geometry like ReadGeo (axis input,
-// transform knobs; Scene, ScanlineRender, the 3D view, Alembic export all take it); its own image is the baked
+// transform knobs; Scene, SceneRender, the 3D view, Alembic export all take it); its own image is the baked
 // base colour texture, which is what the mesh is textured with. The worker writes out/geogen.obj (+ .mtl, the
 // PNG maps and .glb) and the texture again as the "rgba" output.
 class GeoGenNode : public MLNode, public geo::MeshSource {
