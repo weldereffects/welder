@@ -318,7 +318,8 @@ _UNSUPPORTED = ("not implemented for", "not currently supported on the dml backe
                 "could not run 'aten::", "is not supported on", "unsupported", "dml", "directml",
                 "ur_result_error", "level_zero", "sycl", "xpu error", "hip error", "hipError".lower(),
                 "e_invalidarg", "887a0005", "887a0006", "device removed", "device was removed",
-                "inference tensor", "catastrophic failure", "8000ffff")
+                "inference tensor", "catastrophic failure", "8000ffff",
+                "the parameter is incorrect", "80070057")  # (DirectML's E_INVALIDARG, worded: #113)
 
 
 def is_backend_failure(e, dev):

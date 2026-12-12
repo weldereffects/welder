@@ -9994,6 +9994,9 @@ Connections:  {
             {{"name", "Lock"}, {"type", "SurfaceLock"}, {"inputs", {"Pat", "VG"}}, {"params", {{"reference", 5}}}},
             {{"name", "LockST"}, {"type", "SurfaceLock"}, {"inputs", {nullptr, "VG"}}, {"params", {{"reference", 5}, {"output", "ST map"}}}},
             {{"name", "ViaST"}, {"type", "STMap"}, {"inputs", {"Pat", "LockST"}}},
+            {{"name", "LockStab"}, {"type", "SurfaceLock"}, {"inputs", {nullptr, "VG"}}, {"params", {{"reference", 5}, {"output", "stabilise ST map"}}}},
+            {{"name", "Stab"}, {"type", "STMap"}, {"inputs", {"M", "LockStab"}}},
+            {{"name", "Back"}, {"type", "STMap"}, {"inputs", {"Stab", "LockST"}}},
             {{"name", "PatR"}, {"type", "Transform"}, {"inputs", {"Pat"}}, {"params", {{"translate", {9, 0}}}}},
             {{"name", "PatL"}, {"type", "Transform"}, {"inputs", {"Pat"}}, {"params", {{"translate", {-9, 0}}}}},
         });
@@ -10082,6 +10085,25 @@ Connections:  {
                 }
             std::printf("  STMap(ST map) vs locked effect %.2f (vs the unmoved pattern %.2f)\n", ev, ev0);
             CHECK(ev < ev0 * 0.1);
+        }
+        // stabilise ST map (#106): the inverse; the plate held still on the reference frame, and back again
+        {
+            auto sb8 = render(*c, "LockStab", 8), s8 = render(*c, "Stab", 8), b8 = render(*c, "Back", 8);
+            auto m5 = render(*c, "M", 5), m8 = render(*c, "M", 8);
+            const double u = px(sb8, 80, 56, "R") * W, v = px(sb8, 80, 56, "G") * H;
+            std::printf("  stabilise ST map at (80, 56) on frame 8: (%.2f, %.2f) (89.5, 56.5)\n", u, v);
+            CHECK(std::fabs(u - 89.5) < 1.0);
+            CHECK(std::fabs(v - 56.5) < 1.0);
+            double es = 0, es0 = 0, eb = 0;
+            for (int y = 15; y < H - 15; ++y)
+                for (int x = 25; x < W - 25; ++x) {
+                    es += std::fabs(px(s8, x, y, "R") - px(m5, x, y, "R"));
+                    es0 += std::fabs(px(m8, x, y, "R") - px(m5, x, y, "R"));
+                    eb += std::fabs(px(b8, x, y, "R") - px(m8, x, y, "R"));
+                }
+            std::printf("  stabilised frame 8 vs frame 5 %.2f (unstabilised %.2f); and back vs frame 8 %.2f\n", es, es0, eb);
+            CHECK(es < es0 * 0.15);
+            CHECK(eb < es0 * 0.15);
         }
     });
     test("Threads: nested whole-frame renders in several engines stay within the thread budget", [] {

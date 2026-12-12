@@ -181,16 +181,22 @@ class PromptEncoder(nn.Module):
             Bx(embed_dim)x(embed_H)x(embed_W)
         """
         bs = self._get_batch_size(points, boxes, masks)
-        sparse_embeddings = torch.empty(
-            (bs, 0, self.embed_dim), device=self._get_device()
-        )
+        # Welder: concatenated without the empty (bs, 0, dim) start tensor. DirectML refuses a cat with
+        # a zero-size input ("The parameter is incorrect", #113); the result is the same.
+        parts = []
         if points is not None:
             coords, labels = points
-            point_embeddings = self._embed_points(coords, labels, pad=(boxes is None))
-            sparse_embeddings = torch.cat([sparse_embeddings, point_embeddings], dim=1)
+            parts.append(self._embed_points(coords, labels, pad=(boxes is None)))
         if boxes is not None:
-            box_embeddings = self._embed_boxes(boxes)
-            sparse_embeddings = torch.cat([sparse_embeddings, box_embeddings], dim=1)
+            parts.append(self._embed_boxes(boxes))
+        if not parts:
+            sparse_embeddings = torch.empty(
+                (bs, 0, self.embed_dim), device=self._get_device()
+            )
+        elif len(parts) == 1:
+            sparse_embeddings = parts[0]
+        else:
+            sparse_embeddings = torch.cat(parts, dim=1)
 
         if masks is not None:
             dense_embeddings = self._embed_masks(masks)

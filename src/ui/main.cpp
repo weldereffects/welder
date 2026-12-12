@@ -239,6 +239,52 @@ void buildLayout(ImGuiID dock, ImVec2 size) {
 
 const char* const kPanelNames[] = {"Nodes", "Viewer", "Timeline", "Node Graph", "Properties", "Messages", "Curve Editor", "Dope Sheet", "Scopes"};
 
+// Right-click a panel's tab (or a floating panel's title bar): float it, or close it (#105). The
+// viewer, node graph and timeline always stay; the Window menu brings a closed panel back.
+void panelTabMenu(App& app, UiState& ui) {
+    static std::string target;
+    ImGui::PushOverrideID(ImHashStr("##panelTabMenu"));
+    if (ui.maximized.empty() && ImGui::IsMouseReleased(ImGuiMouseButton_Right) && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
+        const ImVec2 m = ImGui::GetMousePos();
+        for (const char* n : kPanelNames) {
+            ImGuiWindow* w = ImGui::FindWindowByName(n);
+            if (!w || !w->WasActive) continue;
+            ImRect r;
+            if (w->DockNode && w->DockNode->TabBar) {
+                ImGuiTabBar* tb = w->DockNode->TabBar;
+                const ImGuiTabItem* tab = ImGui::TabBarFindTabByID(tb, w->TabId);
+                if (!tab || !w->DockNode->IsVisible) continue;
+                r = ImRect(tb->BarRect.Min.x + tab->Offset, tb->BarRect.Min.y, tb->BarRect.Min.x + tab->Offset + tab->Width, tb->BarRect.Max.y);
+            } else if (!w->DockIsActive && !(w->Flags & ImGuiWindowFlags_NoTitleBar)) r = w->TitleBarRect();
+            else continue;
+            if (r.Contains(m) && w->Viewport == GImGui->MouseViewport) {
+                target = n;
+                ImGui::OpenPopup("panel tab");
+                break;
+            }
+        }
+    }
+    if (ImGui::BeginPopup("panel tab")) {
+        ImGui::TextDisabled("%s", target.c_str());
+        ImGui::Separator();
+        ImGuiWindow* w = ImGui::FindWindowByName(target.c_str());
+        const bool docked = w && w->DockIsActive;
+        if (ImGui::MenuItem("Float panel", nullptr, false, docked)) {
+            // undocked where it is now, as a window of its own
+            ImGui::DockContextQueueUndockWindow(ImGui::GetCurrentContext(), w);
+        }
+        static const char* const kStay[] = {"Viewer", "Node Graph", "Timeline"};
+        const bool canClose = std::find_if(std::begin(kStay), std::end(kStay), [](const char* s) { return target == s; }) == std::end(kStay);
+        if (ImGui::MenuItem("Close panel", nullptr, false, canClose)) app.setPanelClosed(target, true);
+        if (!canClose && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("The viewer, node graph and timeline always stay open");
+        else if (target == "Properties" && ImGui::IsItemHovered())
+            ImGui::SetTooltip("Nodes you open get floating windows of their own.\nWindow > Properties brings the panel back.");
+        ImGui::EndPopup();
+    }
+    ImGui::PopID();
+}
+
 // Reset Workspace: forget every dock node (floating ones too) and where each panel was, then
 // build the default layout.
 void resetLayout(ImGuiID dock, ImVec2 size) {
@@ -515,6 +561,12 @@ int main(int argc, char** argv) {
     // settings (the disk cache size); screenshots run without a disk cache
     app.settingsPath = (fs::path(configDir()) / "settings.json").string();
     if (opt.screenshot.empty()) app.loadSettings();
+    // STRATA_TEST_CLOSED_PANELS=Properties,Scopes: those panels closed, as from their tab's menu (#105, screenshots)
+    if (const char* cp = std::getenv("STRATA_TEST_CLOSED_PANELS"); cp && *cp) {
+        std::stringstream ss(cp);
+        for (std::string n; std::getline(ss, n, ',');)
+            if (!n.empty()) app.closedPanels.push_back(n);
+    }
     // the user's keyboard shortcuts (Help > Keyboard Shortcuts; tests: STRATA_TEST_KEYMAP=1 reads them too)
     if (opt.screenshot.empty() || std::getenv("STRATA_TEST_KEYMAP")) keymap::load();
     if (const char* u = std::getenv("STRATA_TEST_UP3D"); u && *u) app.up3d = u;  // screenshots: the 3D viewer's up axis
@@ -800,6 +852,7 @@ int main(int argc, char** argv) {
                 const bool timelineUnder = viewerMax && std::string(p.name) == "Timeline";
                 const bool keep = elsewhere.count(p.name) > 0;  // on another monitor: drawn as usual
                 if (!ui.maximized.empty() && ui.maximized != p.name && !timelineUnder && !keep) continue;
+                if (app.panelClosed(p.name) && std::string(p.name) != "Properties") continue;  // (#105; the bin still draws its floats)
                 if (timelineUnder) {
                     ImGui::SetNextWindowPos(ImVec2(areaPos.x, areaPos.y + areaSize.y - tlH), ImGuiCond_Always);
                     ImGui::SetNextWindowSize(ImVec2(areaSize.x, tlH), ImGuiCond_Always);
@@ -811,6 +864,7 @@ int main(int argc, char** argv) {
                 p.fn(app, ui);
                 mark(p.name);
             }
+            panelTabMenu(app, ui);
             if (reselect > 0) {
                 // Panels coming back each take focus as they reappear, so the last one drawn
                 // (the Dope Sheet) would win its dock area: focus the ones that were showing

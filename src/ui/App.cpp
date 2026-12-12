@@ -422,6 +422,10 @@ void App::loadSettings() {
             autosaveSecs = j.value("autosave_seconds", autosaveSecs);
             rotoShowPoints = j.value("roto_show_points", rotoShowPoints);
             floatNewPanels = j.value("float_new_panels", floatNewPanels);
+            closedPanels.clear();
+            if (j.contains("closed_panels") && j["closed_panels"].is_array())
+                for (auto& c : j["closed_panels"])
+                    if (c.is_string()) closedPanels.push_back(c.get<std::string>());
             if (j.contains("ui_scale") && j["ui_scale"].is_number()) uiScaleSetting = j["ui_scale"].get<float>();
             if (j.contains("ui_theme") && j["ui_theme"].is_string()) {  // ("theme" was written by every save before: ignored)
                 themeName = j["ui_theme"].get<std::string>();
@@ -501,6 +505,7 @@ void App::saveSettings() {
     j["autosave_seconds"] = autosaveSecs;
     j["roto_show_points"] = rotoShowPoints;
     j["float_new_panels"] = floatNewPanels;
+    j["closed_panels"] = closedPanels;
     if (uiScaleSetting > 0) j["ui_scale"] = uiScaleSetting;
     else j.erase("ui_scale");
     if (themeChosen) j["ui_theme"] = themeName;
@@ -3903,8 +3908,16 @@ json App::nkToNodes(const std::string& nkText, std::string* err) {
 
 // ------------------------------------------------------------------ panels
 
+void App::setPanelClosed(const std::string& panel, bool closed) {
+    if (closed == panelClosed(panel)) return;
+    if (closed) closedPanels.push_back(panel);
+    else closedPanels.erase(std::remove(closedPanels.begin(), closedPanels.end(), panel), closedPanels.end());
+    saveSettings();
+}
+
 void App::openPanel(const std::string& name) {
-    if (floatNewPanels && name != kProjectPanel) {  // the bin is locked: a window of its own (#105)
+    if (name == kProjectPanel && panelClosed("Properties")) setPanelClosed("Properties", false);  // (it lives in the bin)
+    if ((floatNewPanels || panelClosed("Properties")) && name != kProjectPanel) {  // the bin is locked: a window of its own (#105)
         if (std::find(panelsToFloat.begin(), panelsToFloat.end(), name) == panelsToFloat.end()) panelsToFloat.push_back(name);
         panelsFloating.insert(name);  // (shown, for the viewer tools, from now)
         panelFocus = name;

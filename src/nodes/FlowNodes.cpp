@@ -871,7 +871,11 @@ public:
     }
     // "output: ST map": where each pixel was on the reference frame, as an ST map (R, G = x / width,
     // y / height), for STMap: any image warped the same way, or the warp kept on disk.
-    bool stMapOut() const { return params.str("output", "effect") == "ST map"; }
+    // "output: stabilise ST map" is its inverse: where each pixel of the reference frame is now. Through
+    // STMap it holds the plate still on the reference frame (paint there), and the "ST map" puts the
+    // work back on the moving plate (#106).
+    bool stabiliseOut() const { return params.str("output", "effect") == "stabilise ST map"; }
+    bool stMapOut() const { return params.str("output", "effect") == "ST map" || stabiliseOut(); }
     Format format(Engine& e, double f) override {
         if (stMapOut() && input(1)) return input(1)->format(e, f);
         return FlowMapNode::format(e, f);
@@ -894,10 +898,23 @@ public:
             const Format fm = format(e, a.frame);
             const double W = std::max(1, fm.width), H = std::max(1, fm.height);
             const int rc = out.ch("R"), gc = out.ch("G"), ac = out.ch("A");
+            const bool stab = stabiliseOut();
             for (int y = R.y1; y < R.y2; ++y)
                 for (int x = R.x1; x < R.x2; ++x) {
                     float ox, oy;
                     P->at(D, x + 0.5, y + 0.5, ox, oy);
+                    if (stab) {
+                        // the point q of this frame that came from (x, y) on the reference: q + P(q) = (x, y),
+                        // found by fixed-point steps (the map is smooth); written as an offset like the forward one
+                        double qx = x + 0.5 - ox, qy = y + 0.5 - oy;
+                        for (int it = 0; it < 6; ++it) {
+                            P->at(D, qx, qy, ox, oy);
+                            qx = x + 0.5 - ox;
+                            qy = y + 0.5 - oy;
+                        }
+                        ox = (float)(qx - (x + 0.5));
+                        oy = (float)(qy - (y + 0.5));
+                    }
                     float* o = out.px(x, y);
                     if (rc >= 0) o[rc] = (float)((x + 0.5 + ox) / W);
                     if (gc >= 0) o[gc] = (float)((y + 0.5 + oy) / H);

@@ -672,9 +672,12 @@ std::vector<NodeDef> build() {
                       return k;
                   }(),
                   C("evolve", "effect", "animated", {"animated", "hold reference"}),
-                  Tip(C("output", "output", "effect", {"effect", "ST map"}),
+                  Tip(C("output", "output", "effect", {"effect", "ST map", "stabilise ST map"}),
                       "effect: the effect input, stuck to the plate.\nST map: the warp itself (R, G = where each pixel was on the reference "
-                      "frame, over width / height). Feed it to STMap to warp anything the same way, or write it out once and reuse it."),
+                      "frame, over width / height). Feed it to STMap to warp anything the same way, or write it out once and reuse it.\n"
+                      "stabilise ST map: the inverse (where each pixel of the reference frame is now). Through STMap it holds the plate "
+                      "still on the reference frame: paint, roto or comp there, then an STMap with the \"ST map\" output puts the work "
+                      "back on the moving plate."),
                   Div("vectors"), C("flow_channels", "vectors from", "auto", {"auto", "forward.u / .v", "RG flowmap"}),
                   F("speed", "speed", 1, -10, 10, "Multiplies the vectors"), F("rg_speed", "RG flowmap speed (px / frame)", 4, 0, 200),
                   B("flip_g", "flip green (RG flowmap)", false),

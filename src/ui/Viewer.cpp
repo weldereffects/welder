@@ -611,7 +611,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     // Cinema mode (#145): the image alone on the whole window, no toolbars or info bar
     const bool cinema = ui.cinema && active;
     if (!cinema) {
-    // ---- toolbar: grouped segments (what's viewed | channels | display | view), status on the right
+    // ---- toolbar: grouped segments (channels | what's viewed | display | view), status on the right
     ImGui::SetCursorPos(ImVec2(8, ImGui::GetCursorPosY() + 6));
     ImDrawList* tdl = ImGui::GetWindowDrawList();
     auto segBegin = [&] {
@@ -722,10 +722,10 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
         viewerProcessCombo(app);
         segEnd();
     };
-    if (!rows) {  // what's viewed | channels | display
-        viewedSeg();
-        nextSeg(290);
+    if (!rows) {  // channels | what's viewed | display (channels first in both toolbars, #174)
         channelsSeg();
+        nextSeg(290);
+        viewedSeg();
         nextSeg(340);
         displaySeg();
     } else {  // channels and display first (#174), then what's viewed

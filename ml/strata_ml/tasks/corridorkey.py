@@ -342,6 +342,35 @@ def inference_config(p, fps, temp_dir, dev=None):
     return cfg
 
 
+class cuda_calls_to:
+    """While CorridorKey runs, its own .cuda() calls go to `dev` when that isn't a CUDA (or ROCm) GPU.
+    Its runtime moves the first stage with model.foundations.cuda(), which on the CPU fallback (and on
+    DirectML / XPU) stopped the job with "Torch not compiled with CUDA enabled" (#113)."""
+
+    def __init__(self, dev):
+        self.dev = dev
+        self.saved = None
+
+    def __enter__(self):
+        if self.dev is None or self.dev.kind in ("cuda", "rocm"):
+            return self
+        import torch
+        target = self.dev.torch_device
+        self.saved = (torch.nn.Module.cuda, torch.Tensor.cuda, torch.cuda.synchronize, torch.cuda.empty_cache)
+        torch.nn.Module.cuda = lambda m, device=None: m.to(target)
+        torch.Tensor.cuda = lambda t, device=None, non_blocking=False, **kw: t.to(target, non_blocking=non_blocking)
+        if not torch.cuda.is_available():  # (a build without CUDA raises on these)
+            torch.cuda.synchronize = lambda device=None: None
+            torch.cuda.empty_cache = lambda: None
+        return self
+
+    def __exit__(self, *exc):
+        if self.saved:
+            import torch
+            torch.nn.Module.cuda, torch.Tensor.cuda, torch.cuda.synchronize, torch.cuda.empty_cache = self.saved
+        return False
+
+
 def run_core(ctx, p):
     src = ctx.input("src")
     if src is None:
@@ -400,8 +429,9 @@ def run_core(ctx, p):
             old = sys.stdout
             sys.stdout = tee
             try:
-                run_inference(model, in_dir, out_dir, cfg, WriterConfig(),
-                              initial_hint_path=first_hint, hint_video_path=hint_dir)
+                with cuda_calls_to(dev):
+                    run_inference(model, in_dir, out_dir, cfg, WriterConfig(),
+                                  initial_hint_path=first_hint, hint_video_path=hint_dir)
             except BaseException as e:  # noqa: BLE001
                 state["error"] = e
             finally:

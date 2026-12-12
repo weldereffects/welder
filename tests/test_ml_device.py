@@ -168,6 +168,7 @@ class Failures(unittest.TestCase):
         dml = device.Device("directml", "privateuseone:0")
         self.assertTrue(device.is_backend_failure(RuntimeError("Cannot set version_counter for inference tensor"), dml))
         self.assertTrue(device.is_backend_failure(RuntimeError("Catastrophic failure"), dml))
+        self.assertTrue(device.is_backend_failure(RuntimeError("The parameter is incorrect."), dml))  # (SAM's prompt encoder)
 
     def test_directml_turns_inference_mode_into_no_grad(self):
         t = fake_torch()

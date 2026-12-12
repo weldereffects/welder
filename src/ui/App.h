@@ -12,6 +12,7 @@
 #pragma once
 
 #include "core/HalfImage.h"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <condition_variable>
@@ -142,6 +143,13 @@ public:
     std::set<std::string> panelsFloating;   // panels floating in windows of their own (open, like the bin's)
     bool floatNewPanels = false;            // the bin's lock (#105): panels opened from now on float instead
     std::vector<std::string> panelsToFloat; // opened while locked: the properties panel floats them next frame
+    // Panels closed from their tab's right-click menu (#105), kept between runs; Window brings them back.
+    // With the Properties panel closed, every node opens in a floating window.
+    std::vector<std::string> closedPanels;
+    bool panelClosed(const std::string& panel) const {
+        return std::find(closedPanels.begin(), closedPanels.end(), panel) != closedPanels.end();
+    }
+    void setPanelClosed(const std::string& panel, bool closed);
     std::string panelFocus;                 // the panel last opened or clicked in: its node's viewer tools win
     int maxPanels = 6;
     std::string status;                     // one-line status message
