@@ -3025,6 +3025,44 @@ int main(int argc, char** argv) {
         CHECK_NEAR(params::evalCurve(c, 4), 4, 1e-9);  // between the keys: unchanged
     });
 
+    test("curves: loop / ping-pong repeat counts, then hold", [] {
+        json cv = {{"keys", json::array({json::array({0, 0}), json::array({10, 1})})}, {"interp", "linear"}, {"post", "loop"}, {"post_count", 2}};
+        CHECK_NEAR(params::evalCurve(cv, 15), 0.5, 1e-9);   // first repeat
+        CHECK_NEAR(params::evalCurve(cv, 25), 0.5, 1e-9);   // second
+        CHECK_NEAR(params::evalCurve(cv, 40), 1.0, 1e-6);   // after: holds where the last repeat ended
+        cv["post"] = "pingpong";
+        CHECK_NEAR(params::evalCurve(cv, 15), 0.5, 1e-9);
+        CHECK_NEAR(params::evalCurve(cv, 40), 1.0, 1e-6);   // two repeats: back, then forth again
+        cv["pre"] = "loop";
+        cv["pre_count"] = 1;
+        CHECK_NEAR(params::evalCurve(cv, -5), 0.5, 1e-9);
+        CHECK_NEAR(params::evalCurve(cv, -30), 0.0, 1e-9);
+        cv.erase("post_count");
+        CHECK_NEAR(params::evalCurve(cv, 95), 0.5, 1e-9);   // no count: forever
+    });
+
+    test("curves: noise modifier on top of the keys (amount, range, seed)", [] {
+        json cv = {{"keys", json::array({json::array({0, 5}), json::array({100, 5})})}, {"interp", "linear"}};
+        cv["noise"] = {{"amount", 0.0}, {"scale", 8.0}, {"seed", 3}};
+        CHECK_NEAR(params::evalCurve(cv, 37), 5, 1e-12);   // amount 0: just the keys
+        cv["noise"]["amount"] = 2.0;
+        double lo = 1e9, hi = -1e9;
+        for (int f = 0; f <= 100; ++f) {
+            const double v = params::evalCurve(cv, f);
+            lo = std::min(lo, v), hi = std::max(hi, v);
+            CHECK(v >= 3 - 1e-9 && v <= 7 + 1e-9);          // within keys +- amount
+            CHECK_NEAR(params::evalCurveKeys(cv, f), 5, 1e-12);
+        }
+        CHECK(hi - lo > 0.5);                                // it really moves
+        const double a = params::evalCurve(cv, 41.5);
+        CHECK_NEAR(params::evalCurve(cv, 41.5), a, 0);       // the same every time
+        cv["noise"]["seed"] = 4;
+        CHECK(std::abs(params::evalCurve(cv, 41.5) - a) > 1e-9);  // another seed, another wiggle
+        cv["noise"]["first"] = 20, cv["noise"]["last"] = 60;
+        CHECK_NEAR(params::evalCurve(cv, 10), 5, 1e-12);    // outside the range: no noise
+        CHECK_NEAR(params::evalCurve(cv, 80), 5, 1e-12);
+    });
+
     test("Text: outline, drop shadow, box behind, text only, more operations; the same in any tiles (#108)", [] {
         json nodes = json::array({
             {{"name", "Bg"}, {"type", "Constant"}, {"params", {{"color", {0, 0, 1, 1}}}}},

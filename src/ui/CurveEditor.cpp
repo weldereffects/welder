@@ -212,6 +212,16 @@ const json* curveJson(const Comp& c, const CurveRef& r) {
     return cv && params::isAnimated(*cv) ? cv : nullptr;
 }
 
+// A curve whose keys all hold the same value and that has no noise on it (nothing animates)
+bool flatCurve(const Comp& c, const CurveRef& r) {
+    const json* cv = curveJson(c, r);
+    if (!cv || !cv->is_object() || !cv->contains("keys") || !(*cv)["keys"].is_array()) return false;
+    if (auto n = cv->find("noise"); n != cv->end() && n->is_object() && n->value("amount", 0.0) != 0) return false;
+    const json& keys = (*cv)["keys"];
+    for (size_t i = 1; i < keys.size(); ++i)
+        if (keys[i][1] != keys[0][1]) return false;
+    return true;
+}
 
 json* curveJsonMut(Comp& c, const CurveRef& r) {
     if (r.param.rfind("track:", 0) == 0) return const_cast<json*>(trackCurve(c, r, true));
@@ -440,6 +450,9 @@ void drawCurveEditor(App& app, UiState& ui) {
     // toolbar
     ImGui::Checkbox("snap frames", &st.snap);
     ImGui::SameLine();
+    ImGui::Checkbox("hide flat", &st.hideFlat);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Hide curves whose keys all have the same value");
+    ImGui::SameLine();
     if (ImGui::SmallButton("frame all (F)")) st.fitPending = true;
     ImGui::SameLine();
     ImGui::TextDisabled("%zu key%s selected", st.sel.size(), st.sel.size() == 1 ? "" : "s");
@@ -458,7 +471,7 @@ void drawCurveEditor(App& app, UiState& ui) {
     auto visibleCurves = [&] {
         std::vector<CurveRef> v;
         for (auto& c : all)
-            if (!st.hidden.count(c)) v.push_back(c);
+            if (!st.hidden.count(c) && !(st.hideFlat && flatCurve(comp, c))) v.push_back(c);
         return v;
     };
     {
@@ -589,6 +602,32 @@ void drawCurveEditor(App& app, UiState& ui) {
         const std::vector<ImVec2>& pts = pc.pts;
         dl->AddPolyline(pts.data(), (int)pts.size(), (col & 0x00FFFFFF) | 0xC0000000, 0, 1.5f);
         const json& keys = cv["keys"];
+        // repeats before the first key / after the last (loop, ping-pong, relative): a numbered tick where
+        // each one starts, and a bar where a counted repeat ends and the curve holds (#166)
+        if (keys.is_array() && keys.size() >= 2) {
+            const double ka = keys[0][0].get<double>(), kb = keys[keys.size() - 1][0].get<double>(), P = kb - ka;
+            for (int side = 0; side < 2 && P > 1e-9; ++side) {
+                const std::string mode = cv.value(side ? "post" : "pre", std::string("constant"));
+                if (mode != "loop" && mode != "pingpong" && mode != "relative") continue;
+                const int cnt = cv.value(side ? "post_count" : "pre_count", 0);
+                const int most = cnt > 0 ? cnt : 200;
+                for (int r = 1; r <= most; ++r) {
+                    const double f = side ? kb + r * P : ka - r * P;  // where repeat r ends (and r + 1 starts)
+                    const double fs = side ? kb + (r - 1) * P : ka - (r - 1) * P;  // where repeat r starts
+                    if ((side && fs > st.f1) || (!side && fs < st.f0)) break;
+                    const float xs = X(fs);
+                    const double vs = params::evalCurve(cv, fs);
+                    dl->AddLine(ImVec2(xs, Y(vs) - 6), ImVec2(xs, Y(vs) + 6), (col & 0x00FFFFFF) | 0x90000000, 1.0f);
+                    char lb[16];
+                    std::snprintf(lb, sizeof lb, "%d", r);
+                    dl->AddText(ImVec2(xs + 3, Y(vs) - 18), (col & 0x00FFFFFF) | 0xA0000000, lb);
+                    if (cnt > 0 && r == cnt) {
+                        const float xe = X(f);
+                        dl->AddLine(ImVec2(xe, p0.y + rulerH), ImVec2(xe, p1.y), (col & 0x00FFFFFF) | 0x50000000, 1.0f);
+                    }
+                }
+            }
+        }
         for (size_t i = 0; i < keys.size(); ++i) {
             double f = keys[i][0].get<double>(), v = keys[i][1].get<double>();
             ImVec2 kp(X(f), Y(v));
@@ -1049,6 +1088,26 @@ void drawCurveEditor(App& app, UiState& ui) {
                             }
                     });
                 }
+            if (cur == "loop" || cur == "pingpong" || cur == "relative") {  // how many times (then hold)
+                ImGui::Separator();
+                const std::string ckey = std::string(side) + "_count";
+                int cnt = 0;
+                for (auto& c : target)
+                    if (const json* cv = curveJson(comp, c)) { cnt = cv->value(ckey, 0); break; }
+                ImGui::SetNextItemWidth(90);
+                if (ImGui::InputInt("times (0 = endless)", &cnt)) {
+                    cnt = std::max(0, cnt);
+                    app.checkpoint();
+                    const std::set<CurveRef> to = target;
+                    edit(app, [to, ckey, cnt](Comp& c) {
+                        for (auto& cr : to)
+                            if (json* cv = curveJsonMut(c, cr)) {
+                                if (cnt == 0) cv->erase(ckey);
+                                else (*cv)[ckey] = cnt;
+                            }
+                    });
+                }
+            }
             ImGui::EndMenu();
         };
         extrap("pre", "before first key");
@@ -1062,6 +1121,173 @@ void drawCurveEditor(App& app, UiState& ui) {
             });
         }
         ImGui::Separator();
+        // typed moves and scales of the selected keys, about a pivot
+        if (ImGui::BeginMenu("move / scale by numbers", !st.sel.empty())) {
+            static float mdx = 0, mdy = 0, msx = 1, msy = 1;
+            static int pivot = 0;
+            static const char* pivots[] = {"first selected key", "centre of the selection", "current frame, value 0", "last selected key"};
+            ImGui::SetNextItemWidth(90);
+            // Enter in any field applies, as the button does
+            bool enter = false;
+            const ImGuiInputTextFlags ef = ImGuiInputTextFlags_EnterReturnsTrue;
+            enter |= ImGui::InputFloat("offset frames", &mdx, 0, 0, "%.3g", ef);
+            ImGui::SetNextItemWidth(90);
+            enter |= ImGui::InputFloat("offset value", &mdy, 0, 0, "%.4g", ef);
+            ImGui::SetNextItemWidth(90);
+            enter |= ImGui::InputFloat("time scale", &msx, 0, 0, "%.4g", ef);
+            ImGui::SetNextItemWidth(90);
+            enter |= ImGui::InputFloat("value scale", &msy, 0, 0, "%.4g", ef);
+            ImGui::SetNextItemWidth(200);
+            ImGui::Combo("pivot", &pivot, pivots, 4);
+            if (ImGui::Button("apply") || enter) {
+                double f0 = 1e300, f1 = -1e300, v0 = 1e300, v1 = -1e300, fFirst = 0, vFirst = 0, fLast = 0, vLast = 0;
+                for (auto& k : st.sel)
+                    if (const json* cv = curveJson(comp, k.curve)) {
+                        const int i = keyIndex(*cv, k.frame);
+                        if (i < 0) continue;
+                        const double v = (*cv)["keys"][i][1].get<double>();
+                        if (k.frame < f0) { fFirst = k.frame; vFirst = v; }
+                        if (k.frame > f1) { fLast = k.frame; vLast = v; }
+                        f0 = std::min(f0, k.frame), f1 = std::max(f1, k.frame), v0 = std::min(v0, v), v1 = std::max(v1, v);
+                    }
+                double pf = fFirst, pv = vFirst;
+                if (pivot == 1) pf = 0.5 * (f0 + f1), pv = 0.5 * (v0 + v1);
+                else if (pivot == 2) pf = app.frame, pv = 0;
+                else if (pivot == 3) pf = fLast, pv = vLast;
+                const double dx = mdx, dy = mdy, sx = msx, sy = msy;
+                const bool snapF = st.snap;
+                auto sel = st.sel;
+                std::set<KeySel> newSel;
+                auto nf = [=](double f) {
+                    double r = pf + (f - pf) * sx + dx;
+                    return snapF ? std::round(r) : r;
+                };
+                for (auto& k : sel) newSel.insert({k.curve, nf(k.frame)});
+                app.checkpoint();
+                edit(app, [sel, nf, pv, sy, dy](Comp& c) {
+                    std::map<CurveRef, std::set<double>> by;
+                    for (auto& k : sel) by[k.curve].insert(k.frame);
+                    for (auto& [cr, frames] : by) {
+                        json* cv = curveJsonMut(c, cr);
+                        if (!cv) continue;
+                        json nv = *cv;
+                        for (auto& k : nv["keys"])
+                            if (frames.count(k[0].get<double>())) {
+                                k[1] = pv + (k[1].get<double>() - pv) * sy + dy;
+                                k[0] = nf(k[0].get<double>());
+                            }
+                        sortKeys(nv);
+                        *cv = nv;
+                    }
+                });
+                st.sel = newSel;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("reset")) mdx = mdy = 0, msx = msy = 1;
+            ImGui::EndMenu();
+        }
+        // noise (#166): a live modifier on the curves, changed with the sliders and seen at once in the
+        // editor and the viewer; "bake" turns it into keys, "remove" takes it off
+        if (ImGui::BeginMenu("noise", !target.empty())) {
+            json cur = json::object();  // the first target curve's settings, as the sliders' values
+            for (auto& c : target)
+                if (const json* cv = curveJson(comp, c); cv && cv->contains("noise") && (*cv)["noise"].is_object()) {
+                    cur = (*cv)["noise"];
+                    break;
+                }
+            const bool has = !cur.empty();
+            float amt = (float)cur.value("amount", 0.0), scl = (float)cur.value("scale", 10.0);
+            int seed = cur.value("seed", 1), detail = cur.value("detail", 1);
+            bool ranged = cur.contains("first");
+            const std::set<CurveRef> to = target;
+            auto setNoise = [&](const std::function<void(json&)>& fn) {
+                edit(app, [to, fn](Comp& c) {
+                    for (auto& cr : to) {
+                        if (cr.param.rfind("track:", 0) == 0 || cr.param.rfind("shape:", 0) == 0) continue;  // (their own tools)
+                        json* cv = curveJsonMut(c, cr);
+                        if (!cv || !cv->is_object()) continue;
+                        json& n = (*cv)["noise"];
+                        if (!n.is_object()) n = {{"amount", 0.0}, {"scale", 10.0}, {"seed", 1}};
+                        fn(n);
+                    }
+                });
+            };
+            ImGui::TextDisabled(has ? "Live on the curve: drag to change it" : "Drag amount to add noise to the curves");
+            ImGui::SetNextItemWidth(140);
+            if (ImGui::DragFloat("amount", &amt, 0.002f * (float)std::max(1e-3, st.v1 - st.v0), 0, 0, "%.4g")) {
+                const double a = amt;
+                setNoise([a](json& n) { n["amount"] = a; });
+            }
+            if (ImGui::IsItemActivated()) app.checkpoint();
+            ImGui::SetNextItemWidth(140);
+            if (ImGui::DragFloat("size (frames)", &scl, 0.1f, 0.5f, 1000, "%.3g")) {
+                const double v = std::max(0.5f, scl);
+                setNoise([v](json& n) { n["scale"] = v; });
+            }
+            if (ImGui::IsItemActivated()) app.checkpoint();
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Frames from one bump to the next: small is jittery, large drifts");
+            ImGui::SetNextItemWidth(140);
+            if (ImGui::SliderInt("detail", &detail, 1, 4)) {
+                const int d = detail;
+                setNoise([d](json& n) { n["detail"] = d; });
+            }
+            if (ImGui::IsItemActivated()) app.checkpoint();
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Finer wiggles on top of the main ones (octaves)");
+            ImGui::SetNextItemWidth(140);
+            if (ImGui::DragInt("seed", &seed, 0.2f)) {
+                const int sd = seed;
+                setNoise([sd](json& n) { n["seed"] = sd; });
+            }
+            if (ImGui::IsItemActivated()) app.checkpoint();
+            if (ImGui::Checkbox("only between the first and last key", &ranged)) {
+                app.checkpoint();
+                const bool r = ranged;
+                edit(app, [to, r](Comp& c) {
+                    for (auto& cr : to)
+                        if (json* cv = curveJsonMut(c, cr); cv && cv->contains("noise") && (*cv)["noise"].is_object()) {
+                            json& n = (*cv)["noise"];
+                            const json& keys = (*cv)["keys"];
+                            if (r && keys.is_array() && !keys.empty()) {
+                                n["first"] = keys[0][0];
+                                n["last"] = keys[keys.size() - 1][0];
+                            } else {
+                                n.erase("first");
+                                n.erase("last");
+                            }
+                        }
+                });
+            }
+            ImGui::Separator();
+            if (ImGui::MenuItem("bake into keys (a key on every frame)", nullptr, false, has)) {
+                app.checkpoint();
+                const double fa = std::floor(st.f0), fb = std::ceil(st.f1);
+                edit(app, [to, fa, fb](Comp& c) {
+                    for (auto& cr : to) {
+                        json* cv = curveJsonMut(c, cr);
+                        if (!cv || !cv->contains("noise")) continue;
+                        const json base = *cv;
+                        const json& keys = base["keys"];
+                        if (!keys.is_array() || keys.empty()) continue;
+                        // over the keys, or what's in view when the keys are closer together than that
+                        double f0 = keys[0][0].get<double>(), f1 = keys[keys.size() - 1][0].get<double>();
+                        if (f1 - f0 < 2) f0 = fa, f1 = fb;
+                        json nk = json::array();
+                        for (double f = std::floor(f0); f <= f1 + 1e-9; f += 1) nk.push_back(json::array({f, params::evalCurve(base, f)}));
+                        (*cv)["keys"] = nk;
+                        cv->erase("noise");
+                    }
+                });
+            }
+            if (ImGui::MenuItem("remove noise", nullptr, false, has)) {
+                app.checkpoint();
+                edit(app, [to](Comp& c) {
+                    for (auto& cr : to)
+                        if (json* cv = curveJsonMut(c, cr)) cv->erase("noise");
+                });
+            }
+            ImGui::EndMenu();
+        }
         if (ImGui::MenuItem("fill gaps (a key on every frame)", nullptr, false, !target.empty())) {
             // between each curve's keys: keys on the frames in between, from the curve as it is now
             const std::set<CurveRef> to = target;

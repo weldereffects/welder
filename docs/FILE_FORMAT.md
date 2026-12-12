@@ -98,6 +98,19 @@ keys take Catmull-Rom slopes (the first and last key: half their segment's
 slope); a linear key's tangents follow its segments. The curve editor and dope
 sheet edit all of this.
 
+A curve's `pre` / `post` say what it does before its first key / after its last:
+`constant` (the default: holds the end key's value), `linear` (carries on along the
+end tangent), `loop` (the keys repeat), `pingpong` (forwards, then backwards) or
+`relative` (repeats, each cycle starting where the last one ended). With a repeating
+mode, `pre_count` / `post_count` limit how many times it repeats, after which the
+curve holds where the last repeat ended (absent or 0: it repeats without end).
+
+A curve can also carry `noise`, a live modifier added on top of its keys:
+`amount` (the largest offset either way), `scale` (frames from one bump to the next,
+default 10), `detail` (1-4 layers of finer wiggles), `seed`, and optionally `first` /
+`last` (only between these frames, fading in and out over one bump). The keys
+themselves don't change; the Curve Editor's noise menu can bake it into keys.
+
 Colour knobs are ordered R, G, B, A. Channels on other layers use component 0 of vector knobs.
 
 Most per-pixel nodes also take `mix` and an optional mask input (input 1 for
