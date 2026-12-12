@@ -267,6 +267,7 @@ The OCIO nodes also take `unpremult` and `mix`.
 | STMap | inputs: src, stmap. `uv` (the stmap's channels, default `R,G`), `filter`. Each pixel takes src at (u x width, v x height) |
 | Tracker | `tracks` (below), `transform` (`none`, `match-move`, `stabilize`), `reference_frame`, `filter`, `min_score` (0.7), `pattern_update` (`keyframe`, `every frame`) |
 | PlanarTracker | `region` (polygon `[[x, y], ...]` on the reference frame), `surface` (four corner-pin corners on the reference frame), `reference_frame`, `keys` (below), `transform` (`none`, `match-move`, `stabilize`), `filter`, `min_score` (0.75) |
+| AITracker | `points` (below), `quality` (`Fast 256`, `High 512`), `when_hidden` (`Keep Tracking`, `Pause`), `neural_refine`, `track_scale`, `smooth` (0-1), `ai_target` (text), `ai_guide` (`Off`, `Re-center at Cuts`, `Find Start + Cuts`), `output` (`None`, `MatchMove`, `Stabilize`). Passes its input through untouched (the tracking model arrives in a later version) |
 
 A Tracker track:
 
@@ -283,6 +284,17 @@ outside them a track has no position. The match-move maps the reference
 frame onto each frame: translation from the tracks with `T` on, rotation and
 scale (about their centroid) from the tracks with `R` / `S` on; `stabilize` is
 its inverse.
+
+An AITracker point (x / y in full-resolution pixels, y up, as Tracker tracks;
+`vis` is its visibility, 1 seen to 0 hidden). Each is an ordinary animated
+value, so the Curve Editor and Dope Sheet show and edit them like any knob:
+
+```json
+{"name": "point 1", "enabled": true,
+ "x": {"keys": [[1, 600.0], [8, 897.9]], "interp": "linear"},
+ "y": {"keys": [[1, 701.4], [8, 521.4]], "interp": "linear"},
+ "vis": {"keys": [[1, 1.0]], "interp": "linear"}}
+```
 
 Each PlanarTracker key is `[frame, h00, h01, h02, h10, h11, h12, h20, h21, h22, score]`:
 the row-major homography that maps reference-frame pixels onto that frame's

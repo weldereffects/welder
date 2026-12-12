@@ -13,6 +13,7 @@
 
 #include "Keymap.h"
 #include "Panels.h"
+#include "nodes/ai_tracker/TrackerOverlay.h"
 #include "core/Schema.h"
 #include "imgui_internal.h"
 
@@ -186,6 +187,11 @@ const std::vector<Shortcut>& shortcuts() {
         {"Tracker", "Ctrl+A", "select all tracks", true, "tracker.select_all"},
         {"Tracker", "Delete", "delete the selected tracks", true},
         {"Tracker", "Esc", "stop tracking", true},
+        {"AITracker", "Add Point, then click (or Ctrl+Alt+click)", "place a point, keyed on this frame", true},
+        {"AITracker", "drag a point", "move the selected points: a key on this frame", true},
+        {"AITracker", "Shift+click a point", "add it to / take it from the selection", true},
+        {"AITracker", "Delete / Backspace", "delete the selected points", true},
+        {"AITracker", "Esc", "stop placing points (Add Point off)", true},
         {"VanishingCamera", "drag on the image", "draw a line along the current axis; drag its ends or middle to adjust", true},
         {"VanishingCamera", "1 / 2 / 3", "new lines along X / Y (up) / Z", true},
         {"VanishingCamera", "Delete / Backspace", "remove the line under the mouse", true},
@@ -454,7 +460,8 @@ void handleHotkeys(App& app, UiState& ui) {
         }
         if (trackerHotkeys(app, ui)) return;
         if (planarHotkeys(app, ui)) return;
-        if (vanishCamHotkeys(app, ui)) return;  // 1 2 3 pick the axis, Delete removes the line under the mouse
+        if (vanishCamHotkeys(app, ui)) return;
+        if (aiTrackerHotkeys(app, ui)) return;  // Delete removes the selected points, Esc drops Add Point  // 1 2 3 pick the axis, Delete removes the line under the mouse
         if (camTrackerHotkeys(app, ui)) return;  // same keys for the PlanarTracker  // Z X C V track, Esc stops, while a Tracker is open
         if (rotoHotkeys(app, ui)) return;
         if (markupHotkeys(app, ui)) return;  // Delete / Backspace remove the selected item, Esc drops it  // roto tools take V, Z, Delete, Enter... while a Roto is open (never Q: overlays)

@@ -54,6 +54,8 @@
 #include "nodes/Geo.h"
 #include "nodes/Scene3D.h"
 #include "nodes/VanishCam.h"
+#include "nodes/ai_tracker/AITrackerNode.h"
+#include "nodes/ai_tracker/TrackMath.h"
 #include "nodes/SceneImport.h"
 #include "nodes/PointMesh.h"
 #include "nodes/MeshEdit.h"
@@ -5385,6 +5387,109 @@ int main(int argc, char** argv) {
             CHECK(kc && cam->project(V3(0.3, 0.2, -0.4), 64, 48, u1, v1) && kc->project(V3(0.3, 0.2, -0.4), 64, 48, u2, v2));
             CHECK(std::fabs(u1 - u2) < 1e-3 && std::fabs(v1 - v2) < 1e-3);
         }
+    });
+
+    test("AITracker: keyframe <-> normalized <-> viewport <-> model spaces", [] {
+        using namespace aitrack;
+        const double W = 1920, H = 1080;
+        // corners: keyframe space is y up from the bottom-left, normalized is v down from the top-left
+        Vec2 n = pixelToNormalized({0, H}, W, H);
+        CHECK_NEAR(n.x, 0, 1e-12);
+        CHECK_NEAR(n.y, 0, 1e-12);
+        n = pixelToNormalized({W, 0}, W, H);
+        CHECK_NEAR(n.x, 1, 1e-12);
+        CHECK_NEAR(n.y, 1, 1e-12);
+        n = pixelToNormalized({480, 270}, W, H);
+        CHECK_NEAR(n.x, 0.25, 1e-12);
+        CHECK_NEAR(n.y, 0.75, 1e-12);
+        for (Vec2 p : {Vec2{12.5, 900.25}, Vec2{1919.9, 0.1}, Vec2{-30, 1200}}) {
+            Vec2 b = normalizedToPixel(pixelToNormalized(p, W, H), W, H);
+            CHECK_NEAR(b.x, p.x, 1e-9);
+            CHECK_NEAR(b.y, p.y, 1e-9);
+        }
+        CHECK(insideNormalized({0, 1}) && !insideNormalized({-0.01, 0.5}) && !insideNormalized({0.5, 1.01}));
+        // the viewer mapping: the pan point sits at the centre, image y up is screen y down, par widens x
+        ViewMap v;
+        v.centerX = 800, v.centerY = 450, v.panX = 960, v.panY = 540, v.zoom = 0.5, v.par = 2;
+        Vec2 s = v.toScreen({960, 540});
+        CHECK_NEAR(s.x, 800, 1e-9);
+        CHECK_NEAR(s.y, 450, 1e-9);
+        s = v.toScreen({1060, 640});
+        CHECK_NEAR(s.x, 900, 1e-9);  // 100 px * zoom 0.5 * par 2
+        CHECK_NEAR(s.y, 400, 1e-9);  // up the image is up the screen
+        Vec2 back = v.toImage(s);
+        CHECK_NEAR(back.x, 1060, 1e-9);
+        CHECK_NEAR(back.y, 640, 1e-9);
+        Vec2 sn = normalizedToScreen(v, {0.25, 0.75}, W, H), nn = screenToNormalized(v, sn, W, H);
+        CHECK_NEAR(nn.x, 0.25, 1e-12);
+        CHECK_NEAR(nn.y, 0.75, 1e-12);
+        // the model grid: 16:9 letterboxed into the square, bars top and bottom
+        CHECK(qualitySize("Fast 256") == 256 && qualitySize("High 512") == 512);
+        Letterbox lb = letterbox(W, H, 512);
+        CHECK_NEAR(lb.scale, 512 / 1920.0, 1e-12);
+        CHECK_NEAR(lb.offX, 0, 1e-9);
+        CHECK_NEAR(lb.offY, (512 - 1080 * 512 / 1920.0) / 2, 1e-9);
+        Vec2 m = pixelToModel(lb, {0, H}, H);  // the frame's top-left corner: the band's top-left
+        CHECK_NEAR(m.x, 0, 1e-9);
+        CHECK_NEAR(m.y, lb.offY, 1e-9);
+        Vec2 pb = modelToPixel(lb, pixelToModel(lb, {333.3, 777.7}, H), H);
+        CHECK_NEAR(pb.x, 333.3, 1e-9);
+        CHECK_NEAR(pb.y, 777.7, 1e-9);
+        Letterbox tall = letterbox(1000, 2000, 256);  // portrait: bars left and right
+        CHECK_NEAR(tall.offY, 0, 1e-9);
+        CHECK_NEAR(tall.offX, (256 - 128) / 2.0, 1e-9);
+    });
+
+    test("AITracker: passes the plate through; point keys are native curves", [] {
+        using namespace aitrack;
+        // pass-through: the same pixels as its input, whatever the knobs say
+        auto c = comp(json::array({{{"name", "R"}, {"type", "Ramp"}},
+                                   {{"name", "T"}, {"type", "AITracker"}, {"inputs", {"R"}},
+                                    {"params", {{"output", "Stabilize"}, {"quality", "High 512"}, {"ai_target", "the car"}}}}}));
+        CHECK(c->find("T") != nullptr);
+        auto a = render(*c, "R"), b = render(*c, "T");
+        CHECK(a && b && a->data.size() == b->data.size());
+        double worst = 0;
+        for (size_t i = 0; i < a->data.size(); ++i) worst = std::max(worst, (double)std::fabs(a->data[i] - b->data[i]));
+        CHECK(worst == 0);
+        // points: a new one is keyed on its frame and visible; keys land on frames, replace, sort
+        json pts = json::array();
+        pts.push_back(newPoint(pts, 1, 100, 50));
+        pts.push_back(newPoint(pts, 1, 10, 20));
+        CHECK(pts[0]["name"] == "point 1" && pts[1]["name"] == "point 2");
+        json& p = pts[0];
+        CHECK(params::isAnimated(p["x"]) && params::isAnimated(p["y"]) && params::isAnimated(p["vis"]));
+        keyPosition(p, 11, 200, 150);
+        keyPosition(p, 6, 130, 70);
+        keyPosition(p, 11, 210, 150);  // replaces the key on 11
+        CHECK(p["x"]["keys"].size() == 3);
+        CHECK_NEAR(p["x"]["keys"][2][1].get<double>(), 210, 1e-12);
+        PointSample s = sampleAt(p, 6);
+        CHECK(s.ok && s.keyHere);
+        CHECK_NEAR(s.x, 130, 1e-12);
+        s = sampleAt(p, 8.5);  // linear between the keys on 6 and 11
+        CHECK(s.ok && !s.keyHere);
+        CHECK_NEAR(s.x, 130 + (210 - 130) * 0.5, 1e-9);
+        CHECK_NEAR(s.y, 70 + (150 - 70) * 0.5, 1e-9);
+        CHECK_NEAR(s.vis, 1, 1e-12);
+        keyVisibility(p, 11, 0);
+        CHECK_NEAR(sampleAt(p, 6).vis, 0.5, 1e-9);  // between visible (1) and hidden (11)
+        CHECK_NEAR(sampleAt(p, 20).vis, 0, 1e-12);
+        CHECK((keyFrames(p) == std::vector<double>{1, 6, 11}));
+        // the curves evaluate as any knob's do (what the Curve Editor draws and edits in place)
+        CHECK_NEAR(params::evalScalar(p["x"], 8.5, 0), s.x, 1e-12);
+        removeKey(p["x"], 6);
+        CHECK(p["x"]["keys"].size() == 2);
+        // a value still a plain number: its first key
+        json q = {{"name", "q"}, {"x", 5.0}, {"y", 6.0}};
+        CHECK(sampleAt(q, 3).ok && !sampleAt(q, 3).keyHere);
+        keyPosition(q, 3, 7, 8);
+        CHECK(sampleAt(q, 3).keyHere);
+        // the node reports its points
+        c->find("T")->params.data["points"] = pts;
+        Engine e;
+        json info = c->find("T")->info(e, 6);
+        CHECK(info["points"].size() == 2 && info["points"][0]["key"] == true);
     });
 
     test("Alembic export: VanishingCamera + Scene3D cards, read back", [] {
