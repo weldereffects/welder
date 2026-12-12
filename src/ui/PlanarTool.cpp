@@ -8,7 +8,7 @@
 //   Z / X / C / V   track backward to the start / one frame / forward one
 //                   frame / to the end;  Esc stops (or cancels drawing)
 // The surface (magenta, with a grid) is the corner-pin rectangle that exports
-// to CornerPin2D; it can be placed anywhere on the plane.
+// to FourPoint; it can be placed anywhere on the plane.
 #include <algorithm>
 #include <cmath>
 
@@ -444,12 +444,12 @@ void drawPlanarPanel(App& app, UiState& ui, Node* n) {
         json uij = {{"x", n->ui.value("x", 0.0) + 150}, {"y", n->ui.value("y", 0.0)}};
         app.checkpoint();
         app.edit([&app, params, uij](Comp& c) {
-            Node* t = c.addNode("CornerPin2D", "CornerPin2D", params, uij);
+            Node* t = c.addNode("FourPoint", "FourPoint", params, uij);
             app.selection = {t->name};
             app.message("exported " + t->name + " from the surface corners");
         });
     };
-    row("CornerPin2D");
+    row("FourPoint");
     if (ImGui::SmallButton("match-move")) exportPin(false);
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Pins whatever you plug in onto the surface: from = surface corners on the reference frame, to = tracked corners");

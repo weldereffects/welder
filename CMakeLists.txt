@@ -121,7 +121,7 @@ add_library(strata_core STATIC
   src/nodes/PowerRoto.cpp
   src/nodes/SplineWarp.cpp
   src/nodes/MergeExtraNodes.cpp
-  src/nodes/KillOutline.cpp
+  src/nodes/EdgeClean.cpp
   src/nodes/MoGraphFx.cpp
   src/nodes/MoGraphGen.cpp
   src/nodes/FilmLookNodes.cpp

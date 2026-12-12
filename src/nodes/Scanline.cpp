@@ -1,4 +1,4 @@
-// ScanlineRender: renders the 3D scene through a camera, over the bg input.
+// SceneRender: renders the 3D scene through a camera, over the bg input.
 //
 // inputs: bg (0), obj/scn (1), cam (2). params: antialiasing ("none", "low",
 // "medium", "high": 1, 2, 3, 4 samples per pixel per axis), filter (texture
@@ -727,7 +727,7 @@ private:
 int scanlineTexturesBuilt() { return gTexturesBuilt.load(); }
 
 void registerScanlineRender() {
-    NodeRegistry::instance().add("ScanlineRender", [] { return std::make_unique<ScanlineRenderNode>(); });
+    NodeRegistry::instance().add("SceneRender", [] { return std::make_unique<ScanlineRenderNode>(); });
 }
 
 }  // namespace strata

@@ -1,4 +1,4 @@
-// OFlow's motion of a pair of frames at image resolution (nodes/Retime.cpp, pairMotion) on the
+// FlowRetime's motion of a pair of frames at image resolution (nodes/Retime.cpp, pairMotion) on the
 // GPU, one step per dispatch (gpu::runSequence runs them in one submission): the dense flows
 // (edge-aware upsampling of the flow grids), forward-backward occlusion, then occluded pixels
 // given the motion of their background. Each step follows the CPU code.

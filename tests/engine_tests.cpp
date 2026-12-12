@@ -902,7 +902,7 @@ int main(int argc, char** argv) {
         CHECK_NEAR(px(img, 10, 10, "A"), 1.0, 1e-6);
     });
 
-    test("merge over: an A with no alpha channel is solid, as in Nuke (#30)", [] {
+    test("merge over: an A with no alpha channel is solid, the classic behaviour (#30)", [] {
         auto c = comp(json::array({
             {{"name", "B"}, {"type", "Constant"}, {"params", {{"color", {0, 0, 1, 1}}}}},
             {{"name", "C"}, {"type", "Constant"}, {"params", {{"color", {0.5, 0.4, 0, 1}}}}},
@@ -1442,7 +1442,7 @@ int main(int argc, char** argv) {
         CHECK_NEAR(at("GxA"), 0.4, 1e-6);  // no alpha, A asked for: no effect, as before
         CHECK_NEAR(at("GxL"), 0.4 + 0.4 * luma, 1e-5);
         CHECK_NEAR(at("MkL"), 0.4 + (0.25 - 0.4) * luma, 1e-5);
-        // .nk: auto writes no mask channel (Nuke's default, alpha); an explicit one as before
+        // .nk: auto writes no mask channel (the format's default, alpha); an explicit one as before
         json nodes = json::parse(R"([{"name": "M", "type": "Radial"}, {"name": "Pl", "type": "Constant"},
             {"name": "G1", "type": "Grade", "inputs": ["Pl", "M"], "params": {"mask_channel": "auto"}},
             {"name": "G2", "type": "Grade", "inputs": ["Pl", "M"], "params": {"mask_channel": "R"}}])");
@@ -2695,14 +2695,14 @@ int main(int argc, char** argv) {
         CHECK(nk::exportComp(*c).text.find("frame_range_lock") == std::string::npos);
     });
 
-    test("KillOutline: the light rim of a key takes the colour inside it; alpha and the core stay", [] {
+    test("EdgeClean: the light rim of a key takes the colour inside it; alpha and the core stay", [] {
         const std::string d = "hypot(x - 32, y - 24)", al = "clamp((14 - " + d + ") / 3)";
         auto c = comp(json::array({
             {{"name", "K"}, {"type", "Expression"},
              {"params", {{"channel0", "rgb"}, {"expr0", "(" + d + " < 11 ? 0.3 : 0.9) * " + al}, {"channel1", "A"}, {"expr1", al}}}},
-            {{"name", "KO"}, {"type", "KillOutline"}, {"inputs", {"K"}}},
-            {{"name", "KD"}, {"type", "KillOutline"}, {"inputs", {"K"}}, {"params", {{"remove", "dark outline"}}}},
-            {{"name", "KH"}, {"type", "KillOutline"}, {"inputs", {"K"}}, {"params", {{"amount", 0.5}}}},
+            {{"name", "KO"}, {"type", "EdgeClean"}, {"inputs", {"K"}}},
+            {{"name", "KD"}, {"type", "EdgeClean"}, {"inputs", {"K"}}, {"params", {{"remove", "dark outline"}}}},
+            {{"name", "KH"}, {"type", "EdgeClean"}, {"inputs", {"K"}}, {"params", {{"amount", 0.5}}}},
         }), 64, 48);
         auto k = render(*c, "K"), o = render(*c, "KO"), dk = render(*c, "KD"), h = render(*c, "KH");
         // a rim pixel (alpha 0.5ish): was 0.9 straight, now the inside's 0.3
@@ -2856,13 +2856,13 @@ int main(int argc, char** argv) {
         CHECK(stripes);
     });
 
-    test("MatchGrade / ColorTransfer / MinColor / HistEQ", [] {
+    test("MatchGrade / ColorTransfer / MatchMin / HistEQ", [] {
         auto c = comp(json::array({
             {{"name", "S"}, {"type", "Ramp"}, {"params", {{"color0", {0, 0, 0, 1}}, {"color", {0.5, 0.5, 0.5, 1}}}}},
             {{"name", "T"}, {"type", "Ramp"}, {"params", {{"color0", {0.2, 0.2, 0.2, 1}}, {"color", {1, 1, 1, 1}}}}},
             {{"name", "MG"}, {"type", "MatchGrade"}, {"inputs", {"S", "T"}}, {"params", {{"per_frame", true}}}},
             {{"name", "MS"}, {"type", "MatchGrade"}, {"inputs", {"S", "T"}}, {"params", {{"per_frame", true}, {"method", "mean / deviation"}}}},
-            {{"name", "MC"}, {"type", "MinColor"}, {"inputs", {"T"}}},
+            {{"name", "MC"}, {"type", "MatchMin"}, {"inputs", {"T"}}},
             {{"name", "HE"}, {"type", "HistEQ"}, {"inputs", {"S"}}},
         }), 64, 16);
         auto s = render(*c, "S"), t = render(*c, "T"), mg = render(*c, "MG"), ms = render(*c, "MS");
@@ -2934,7 +2934,7 @@ int main(int argc, char** argv) {
         CHECK(px(pd, 2, 0, "R") != px(pd, 2, 1, "R"));
     });
 
-    test("transform extras: TransformMasked, CameraShake, AdjustBBox, Tile, SphericalTransform, TVIScale, GridWarp, MotionBlur2D", [] {
+    test("transform extras: TransformMasked, CameraShake, AdjustBBox, Tile, SphericalTransform, SmartUpscale, GridWarp, MotionBlur2D", [] {
         auto c = comp(json::array({
             {{"name", "W"}, {"type", "Constant"}, {"params", {{"color", {1, 1, 1, 1}}}}},
             {{"name", "Sq"}, {"type", "Crop"}, {"inputs", {"W"}}, {"params", {{"box", {10, 10, 20, 20}}}}},
@@ -2945,7 +2945,7 @@ int main(int argc, char** argv) {
             {{"name", "TL"}, {"type", "Tile"}, {"inputs", {"Sq"}}, {"params", {{"rows", 2}, {"columns", 2}, {"filter", "impulse"}}}},
             {{"name", "SP"}, {"type", "SphericalTransform"}, {"inputs", {"W"}}, {"params", {{"input_type", "latlong"}, {"output_type", "cube"}}}},
             {{"name", "SR"}, {"type", "SphericalTransform"}, {"inputs", {"SP"}}, {"params", {{"input_type", "cube"}, {"output_type", "latlong"}}}},
-            {{"name", "TV"}, {"type", "TVIScale"}, {"inputs", {"Sq"}}},
+            {{"name", "TV"}, {"type", "SmartUpscale"}, {"inputs", {"Sq"}}},
             {{"name", "GW0"}, {"type", "GridWarp"}, {"inputs", {"Sq"}}},
             {{"name", "T"}, {"type", "Transform"}, {"inputs", {"Sq"}}, {"params", {{"translate", {json{{"expr", "frame * 4"}}, 0}}}}},
             {{"name", "MB"}, {"type", "MotionBlur2D"}, {"inputs", {"T", "T"}}, {"params", {{"shutter", 1}}}},
@@ -4405,7 +4405,7 @@ int main(int argc, char** argv) {
         CHECK(px(es, 8, 24, "B") > 0.01f);         // (the smooth fill blends the colours around)
     });
 
-    test("keyers: garbage and core mattes; IBKGimme HDR keeps a bright tinted highlight (#164)", [] {
+    test("keyers: garbage and core mattes; EdgeKey HDR keeps a bright tinted highlight (#164)", [] {
         json left = {{"name", "L"}, {"points", roto::ptsJson(roto::rectangle(0, 0, 16, 32))}};
         json right = {{"name", "Rr"}, {"points", roto::ptsJson(roto::rectangle(16, 0, 32, 32))}};
         auto c = comp(json::array({
@@ -4415,9 +4415,9 @@ int main(int argc, char** argv) {
             {{"name", "Co"}, {"type", "Roto"}, {"params", {{"shapes", json::array({right})}}}},
             {{"name", "K"}, {"type", "Keyer"}, {"inputs", {"Scr", "G", "Co"}}, {"params", {{"range", {0, 0.1, 1, 1}}}}},
             {{"name", "CK"}, {"type", "ChromaKeyer"}, {"inputs", {"Scr", "G", "Co"}}, {"params", {{"screen_color", {0.1, 0.7, 0.1, 1}}}}},
-            {{"name", "I0"}, {"type", "IBKGimme"}, {"inputs", {"Hi", "Scr"}}},
-            {{"name", "I1"}, {"type", "IBKGimme"}, {"inputs", {"Hi", "Scr"}}, {"params", {{"hdr", true}}}},
-            {{"name", "IG"}, {"type", "IBKGimme"}, {"inputs", {"Scr", "Scr", nullptr, "G", "Co"}}},
+            {{"name", "I0"}, {"type", "EdgeKey"}, {"inputs", {"Hi", "Scr"}}},
+            {{"name", "I1"}, {"type", "EdgeKey"}, {"inputs", {"Hi", "Scr"}}, {"params", {{"hdr", true}}}},
+            {{"name", "IG"}, {"type", "EdgeKey"}, {"inputs", {"Scr", "Scr", nullptr, "G", "Co"}}},
         }), 32, 32);
         auto k = render(*c, "K"), ck = render(*c, "CK"), ig = render(*c, "IG");
         CHECK_NEAR(px(k, 8, 16, "A"), 0, 1e-6);   // garbage: out
@@ -4425,7 +4425,7 @@ int main(int argc, char** argv) {
         CHECK_NEAR(px(ig, 8, 16, "A"), 0, 1e-6);
         CHECK_NEAR(px(ig, 24, 16, "A"), 1, 1e-6);
         const float a0 = px(render(*c, "I0"), 8, 8, "A"), a1 = px(render(*c, "I1"), 8, 8, "A");
-        if (!(a1 > 0.9f && a0 < 0.5f)) std::printf("  IBKGimme highlight alpha: %g plain, %g HDR\n", a0, a1);
+        if (!(a1 > 0.9f && a0 < 0.5f)) std::printf("  EdgeKey highlight alpha: %g plain, %g HDR\n", a0, a1);
         CHECK(a0 < 0.5f);
         CHECK(a1 > 0.9f);
     });
@@ -4443,12 +4443,12 @@ int main(int argc, char** argv) {
         CHECK(kd < km);
     });
 
-    test("IBKColour: plates at two scales and from two engines at once stay right (#45)", [] {
+    test("PlateExtend: plates at two scales and from two engines at once stay right (#45)", [] {
         json disc = {{"name", "D"}, {"points", roto::ptsJson(roto::ellipse(64, 48, 24, 24))}, {"color", {0.8, 0.5, 0.4, 1}}};
         auto c = comp(json::array({
             {{"name", "Screen"}, {"type", "Constant"}, {"params", {{"color", {0.1, 0.6, 0.15, 1}}}}},
             {{"name", "FG"}, {"type", "Roto"}, {"inputs", {"Screen"}}, {"params", {{"output", "rgba"}, {"shapes", json::array({disc})}}}},
-            {{"name", "IC"}, {"type", "IBKColour"}, {"inputs", {"FG"}}},
+            {{"name", "IC"}, {"type", "PlateExtend"}, {"inputs", {"FG"}}},
         }), 128, 96);
         Node* n = c->find("IC");
         auto at = [&](double scale, int x, int y) {
@@ -4478,8 +4478,8 @@ int main(int argc, char** argv) {
             {{"name", "FG"}, {"type", "Roto"}, {"inputs", {"Screen"}}, {"params", {{"output", "rgba"}, {"shapes", json::array({disc})}}}},
             {{"name", "SK"}, {"type", "ScreenKeyer"}, {"inputs", {"FG"}}, {"params", {{"screen_color", {0.1, 0.6, 0.15, 1}}}}},
             {{"name", "SKm"}, {"type", "ScreenKeyer"}, {"inputs", {"FG"}}, {"params", {{"screen_color", {0.1, 0.6, 0.15, 1}}, {"output", "matte"}, {"shrink_grow", -2}, {"softness", 1}}}},
-            {{"name", "IC"}, {"type", "IBKColour"}, {"inputs", {"FG"}}},
-            {{"name", "IG"}, {"type", "IBKGimme"}, {"inputs", {"FG", "IC"}}},
+            {{"name", "IC"}, {"type", "PlateExtend"}, {"inputs", {"FG"}}},
+            {{"name", "IG"}, {"type", "EdgeKey"}, {"inputs", {"FG", "IC"}}},
             {{"name", "CK"}, {"type", "ChromaKeyer"}, {"inputs", {"FG"}}, {"params", {{"screen_color", {0.1, 0.6, 0.15, 1}}}}},
             {{"name", "LK"}, {"type", "Keyer"}, {"inputs", {"FG"}}, {"params", {{"operation", "greenscreen keyer"}, {"range", {0.2, 0.3, 10, 10}}}}},
             {{"name", "DF"}, {"type", "Difference"}, {"inputs", {"FG", "Screen"}}},
@@ -4530,7 +4530,7 @@ int main(int argc, char** argv) {
         CHECK_NEAR(px(ds, 3, 3, "R"), 0.4, 1e-5);
     });
 
-    test("tracking: matching, solving, homography, Tracker and CornerPin2D", [] {
+    test("tracking: matching, solving, homography, Tracker and FourPoint", [] {
         // Smooth texture; the pattern is cut out at a sub-pixel offset.
         auto tex = [](double x, double y) { return (float)(std::sin(x * 0.37) * std::cos(y * 0.29) + 0.5 * std::sin((x + y) * 0.11)); };
         const int iw = 80, ih = 70, pw = 21, ph = 19;
@@ -4584,7 +4584,7 @@ int main(int argc, char** argv) {
             {{"name", "M"}, {"type", "Transform"}, {"inputs", {"P"}}, {"params", {{"translate", {{{"keys", {{1, 0}, {3, 12}}}}, 0}}}}},
             {{"name", "Trk"}, {"type", "Tracker"}, {"inputs", {"M"}},
              {"params", {{"tracks", json::array({t1})}, {"transform", "stabilize"}, {"reference_frame", 1}}}},
-            {{"name", "CP"}, {"type", "CornerPin2D"}, {"inputs", {"P"}},
+            {{"name", "CP"}, {"type", "FourPoint"}, {"inputs", {"P"}},
              {"params", {{"from1", {0, 0}}, {"from2", {64, 0}}, {"from3", {64, 48}}, {"from4", {0, 48}},
                          {"to1", {3, 2}}, {"to2", {67, 2}}, {"to3", {67, 50}}, {"to4", {3, 50}}}}},
         }));
@@ -4670,7 +4670,7 @@ int main(int argc, char** argv) {
             CHECK_NEAR(hi.m[5] / hi.m[8], 0, 1e-9);
         }
 
-        // the Tracker's corner pin = a CornerPin2D from the reference corners to the frame's
+        // the Tracker's corner pin = a FourPoint from the reference corners to the frame's
         json tracks = makeTracks(4, 20);
         double c5[8];
         for (int i = 0; i < 4; ++i) truth(i, 5, c5[2 * i], c5[2 * i + 1]);
@@ -4680,7 +4680,7 @@ int main(int argc, char** argv) {
              {"params", {{"tracks", tracks}, {"transform", "corner pin match-move"}, {"reference_frame", 1}}}},
             {{"name", "Stab"}, {"type", "Tracker"}, {"inputs", {"Trk"}},
              {"params", {{"tracks", tracks}, {"transform", "corner pin stabilize"}, {"reference_frame", 1}}}},
-            {{"name", "CP"}, {"type", "CornerPin2D"}, {"inputs", {"P"}},
+            {{"name", "CP"}, {"type", "FourPoint"}, {"inputs", {"P"}},
              {"params", {{"from1", {10, 10}}, {"from2", {54, 10}}, {"from3", {54, 40}}, {"from4", {10, 40}},
                          {"to1", {c5[0], c5[1]}}, {"to2", {c5[2], c5[3]}}, {"to3", {c5[4], c5[5]}}, {"to4", {c5[6], c5[7]}}}}},
             {{"name", "RL"}, {"type", "ReferenceLink"}, {"inputs", {"P", "Trk"}}, {"params", {{"reference_frame", 1}}}},
@@ -4904,7 +4904,7 @@ int main(int argc, char** argv) {
              {"params", {{"reference_frame", 3}, {"transform", "stabilize"}}}},
             {{"name", "Hub"}, {"type", "ReferenceLink"}, {"inputs", {nullptr, "Trk"}}},
             {{"name", "RLh"}, {"type", "ReferenceLink"}, {"inputs", {"P", "Hub"}}, {"params", {{"reference_frame", 1}}}},
-            {{"name", "CP"}, {"type", "CornerPin2D"}, {"inputs", {"P"}},
+            {{"name", "CP"}, {"type", "FourPoint"}, {"inputs", {"P"}},
              {"params", {{"from1", {0, 0}}, {"from2", {64, 0}}, {"from3", {64, 48}}, {"from4", {0, 48}},
                          {"to1", to(0, 0)}, {"to2", to(64, 0)}, {"to3", to(64, 48)}, {"to4", to(0, 48)}}}},
             {{"name", "RLc"}, {"type", "ReferenceLink"}, {"inputs", {"P", "CP"}}, {"params", {{"reference_frame", 2}}}},
@@ -5079,12 +5079,12 @@ int main(int argc, char** argv) {
         CHECK_NEAR(t[2], 1050.25, 1e-9);
     });
 
-    test("OFlow: in-betweens from optical flow, held channels, identity on whole frames", [] {
+    test("FlowRetime: in-betweens from optical flow, held channels, identity on whole frames", [] {
         auto mk = [](json params) {
             json p = {{"speed", 0.5}, {"input_first", 1}, {"input_last", 10}};
             for (auto& [k, v] : params.items()) p[k] = v;
             return comp(json::array({{{"name", "S"}, {"type", "MovingScene"}},
-                                     {{"name", "R"}, {"type", "OFlow"}, {"inputs", {"S"}}, {"params", p}}}),
+                                     {{"name", "R"}, {"type", "FlowRetime"}, {"inputs", {"S"}}, {"params", p}}}),
                         320, 192);
         };
         auto truth = render(*mk({}), "S", 1.5);
@@ -5155,12 +5155,33 @@ int main(int argc, char** argv) {
         CHECK_NEAR(e.x, 185, 1e-6);
     });
 
-    test("Card3D: default camera and card leave the image unchanged; a camera move shifts it", [] {
+    test("renamed node types: comps and clipboards with the old names load as the new ones", [] {
+        const std::vector<std::pair<std::string, std::string>> renamed = {
+            {"IBKColour", "PlateExtend"},   {"IBKGimme", "EdgeKey"},          {"OFlow", "FlowRetime"},
+            {"ZDefocus", "DepthDefocus"},   {"VectorGenerator", "MotionVectors"}, {"CornerPin2D", "FourPoint"},
+            {"Card3D", "Plane3D"},          {"ScanlineRender", "SceneRender"}, {"BumpBoss", "BumpLight"},
+            {"KillOutline", "EdgeClean"},   {"TVIScale", "SmartUpscale"},     {"MinColor", "MatchMin"}};
+        json nodes = json::array();
+        for (size_t i = 0; i < renamed.size(); ++i) nodes.push_back({{"name", "N" + std::to_string(i)}, {"type", renamed[i].first}});
+        auto c = comp(nodes);
+        CHECK(c->warnings.empty());
+        for (size_t i = 0; i < renamed.size(); ++i) {
+            Node* n = c->find("N" + std::to_string(i));
+            CHECK(n && n->type == renamed[i].second && !n->isPlaceholder());
+        }
+        Node* added = c->addNode("CornerPin2D", "", json::object(), json::object());
+        CHECK(added->type == "FourPoint");
+        // and a comp saved with an old name still exports to the .nk class
+        auto r = nk::exportCompJson(json{{"strata", 1}, {"nodes", json::array({{{"name", "P"}, {"type", "CornerPin2D"}}})}});
+        CHECK(r.placeholders == 0);
+    });
+
+    test("Plane3D: default camera and card leave the image unchanged; a camera move shifts it", [] {
         auto c = comp(json::array({{{"name", "T"}, {"type", "TestPattern"}},
                                    {{"name", "Cam"}, {"type", "Camera"}},
-                                   {{"name", "K"}, {"type", "Card3D"}, {"inputs", {"T", "Cam"}}, {"params", {{"filter", "bilinear"}}}},
+                                   {{"name", "K"}, {"type", "Plane3D"}, {"inputs", {"T", "Cam"}}, {"params", {{"filter", "bilinear"}}}},
                                    {{"name", "Cam2"}, {"type", "Camera"}, {"params", {{"translate", {0.1, 0, 0}}}}},
-                                   {{"name", "K2"}, {"type", "Card3D"}, {"inputs", {"T", "Cam2"}}, {"params", {{"filter", "bilinear"}}}}}),
+                                   {{"name", "K2"}, {"type", "Plane3D"}, {"inputs", {"T", "Cam2"}}, {"params", {{"filter", "bilinear"}}}}}),
                       64, 48);
         auto a = render(*c, "K"), t = render(*c, "T"), b = render(*c, "K2");
         double worst = 0;
@@ -6372,7 +6393,7 @@ Connections:  {
         json cp = camexport::cameraParams(s);
         json cpTagged = cp;
         cpTagged["tracker"] = "CT";
-        // an Axis (animated) above a Card in a Scene rendered through the exported camera; a Card3D
+        // an Axis (animated) above a Card in a Scene rendered through the exported camera; a Plane3D
         // through the tracker; a Card nothing renders; a PointsToMesh (follows the solve by itself)
         json axisT = json::array({json{{"keys", {{1, -0.5}, {30, 0.5}}}, {"interp", "linear"}}, 0.2, -6});
         auto c = comp(json::array({
@@ -6384,8 +6405,8 @@ Connections:  {
                            {"params", {{"translate", {0.1, 0.2, 0.3}}, {"scaling", {2, 1, 1}}, {"uniform_scale", 0.7}, {"pivot", {0.2, 0.1, 0}}}}},
                           {{"name", "PM"}, {"type", "PointsToMesh"}, {"inputs", {nullptr, nullptr, "CT"}}},
                           {{"name", "Sc"}, {"type", "Scene"}, {"inputs", {"Cd", "PM"}}},
-                          {{"name", "SR"}, {"type", "ScanlineRender"}, {"inputs", {nullptr, "Sc", "Cam"}}},
-                          {{"name", "C3"}, {"type", "Card3D"}, {"inputs", {nullptr, "CT"}},
+                          {{"name", "SR"}, {"type", "SceneRender"}, {"inputs", {nullptr, "Sc", "Cam"}}},
+                          {{"name", "C3"}, {"type", "Plane3D"}, {"inputs", {nullptr, "CT"}},
                            {"params", {{"translate", {0.3, -0.2, -4}}, {"rotate", {5, 30, 0}}, {"uniform_scale", 2}, {"pivot", {0.1, 0.1, 0}}}}},
                           {{"name", "Lone"}, {"type", "Card"}, {"params", {{"translate", {1, 2, 3}}}}},
                           {{"name", "Ex"}, {"type", "Axis"}, {"params", {{"translate", {json{{"expr", "frame"}}, 0, 0}}}}},
@@ -6705,7 +6726,7 @@ Connections:  {
         CHECK(px(amb, 100, 60, "A") > 0.5);
         CHECK(px(aext, 100, 60, "A") > 0.5);
     });
-    test("ScanlineRender: the same picture in any tile size; a held texture is built once; meshes without UVs", [] {
+    test("SceneRender: the same picture in any tile size; a held texture is built once; meshes without UVs", [] {
         // a textured sphere and cube and a projected floor through a moving camera
         json nodes = json::array({
             {{"name", "Plate"}, {"type", "Plasma"}, {"params", {{"size", 12}, {"complexity", 6}, {"speed", 0}}}},
@@ -6718,7 +6739,7 @@ Connections:  {
             {{"name", "Sc"}, {"type", "Scene"}, {"inputs", {"Floor", "Ball", "Box"}}},
             {{"name", "Cam"}, {"type", "Camera"},
              {"params", {{"translate", {json{{"expr", "0.05*frame"}}, 1.2, 5}}, {"rotate", {-8, json{{"expr", "0.3*frame"}}, 0}}, {"focal", 28}}}},
-            {{"name", "SR"}, {"type", "ScanlineRender"}, {"inputs", {nullptr, "Sc", "Cam"}}},
+            {{"name", "SR"}, {"type", "SceneRender"}, {"inputs", {nullptr, "Sc", "Cam"}}},
         });
         auto c1 = comp(nodes, 320, 180), c2 = comp(nodes, 320, 180);
         auto big = render(*c1, "SR", 4, 256), small = render(*c2, "SR", 4, 32);
@@ -6741,7 +6762,7 @@ Connections:  {
         auto c3 = comp(json::array({{{"name", "T"}, {"type", "Constant"}, {"params", {{"color", {0.2, 0.4, 0.6, 1}}}}},
                                     {{"name", "G"}, {"type", "ReadGeo"}, {"inputs", {"T"}}, {"params", {{"file", (dir / "tri.obj").string()}}}},
                                     {{"name", "Cm"}, {"type", "Camera"}},
-                                    {{"name", "S"}, {"type", "ScanlineRender"}, {"inputs", {nullptr, "G", "Cm"}}}}),
+                                    {{"name", "S"}, {"type", "SceneRender"}, {"inputs", {nullptr, "G", "Cm"}}}}),
                        64, 48);
         auto tri = render(*c3, "S");
         CHECK_NEAR(px(tri, 32, 24, "A"), 1.0, 1e-3);  // solid (not half see-through)
@@ -6776,13 +6797,13 @@ Connections:  {
         std::printf("    a 64x64 tile reads %dx%d of the 4000x2000 input\n", r.width(), r.height());
         CHECK(r.width() < 200 && r.height() < 200);
     });
-    test("ScanlineRender: no seam where a sphere's texture wraps around (#125)", [] {
+    test("SceneRender: no seam where a sphere's texture wraps around (#125)", [] {
         // a flat grey texture on a sphere whose u = 0 / 1 seam faces the camera: every pixel on the
         // sphere is that grey (the seam blended with transparent texels outside the texture before)
         auto c = comp(json::array({{{"name", "T"}, {"type", "Constant"}, {"params", {{"color", {0.5, 0.5, 0.5, 1}}, {"format", {64, 32}}}}},
                                    {{"name", "Ball"}, {"type", "Sphere"}, {"inputs", {"T"}}},
                                    {{"name", "Cam"}, {"type", "Camera"}, {"params", {{"translate", {0, 0, 4}}}}},
-                                   {{"name", "S"}, {"type", "ScanlineRender"}, {"inputs", {nullptr, "Ball", "Cam"}}}}),
+                                   {{"name", "S"}, {"type", "SceneRender"}, {"inputs", {nullptr, "Ball", "Cam"}}}}),
                        200, 150);
         auto im = render(*c, "S");
         double lo = 1;
@@ -6791,18 +6812,18 @@ Connections:  {
         std::printf("    darkest pixel across the seam: %.3f (texture 0.5)\n", lo);
         CHECK(lo > 0.49);
     });
-    test("ScanlineRender: a card that fills the default camera reproduces its texture; depth; projection", [] {
+    test("SceneRender: a card that fills the default camera reproduces its texture; depth; projection", [] {
         const double d = 1.0 / (24.576 / 50);  // card width 1 fills the frame at this distance
         auto c = comp(json::array({{{"name", "T"}, {"type", "TestPattern"}},
                                    {{"name", "Cd"}, {"type", "Card"}, {"inputs", {"T"}}, {"params", {{"translate", {0, 0, -d}}}}},
                                    {{"name", "Cam"}, {"type", "Camera"}},
-                                   {{"name", "S"}, {"type", "ScanlineRender"}, {"inputs", {nullptr, "Cd", "Cam"}},
+                                   {{"name", "S"}, {"type", "SceneRender"}, {"inputs", {nullptr, "Cd", "Cam"}},
                                     {"params", {{"antialiasing", "low"}, {"filter", "bilinear"}}}},
                                    // the same image projected from the camera onto a card further away, tilted
                                    {{"name", "Pr"}, {"type", "Project3D"}, {"inputs", {"T", "Cam"}}},
                                    {{"name", "Cd2"}, {"type", "Card"}, {"inputs", {"Pr"}},
                                     {"params", {{"translate", {0, 0, -6}}, {"rotate", {0, 20, 0}}, {"uniform_scale", 6}}}},
-                                   {{"name", "S2"}, {"type", "ScanlineRender"}, {"inputs", {nullptr, "Cd2", "Cam"}},
+                                   {{"name", "S2"}, {"type", "SceneRender"}, {"inputs", {nullptr, "Cd2", "Cam"}},
                                     {"params", {{"antialiasing", "low"}, {"filter", "bilinear"}}}}}),
                       64, 48);
         auto img = render(*c, "S"), t = render(*c, "T"), p = render(*c, "S2");
@@ -8684,7 +8705,7 @@ Connections:  {
         std::printf("    1920x1080 perlin, 6 octaves: %.0f ms\n", ms);
     });
 
-    test("CG: Cryptomatte, Defocus, ZDefocus, ScanlineRender motion blur and vectors, VectorBlur", [] {
+    test("CG: Cryptomatte, Defocus, DepthDefocus, SceneRender motion blur and vectors, VectorBlur", [] {
         auto dir = std::filesystem::temp_directory_path() / "strata_cg";
         std::filesystem::create_directories(dir);
         // MurmurHash3 (x86, 32-bit, seed 0) and the spec's float ids
@@ -8755,13 +8776,13 @@ Connections:  {
             if (r < 10) CHECK_NEAR(px(d, 20, 20, "R"), 0.0, 0.01);
             else CHECK_NEAR(px(d, 200, 200, "R"), 0.5, 0.08);
         }
-        // a checkerboard card, its depth, and ZDefocus focused on it (sharp) or not (blurred)
+        // a checkerboard card, its depth, and DepthDefocus focused on it (sharp) or not (blurred)
         auto scene = [](json extraCard, json slr, json nodes) {
             json base = json::array({
                 {{"name", "Tex"}, {"type", "CheckerBoard"}, {"params", {{"size", 16}, {"color0", {0, 0, 0, 1}}, {"color1", {1, 1, 1, 1}}, {"format", {256, 256}}}}},
                 {{"name", "Card"}, {"type", "Card"}, {"inputs", {"Tex"}}, {"params", extraCard}},
                 {{"name", "Cam"}, {"type", "Camera"}, {"params", {{"translate", {0, 0, 2}}}}},
-                {{"name", "S"}, {"type", "ScanlineRender"}, {"inputs", {nullptr, "Card", "Cam"}}, {"params", slr}},
+                {{"name", "S"}, {"type", "SceneRender"}, {"inputs", {nullptr, "Card", "Cam"}}, {"params", slr}},
             });
             for (auto& n : nodes) base.push_back(n);
             json cj = {{"strata", 1}, {"format", {{"width", 200}, {"height", 150}}}, {"frame_range", {1, 10}}, {"fps", 24}, {"nodes", base}};
@@ -8769,9 +8790,9 @@ Connections:  {
         };
         {
             auto c = scene({{"uniform_scale", 2}}, {{"antialiasing", "high"}},
-                           json::array({{{"name", "Z1"}, {"type", "ZDefocus"}, {"inputs", {"S"}}, {"params", {{"focus_plane", 2}, {"size", 20}}}},
-                                        {{"name", "Z2"}, {"type", "ZDefocus"}, {"inputs", {"S"}}, {"params", {{"focus_plane", 0.5}, {"size", 20}}}},
-                                        {{"name", "ZP"}, {"type", "ZDefocus"}, {"inputs", {"S"}},
+                           json::array({{{"name", "Z1"}, {"type", "DepthDefocus"}, {"inputs", {"S"}}, {"params", {{"focus_plane", 2}, {"size", 20}}}},
+                                        {{"name", "Z2"}, {"type", "DepthDefocus"}, {"inputs", {"S"}}, {"params", {{"focus_plane", 0.5}, {"size", 20}}}},
+                                        {{"name", "ZP"}, {"type", "DepthDefocus"}, {"inputs", {"S"}},
                                          {"params", {{"focus_plane", 9}, {"use_focus_point", true}, {"focus_point", {100, 75}}, {"size", 20}}}}}));
             auto s0 = render(*c, "S"), z1 = render(*c, "Z1"), z2 = render(*c, "Z2"), zp = render(*c, "ZP");
             double d1 = 0, d2 = 0, dp = 0;
@@ -8792,8 +8813,8 @@ Connections:  {
                 grey[0],
                 {{"name", "Card"}, {"type", "Card"}, {"inputs", {"G"}}, {"params", {{"uniform_scale", 4}, {"rotate", {0, 70, 0}}}}},
                 {{"name", "Cam"}, {"type", "Camera"}, {"params", {{"translate", {0, 0, 2}}}}},
-                {{"name", "S"}, {"type", "ScanlineRender"}, {"inputs", {nullptr, "Card", "Cam"}}, {"params", {{"antialiasing", "high"}}}},
-                {{"name", "Z"}, {"type", "ZDefocus"}, {"inputs", {"S"}}, {"params", {{"focus_plane", 2}, {"size", 15}, {"maximum", 15}}}},
+                {{"name", "S"}, {"type", "SceneRender"}, {"inputs", {nullptr, "Card", "Cam"}}, {"params", {{"antialiasing", "high"}}}},
+                {{"name", "Z"}, {"type", "DepthDefocus"}, {"inputs", {"S"}}, {"params", {{"focus_plane", 2}, {"size", 15}, {"maximum", 15}}}},
             });
             json cj = {{"strata", 1}, {"format", {{"width", 200}, {"height", 150}}}, {"frame_range", {1, 10}}, {"fps", 24}, {"nodes", base}};
             auto c = Comp::fromJson(cj, std::filesystem::temp_directory_path());
@@ -8812,7 +8833,7 @@ Connections:  {
                     ++n;
                     worst = std::max(worst, (double)std::fabs(px(z, x, y, "R") - 0.5f));
                 }
-            std::printf("  ZDefocus on a tilted flat card: %d px checked, worst change %.4f\n", n, worst);
+            std::printf("  DepthDefocus on a tilted flat card: %d px checked, worst change %.4f\n", n, worst);
             CHECK(n > 500);
             CHECK(worst < 0.02);
         }
@@ -8820,7 +8841,7 @@ Connections:  {
         json keys = json::parse(R"({"keys": [[1, -0.8], [10, 1.0]]})");  // centred at frame 5
         {
             auto c = scene({{"translate", {keys, 0, 0}}, {"uniform_scale", 0.6}}, {{"antialiasing", "high"}, {"motion_vectors", true}},
-                           json::array({{{"name", "MB"}, {"type", "ScanlineRender"}, {"inputs", {nullptr, "Card", "Cam"}},
+                           json::array({{{"name", "MB"}, {"type", "SceneRender"}, {"inputs", {nullptr, "Card", "Cam"}},
                                          {"params", {{"antialiasing", "medium"}, {"motionblur", 24}, {"shutter", 1}}}},
                                         {{"name", "VB"}, {"type", "VectorBlur"}, {"inputs", {"S"}}, {"params", {{"shutter", 1}, {"samples", 32}}}}}));
             auto s = render(*c, "S", 5);
@@ -9113,7 +9134,7 @@ Connections:  {
                 nodes.push_back({{"name", nm}, {"type", "Transform"}, {"inputs", {"Src2"}}, {"params", p}});
                 names.push_back(nm);
             }
-        nodes.push_back({{"name", "CP"}, {"type", "CornerPin2D"}, {"inputs", {"Src2"}},
+        nodes.push_back({{"name", "CP"}, {"type", "FourPoint"}, {"inputs", {"Src2"}},
                          {"params", {{"to1", {10, 5}}, {"to2", {390, 60}}, {"to3", {340, 290}}, {"to4", {45, 240}}}}});
         names.push_back("CP");
         {
@@ -9153,7 +9174,7 @@ Connections:  {
             CHECK(worst < 2e-4);
         }
     });
-    test("GPU: OFlow pair motion and splat match the CPU (occluding square)", [] {
+    test("GPU: FlowRetime pair motion and splat match the CPU (occluding square)", [] {
         if (!gpu::available()) return;
         // a textured background drifting left, a bright square moving right over it: occlusions both ways
         const int W = 320, H = 240;
@@ -9618,13 +9639,13 @@ Connections:  {
         CHECK(eDiag < 0.01);
         CHECK(eWrong > 0.05);
     });
-    test("Flow maps: VectorGenerator, FlowField (modes, paint), FlowMap loop and advect", [] {
+    test("Flow maps: MotionVectors, FlowField (modes, paint), FlowMap loop and advect", [] {
         const int W = 192, H = 128;
         // a textured plate moving 3 px right per frame
         json m = json::array({
             {{"name", "P"}, {"type", "Plasma"}, {"params", {{"size", 60}, {"complexity", 8}, {"cycles", 3}, {"speed", 0}}}},
             {{"name", "M"}, {"type", "Transform"}, {"inputs", {"P"}}, {"params", {{"translate", {json{{"expr", "frame * 3"}}, 0}}}}},
-            {{"name", "VG"}, {"type", "VectorGenerator"}, {"inputs", {"M"}}},
+            {{"name", "VG"}, {"type", "MotionVectors"}, {"inputs", {"M"}}},
             {{"name", "Dir"}, {"type", "FlowField"}, {"params", {{"base", "direction"}, {"angle", 90}, {"speed", 2}}}},
             {{"name", "Right"}, {"type", "FlowField"}, {"params", {{"base", "direction"}, {"angle", 0}, {"speed", 2}}}},
             {{"name", "Curl"}, {"type", "FlowField"}, {"params", {{"base", "noise"}, {"size", 80}}}},
@@ -9639,7 +9660,7 @@ Connections:  {
         auto c = comp(m, W, H);
         c->firstFrame = 1;
         c->lastFrame = 10;
-        // VectorGenerator: 3 px / frame forward, -3 back
+        // MotionVectors: 3 px / frame forward, -3 back
         auto vg = render(*c, "VG", 5);
         double fu = 0, bu = 0, fv = 0;
         int n = 0;
@@ -9650,7 +9671,7 @@ Connections:  {
                 bu += px(vg, x, y, "backward.u");
                 ++n;
             }
-        std::printf("  VectorGenerator: forward.u %.3f (3), |forward.v| %.3f (0), backward.u %.3f (-3)\n", fu / n, fv / n, bu / n);
+        std::printf("  MotionVectors: forward.u %.3f (3), |forward.v| %.3f (0), backward.u %.3f (-3)\n", fu / n, fv / n, bu / n);
         CHECK(std::fabs(fu / n - 3) < 0.25);
         CHECK(std::fabs(bu / n + 3) < 0.25);
         CHECK(fv / n < 0.25);
@@ -9730,7 +9751,7 @@ Connections:  {
                 ef += std::fabs(px(fo, x, y, "R") - px(m6, x, y, "R"));
                 e0 += std::fabs(px(m2, x, y, "R") - px(m6, x, y, "R"));
             }
-        std::printf("  advect along VectorGenerator: vs the plate %.2f (frame 2 as is: %.2f)\n", ef, e0);
+        std::printf("  advect along MotionVectors: vs the plate %.2f (frame 2 as is: %.2f)\n", ef, e0);
         CHECK(ef < e0 * 0.15);
     });
     test("Sampling: the fast sampler matches sample() (cubic, bilinear; inside, at the edges, outside)", [] {
@@ -9989,7 +10010,7 @@ Connections:  {
             // a plate moving 3 px right a frame, its vectors, and a pattern designed on frame 5
             {{"name", "Tex"}, {"type", "Plasma"}, {"params", {{"size", 60}, {"complexity", 8}, {"cycles", 3}, {"speed", 0}}}},
             {{"name", "M"}, {"type", "Transform"}, {"inputs", {"Tex"}}, {"params", {{"translate", {json{{"expr", "frame * 3"}}, 0}}}}},
-            {{"name", "VG"}, {"type", "VectorGenerator"}, {"inputs", {"M"}}},
+            {{"name", "VG"}, {"type", "MotionVectors"}, {"inputs", {"M"}}},
             {{"name", "Pat"}, {"type", "Noise"}, {"params", {{"size", 25}}}},
             {{"name", "Lock"}, {"type", "SurfaceLock"}, {"inputs", {"Pat", "VG"}}, {"params", {{"reference", 5}}}},
             {{"name", "LockST"}, {"type", "SurfaceLock"}, {"inputs", {nullptr, "VG"}}, {"params", {{"reference", 5}, {"output", "ST map"}}}},
@@ -10108,11 +10129,11 @@ Connections:  {
     });
     test("Threads: nested whole-frame renders in several engines stay within the thread budget", [] {
         // like playback read-ahead on a many-core machine: engines of 16 threads, nodes that render
-        // their input from inside a tile (VectorGenerator, FlowMap advect, Denoise)
+        // their input from inside a tile (MotionVectors, FlowMap advect, Denoise)
         json m = json::array({
             {{"name", "P"}, {"type", "Plasma"}, {"params", {{"size", 40}, {"complexity", 6}}}},
             {{"name", "M"}, {"type", "Transform"}, {"inputs", {"P"}}, {"params", {{"translate", {json{{"expr", "frame * 2"}}, 0}}}}},
-            {{"name", "VG"}, {"type", "VectorGenerator"}, {"inputs", {"M"}}},
+            {{"name", "VG"}, {"type", "MotionVectors"}, {"inputs", {"M"}}},
             {{"name", "FM"}, {"type", "FlowMap"}, {"inputs", {"M", "VG"}}, {"params", {{"mode", "advect"}, {"start", 1}}}},
             {{"name", "DN"}, {"type", "Denoise"}, {"inputs", {"FM"}}, {"params", {{"temporal_frames", 1}}}},
         });
@@ -10185,7 +10206,7 @@ Connections:  {
         CHECK(Process::commandLine({"a b", "c\"d", "e\\"}) == "\"a b\" \"c\\\"d\" e\\");
     });
 
-    test("BlenderRender: channel mapping, and (with Blender) the same picture as ScanlineRender", [] {
+    test("BlenderRender: channel mapping, and (with Blender) the same picture as SceneRender", [] {
         // channel mapping without Blender
         Image exr(Box(0, 0, 2, 1), {"ViewLayer.Combined.R", "ViewLayer.Combined.G", "ViewLayer.Combined.B",
                                     "ViewLayer.Combined.A", "ViewLayer.Depth.Z", "ViewLayer.Normal.X", "ViewLayer.Normal.Y",
@@ -10241,7 +10262,7 @@ Connections:  {
             {{"name", "Card"}, {"type", "Card"}, {"inputs", {"Tex"}}, {"params", {{"rotate", {0, 25, 0}}, {"uniform_scale", 1.9}}}},
             {{"name", "Cam"}, {"type", "Camera"}, {"params", json::parse(R"({"translate": [{"keys": [[1, -0.25], [3, 0.35]]}, 0.1, 2.2],
                                        "rotate": [-3, {"keys": [[1, 2], [3, 9]]}, 2], "focal": {"keys": [[1, 35], [3, 28]]}})")}},
-            {{"name", "Ref"}, {"type", "ScanlineRender"}, {"inputs", {nullptr, "Card", "Cam"}}, {"params", {{"antialiasing", "high"}, {"filter", "bilinear"}}}},
+            {{"name", "Ref"}, {"type", "SceneRender"}, {"inputs", {nullptr, "Card", "Cam"}}, {"params", {{"antialiasing", "high"}, {"filter", "bilinear"}}}},
             {{"name", "Bl"}, {"type", "BlenderRender"}, {"inputs", {"Cam", "Card"}},
              {"params", {{"engine", "cycles"}, {"samples", 16}, {"denoise", false}, {"shader", "emission"},
                          {"pass_depth", true}, {"pass_normal", true}, {"frames_ahead", 3},
@@ -10702,12 +10723,12 @@ Connections:  {
         CHECK((history::pastFrames(20, 3, 1) == std::vector<int>{19, 18, 17}));
     });
 
-    test("Psychic utils: motion read from VectorGenerator on a translating pattern, first frame has no backward motion", [] {
+    test("Psychic utils: motion read from MotionVectors on a translating pattern, first frame has no backward motion", [] {
         const int W = 160, H = 96;
         auto c = comp(json::array({
             {{"name", "P"}, {"type", "Plasma"}, {"params", {{"size", 50}, {"complexity", 8}, {"cycles", 3}, {"speed", 0}}}},
             {{"name", "M"}, {"type", "Transform"}, {"inputs", {"P"}}, {"params", {{"translate", {json{{"expr", "frame * 4"}}, json{{"expr", "frame * -2"}}}}}}},
-            {{"name", "VG"}, {"type", "VectorGenerator"}, {"inputs", {"M"}}},
+            {{"name", "VG"}, {"type", "MotionVectors"}, {"inputs", {"M"}}},
             {{"name", "FF"}, {"type", "FlowField"}, {"params", {{"base", "direction"}, {"angle", 0}, {"speed", 2}}}},
         }), W, H);
         c->firstFrame = 1;
@@ -10779,13 +10800,13 @@ Connections:  {
         CHECK(d1 == 0);
     });
     // ---------------------------------------------------------------- Psychic Rendering: FlowBreath, FractalFold
-    test("VectorGenerator: auto solves only backward when FlowBreath alone reads it, same picture as both", [] {
+    test("MotionVectors: auto solves only backward when FlowBreath alone reads it, same picture as both", [] {
         const int W = 96, H = 64;
         auto mk = [&](const char* dirs, bool alsoViewed) {
             json nodes = json::array({
                 {{"name", "P"}, {"type", "Plasma"}, {"params", {{"size", 30}, {"complexity", 6}, {"cycles", 3}, {"speed", 0}}}},
                 {{"name", "M"}, {"type", "Transform"}, {"inputs", {"P"}}, {"params", {{"translate", {json{{"expr", "frame * 3"}}, json{{"expr", "frame * -2"}}}}}}},
-                {{"name", "VG"}, {"type", "VectorGenerator"}, {"inputs", {"M"}}, {"params", {{"directions", dirs}}}},
+                {{"name", "VG"}, {"type", "MotionVectors"}, {"inputs", {"M"}}, {"params", {{"directions", dirs}}}},
                 {{"name", "FB"}, {"type", "FlowBreath"}, {"inputs", {"M", "VG"}}, {"params", {{"strength", 8}, {"flow_scale", 40}, {"reference", 1}}}},
             });
             if (alsoViewed) nodes.push_back({{"name", "G"}, {"type", "Grade"}, {"inputs", {"VG"}}});
@@ -10816,7 +10837,7 @@ Connections:  {
         auto c = comp(json::array({
             {{"name", "P"}, {"type", "Plasma"}, {"params", {{"size", 40}, {"complexity", 8}, {"cycles", 3}, {"speed", 0}}}},
             {{"name", "M"}, {"type", "Transform"}, {"inputs", {"P"}}, {"params", {{"translate", {json{{"expr", "frame * 4"}}, json{{"expr", "frame * -2"}}}}}}},
-            {{"name", "VG"}, {"type", "VectorGenerator"}, {"inputs", {"M"}}},
+            {{"name", "VG"}, {"type", "MotionVectors"}, {"inputs", {"M"}}},
             {{"name", "Flat"}, {"type", "Constant"}, {"params", {{"color", {0.3, 0.4, 0.5, 1}}}}},
             {{"name", "Ramp"}, {"type", "Ramp"}, {"params", {{"p0", {0, 0}}, {"p1", {160, 96}}, {"color0", {0.1, 0.2, 0.4, 1}}, {"color", {0.9, 0.5, 0.2, 1}}}}},
             {{"name", "Off"}, {"type", "FlowBreath"}, {"inputs", {"M"}}, {"params", {{"strength", 0}}}},
@@ -11023,7 +11044,7 @@ Connections:  {
             {{"name", "TexBox"}, {"type", "Merge"}, {"inputs", {"Box", "P2"}}, {"params", {{"operation", "in"}}}},
             {{"name", "Mv"}, {"type", "Transform"}, {"inputs", {"TexBox"}}, {"params", {{"translate", {json{{"expr", "frame * 6"}}, 0}}}}},
             {{"name", "Plate"}, {"type", "Merge"}, {"inputs", {"Bg", "Mv"}}, {"params", {{"operation", "over"}}}},
-            {{"name", "VG"}, {"type", "VectorGenerator"}, {"inputs", {"Plate"}}},
+            {{"name", "VG"}, {"type", "MotionVectors"}, {"inputs", {"Plate"}}},
             {{"name", "Tr"}, {"type", "TemporalTracer"}, {"inputs", {"Plate", "VG"}}, {"params", {{"trail_length", 12}, {"phase_shift", 0}}}},
             {{"name", "TrShift"}, {"type", "TemporalTracer"}, {"inputs", {"Plate", "VG"}}, {"params", {{"trail_length", 12}, {"phase_shift", 90}}}},
             {{"name", "Echo"}, {"type", "TemporalTracer"}, {"inputs", {"Plate"}}, {"params", {{"trail_length", 12}}}},
@@ -11095,7 +11116,7 @@ Connections:  {
         json nodes = json::array({
             {{"name", "P"}, {"type", "Plasma"}, {"params", {{"size", 40}, {"complexity", 8}, {"cycles", 3}, {"speed", 0}}}},
             {{"name", "M"}, {"type", "Transform"}, {"inputs", {"P"}}, {"params", {{"translate", {json{{"expr", "frame * 4"}}, json{{"expr", "frame * -2"}}}}}}},
-            {{"name", "VG"}, {"type", "VectorGenerator"}, {"inputs", {"M"}}},
+            {{"name", "VG"}, {"type", "MotionVectors"}, {"inputs", {"M"}}},
             {{"name", "Rad"}, {"type", "Radial"}, {"params", {{"radius", 90}}}},
             {{"name", "FB1"}, {"type", "FlowBreath"}, {"inputs", {"M"}}, {"params", {{"strength", 6}, {"flow_scale", 60}}}},
             {{"name", "FB2"}, {"type", "FlowBreath"}, {"inputs", {"M", "VG"}}, {"params", {{"strength", 8}, {"flow_scale", 50}, {"reanchor", 3}, {"reference", 1}}}},
@@ -11149,7 +11170,7 @@ Connections:  {
             CHECK(dt < 5e-4);
         }
     });
-    test("GPU: optical flow (VectorGenerator) matches the CPU and finds the motion", [] {
+    test("GPU: optical flow (MotionVectors) matches the CPU and finds the motion", [] {
         if (!gpu::available()) {
             std::printf("  (no GPU: %s)\n", gpu::status().c_str());
             return;
@@ -11158,11 +11179,11 @@ Connections:  {
         auto make = [&] { return comp(json::array({
             {{"name", "P"}, {"type", "Plasma"}, {"params", {{"size", 40}, {"complexity", 8}, {"cycles", 3}, {"speed", 0}}}},
             {{"name", "M"}, {"type", "Transform"}, {"inputs", {"P"}}, {"params", {{"translate", {json{{"expr", "frame * 4"}}, json{{"expr", "frame * -2"}}}}}}},
-            {{"name", "VG"}, {"type", "VectorGenerator"}, {"inputs", {"M"}}},
-            {{"name", "VGf"}, {"type", "VectorGenerator"}, {"inputs", {"M"}}, {"params", {{"flicker", true}, {"vector_detail", 0.5}}}},
+            {{"name", "VG"}, {"type", "MotionVectors"}, {"inputs", {"M"}}},
+            {{"name", "VGf"}, {"type", "MotionVectors"}, {"inputs", {"M"}}, {"params", {{"flicker", true}, {"vector_detail", 0.5}}}},
         }), W, H); };
         for (const char* nm : {"VG", "VGf"}) {
-            // a comp each (VectorGenerator keeps its results)
+            // a comp each (MotionVectors keeps its results)
             auto c1 = make(), c2 = make();
             gpu::setEnabled(false);
             auto cpu = render(*c1, nm, 5);
@@ -11512,14 +11533,14 @@ Connections:  {
         ImagePtr rf = render(*c, "Rf");
         CHECK(std::fabs(px(rf, 31, 23, "A") - 0.5) < 1e-6);
     });
-    test("deep: ScanlineRender gives every surface; DeepSample; DeepToPoints", [&] {
+    test("deep: SceneRender gives every surface; DeepSample; DeepToPoints", [&] {
         auto c = comp(json::array({{{"name", "Red"}, {"type", "Constant"}, {"params", {{"color", {1, 0, 0, 1}}}}},
                                    {{"name", "Blue"}, {"type", "Constant"}, {"params", {{"color", {0, 0, 1, 1}}}}},
                                    {{"name", "Near"}, {"type", "Card"}, {"inputs", {"Red"}}, {"params", {{"translate", {0, 0, -3}}, {"uniform_scale", 0.5}}}},
                                    {{"name", "Far"}, {"type", "Card"}, {"inputs", {"Blue"}}, {"params", {{"translate", {0, 0, -10}}, {"uniform_scale", 20}}}},
                                    {{"name", "Sc"}, {"type", "Scene"}, {"inputs", {"Near", "Far"}}},
                                    {{"name", "Cam"}, {"type", "Camera"}},
-                                   {{"name", "SR"}, {"type", "ScanlineRender"}, {"inputs", {nullptr, "Sc", "Cam"}}},
+                                   {{"name", "SR"}, {"type", "SceneRender"}, {"inputs", {nullptr, "Sc", "Cam"}}},
                                    {{"name", "F"}, {"type", "DeepToImage"}, {"inputs", {"SR"}}},
                                    {{"name", "DS"}, {"type", "DeepSample"}, {"inputs", {"SR"}}, {"params", {{"pos", {32, 24}}}}},
                                    {{"name", "DP"}, {"type", "DeepToPoints"}, {"inputs", {"SR", "Cam"}}, {"params", {{"density", 1}}}}}),
@@ -11563,20 +11584,20 @@ Connections:  {
         for (auto& q : pts->points) nearPoint = nearPoint || (std::fabs(q.z + 3) < 0.01 && std::fabs(q.x) < 0.05 && std::fabs(q.y) < 0.05);
         CHECK(nearPoint);
     });
-    test("deep: ZDefocus blurs each sample at its own depth (the background shows through a blurred edge)", [&] {
+    test("deep: DepthDefocus blurs each sample at its own depth (the background shows through a blurred edge)", [&] {
         // an opaque red square at 1 in front of an opaque green wall at 10, focused on the wall
         json nodes = withNodes({deepSlab("Wall", {0, 1, 0, 1}, 10, 0),
                                 json::array({json{{"name", "Sq_r"}, {"type", "Rectangle"}, {"params", {{"area", {32, 16, 64, 48}}, {"color", {1, 0, 0, 1}}}}},
                                              json{{"name", "Sq"}, {"type", "DeepFromImage"}, {"inputs", {"Sq_r"}}, {"params", {{"z_from", "constant"}, {"z", 1}}}},
                                              json{{"name", "M"}, {"type", "DeepMerge"}, {"inputs", {"Wall", "Sq"}}},
                                              json{{"name", "Flat"}, {"type", "DeepToImage"}, {"inputs", {"M"}}},
-                                             json{{"name", "ZD"}, {"type", "ZDefocus"}, {"inputs", {"M"}},
+                                             json{{"name", "ZD"}, {"type", "DepthDefocus"}, {"inputs", {"M"}},
                                                   {"params", {{"focus_plane", 10}, {"size", 8}, {"maximum", 8}}}},
-                                             json{{"name", "ZF"}, {"type", "ZDefocus"}, {"inputs", {"Flat"}},
+                                             json{{"name", "ZF"}, {"type", "DepthDefocus"}, {"inputs", {"Flat"}},
                                                   {"params", {{"focus_plane", 10}, {"size", 8}, {"maximum", 8}}}},
-                                             json{{"name", "ZS"}, {"type", "ZDefocus"}, {"inputs", {"Sq"}},
+                                             json{{"name", "ZS"}, {"type", "DepthDefocus"}, {"inputs", {"Sq"}},
                                                   {"params", {{"focus_plane", 10}, {"size", 8}, {"maximum", 8}}}},
-                                             json{{"name", "ZSF"}, {"type", "ZDefocus"}, {"inputs", {"Sq_flat"}},
+                                             json{{"name", "ZSF"}, {"type", "DepthDefocus"}, {"inputs", {"Sq_flat"}},
                                                   {"params", {{"focus_plane", 10}, {"size", 8}, {"maximum", 8}}}},
                                              json{{"name", "Sq_flat"}, {"type", "DeepToImage"}, {"inputs", {"Sq"}}}})});
         auto c = comp(nodes, 96, 64);
@@ -11590,7 +11611,7 @@ Connections:  {
         CHECK(std::fabs(px(d, 34, 32, "A") - 1) < 1e-3);
         // far from the square: the wall as it is
         CHECK(std::fabs(px(d, 4, 4, "G") - 1) < 1e-4 && std::fabs(px(d, 4, 4, "R")) < 1e-4);
-        // one sample a pixel (a flat image made deep): the same as the flat ZDefocus
+        // one sample a pixel (a flat image made deep): the same as the flat DepthDefocus
         ImagePtr s = render(*c, "ZS"), sf = render(*c, "ZSF");
         double worst = 0;
         for (size_t k = 0; k < s->data.size() && k < sf->data.size(); ++k) worst = std::max(worst, (double)std::fabs(s->data[k] - sf->data[k]));

@@ -84,7 +84,20 @@ NodeRegistry& NodeRegistry::instance() {
     return r;
 }
 
-std::unique_ptr<Node> NodeRegistry::create(const std::string& type) const {
+// Node types that were renamed: comps, scripts and clipboard text with the old names load as the new ones.
+const std::string& renamedNodeType(const std::string& type) {
+    static const std::map<std::string, std::string> renamed = {
+        {"IBKColour", "PlateExtend"},   {"IBKGimme", "EdgeKey"},       {"OFlow", "FlowRetime"},
+        {"ZDefocus", "DepthDefocus"},   {"VectorGenerator", "MotionVectors"}, {"CornerPin2D", "FourPoint"},
+        {"Card3D", "Plane3D"},          {"ScanlineRender", "SceneRender"}, {"BumpBoss", "BumpLight"},
+        {"KillOutline", "EdgeClean"},   {"TVIScale", "SmartUpscale"},  {"MinColor", "MatchMin"},
+    };
+    auto it = renamed.find(type);
+    return it != renamed.end() ? it->second : type;
+}
+
+std::unique_ptr<Node> NodeRegistry::create(const std::string& type0) const {
+    const std::string& type = renamedNodeType(type0);
     auto it = factories_.find(type);
     if (it == factories_.end()) return nullptr;
     auto n = it->second();

@@ -94,7 +94,7 @@ comment line .nk apps skip, so a copy pasted back into Welder loses nothing.
 | TimeEcho | TimeEcho | method, frames to look at; the fade is approximated by a falloff (flagged). |
 | HueShift | HueShift | hue_rotation, saturation, brightness; ingray / outgray / color flagged. |
 | VectorBlur, VectorBlur2 | VectorBlur | uv layer, scale / motion amount as the shutter, offset. |
-| ZDefocus, ZDefocus2 | ZDefocus | math, depth channel, center (as a distance), dof, size, max_size, filter type, blades, aspect, layers. |
+| ZDefocus, ZDefocus2 | DepthDefocus | math, depth channel, center (as a distance), dof, size, max_size, filter type, blades, aspect, layers. |
 | Defocus | Defocus | defocus, ratio. |
 | Cryptomatte | Cryptomatte | layer, matteList, invertSelection. |
 | Log2Lin | Log2Lin | operation, black / white point, gamma. |
@@ -110,12 +110,12 @@ comment line .nk apps skip, so a copy pasted back into Welder loses nothing.
 | KeyMix, AddMix, MergeExpression, CopyBBox, CopyRectangle, TimeDissolve, ContactSheet, LayerContactSheet, AddChannels, ChannelMerge | same | AddMix's alpha curves and Blend's weights are not read (flagged). |
 | Expression | Expression | temp_name / temp_expr rows, expr0‥3 with their channels; the same variables (r g b a x y). |
 | Exposure, ColorLookup, HueCorrect, HSVTool, SoftClip, ColorMatrix, Posterize, Toe, RollOffContrast, PLogLin, ClipTest, OCIOLogConvert, CMSTestPattern | same | Lookup curves (ColorLookup, HueCorrect) read point by point. |
-| MatchGrade, ColorTransfer, MinColor, HistEQ, CrossTalk, Histogram | same | Their analysis runs live; CrossTalk's curves and Histogram's ranges are not read (flagged). |
+| MatchGrade, ColorTransfer, MinColor, HistEQ, CrossTalk, Histogram | same (MinColor -> MatchMin) | Their analysis runs live; CrossTalk's curves and Histogram's ranges are not read (flagged). |
 | Vectorfield | OCIOFileTransform | the LUT file. |
-| Median, DirBlurWrapper, MotionBlur, MotionBlur2D, Convolve(2), Matrix, Soften, Laplacian, Bilateral, GodRays, VolumeRays, DegrainSimple, DegrainBlue, EdgeExtend, Inpaint, DropShadow, BumpBoss, ZSlice, MarkerRemoval | same (DirBlurWrapper -> DirBlur) | Settings with no counterpart use Welder's defaults. |
+| Median, DirBlurWrapper, MotionBlur, MotionBlur2D, Convolve(2), Matrix, Soften, Laplacian, Bilateral, GodRays, VolumeRays, DegrainSimple, DegrainBlue, EdgeExtend, Inpaint, DropShadow, BumpBoss, ZSlice, MarkerRemoval | same (DirBlurWrapper -> DirBlur, BumpBoss -> BumpLight) | Settings with no counterpart use Welder's defaults. |
 | Bokeh | Defocus | No depth input (flagged). |
 | TransformMasked | TransformMasked | The mask input and channel are kept. |
-| CameraShake(2, 3), AdjBBox, BlackOutside, Tile, SphericalTransform, TVIScale, GridWarp3 | CameraShake, AdjustBBox, ... | GridWarp grids and SphericalTransform projections are not read (flagged). |
+| CameraShake(2, 3), AdjBBox, BlackOutside, Tile, SphericalTransform, TVIScale, GridWarp3 | CameraShake, AdjustBBox, ..., SmartUpscale | GridWarp grids and SphericalTransform projections are not read (flagged). |
 | Retime, TimeWarp, FrameRange, AppendClip, TimeClip, FrameBlend, TimeBlur, TemporalMedian, NoTimeBlur, add32p / remove32p | same | |
 | Text2, Text | Text | message (with [frame], [value ...]), box, justification, size x global font scale, kerning, leading, colour, transform. The font family is not read (flagged). |
 | Rectangle, Grid, Flare, Sparkles, Glint, Grain2, ScannedGrain, Dither, ColorBars, ColorWheel, CurveTool | same (Grain2 -> Grain) | ScannedGrain needs its grain plate connected (flagged). CurveTool's analysed curves come along. |
@@ -126,12 +126,12 @@ comment line .nk apps skip, so a copy pasted back into Welder loses nothing.
 | Sharpen, Dilate, FilterErode, Erode | Sharpen, Dilate | FilterErode approximated. |
 | Shuffle | Shuffle | Classic in/out/red/green/blue/alpha knobs. |
 | Shuffle2 | Shuffle | Mapping string parsed heuristically, flagged. |
-| Keylight (OFX) | ScreenKeyer | Screen colour, gain, balance, clip black/white, pre-blur, grow/shrink, softness, view. InM/OutM inputs become core/garbage. Flagged: the matte is close, not identical; despill bias, alpha bias, despot and replace are reported. |
-| IBKColourV3, IBKGimmeV3 | IBKColour, IBKGimme | Screen type, weights, screen subtraction, bkg luminance. IBKColour's size/off/mult/patch knobs are reported (Welder fills the screen itself). |
+| the OFX colour-difference keyer | ScreenKeyer | Screen colour, gain, balance, clip black/white, pre-blur, grow/shrink, softness, view. InM/OutM inputs become core/garbage. Flagged: the matte is close, not identical; despill bias, alpha bias, despot and replace are reported. |
+| IBKColourV3, IBKGimmeV3 | PlateExtend, EdgeKey | Screen type, weights, screen subtraction, bkg luminance. The clean-plate node's size/off/mult/patch knobs are reported (Welder fills the screen itself). |
 | Keyer | Keyer | Operation and range. |
 | Tracker4 | Tracker | The tracks table: names, enable, T/R/S, positions per frame, match error (as a score), keyframes, pattern and search boxes; transform mode and reference frame. Track offsets are reported, not applied. |
 | PlanarTracker (advanced-edition) | PlanarTracker | The first shape's points as the region; the tracked corners pt1..pt4 per frame become homography keys relative to the reference frame (ptref); the surface is the corners on the reference frame. |
-| CornerPin2D | CornerPin2D | to1-4, from1-4 (animated), invert, filter. |
+| CornerPin2D | FourPoint | to1-4, from1-4 (animated), invert, filter. |
 | Difference | Difference | Offset, gain. |
 | ChromaKeyer | ChromaKeyer | Screen colour; tolerances map loosely (flagged). |
 | HueKeyer | HueKeyer | Curves not translated (flagged). |
@@ -143,10 +143,10 @@ comment line .nk apps skip, so a copy pasted back into Welder loses nothing.
 | Card2, Cube, Sphere, Cylinder, ReadGeo2 | Card, Cube, Sphere, Cylinder, ReadGeo | Transforms, rows / columns, radius, height, caps, cube box, image aspect; img and axis inputs. ReadGeo reads OBJ only (others reported). |
 | TransformGeo, Scene | same | TransformGeo's look input is reported. |
 | Project3D, Project3D2 | Project3D | crop; projecting on front / back only is reported. |
-| ScanlineRender | ScanlineRender | Antialiasing; bg, obj/scn and cam inputs. Motion blur samples and non-perspective projections are reported. |
-| Card3D | Card3D | translate, rotate, scaling, uniform_scale, pivot, rot_order, lens-in focal / h.aperture, filter; the img and cam inputs. |
+| ScanlineRender | SceneRender | Antialiasing; bg, obj/scn and cam inputs. Motion blur samples and non-perspective projections are reported. |
+| Card3D | Plane3D | translate, rotate, scaling, uniform_scale, pivot, rot_order, lens-in focal / h.aperture, filter; the img and cam inputs. |
 | CameraTracker (advanced-edition) | CameraTracker | The node and its inputs only: its tracks and solve aren't read (reported); track and solve again, or export the camera from .nk apps. |
-| OFlow2, OFlow, Kronos | OFlow | Method, timing (output speed / input speed / frame, animated), input range, retimed channels, vector detail, smoothness, flicker compensation, luminance weights, shutter samples / time / automatic, resampling. Kronos local motion estimation uses OFlow's estimator (reported). |
+| OFlow2, OFlow and the paid optical-flow retimer | FlowRetime | Method, timing (output speed / input speed / frame, animated), input range, retimed channels, vector detail, smoothness, flicker compensation, luminance weights, shutter samples / time / automatic, resampling. Kronos local motion estimation uses OFlow's estimator (reported). |
 | Dot, NoOp, PostageStamp | Dot | |
 | Group / Input / Output | Group / Input / Output | Groups stay groups, with their user knobs; gizmos found on the gizmo path become groups. |
 | `OFX<plugin.id>_v<N>` | OFX | Knobs become plugin values; `if_missing: bypass` so a missing plugin warns instead of failing. |
@@ -159,7 +159,7 @@ comment line .nk apps skip, so a copy pasted back into Welder loses nothing.
 * **TCL in expressions** beyond `[frame]` and `[value …]` (Python callbacks, `[knob …]`, `[if …]`) isn't run; the knob keeps its default and is reported.
 * Expressions on knobs the importer reads through a computation (rather than copying them straight over) fall back to the default and are reported.
 * **Colour management**: the Root's OCIO / colour settings become `project.color`, and Read / Write colour spaces map to the OCIO studio config's names (the classic default spaces, ACES and camera spaces). Spaces the studio config doesn't have (e.g. the classic app-default "Cineon") are reported; use raw + Log2Lin for Cineon.
-* **Primatte, Tracker3, lights and shaders, Deep, Text.** Gizmos whose .gizmo file isn't on the gizmo path stay placeholders.
+* **3D colour-space keyers, Tracker3, lights and shaders, Deep, Text.** Gizmos whose .gizmo file isn't on the gizmo path stay placeholders.
 * Blur size and some filter kernels need calibration against the original renders.
 
 ## Verifying a translation

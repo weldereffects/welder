@@ -1,5 +1,5 @@
 // Flow maps and motion vectors:
-//   VectorGenerator  a plate's motion as channels, as is standard: forward.u / .v
+//   MotionVectors  a plate's motion as channels, as is standard: forward.u / .v
 //                    (where each pixel goes on the next frame) and backward.u / .v
 //                    (the previous frame), in pixels per frame, from optical flow
 //   FlowField        makes a flow map: curl noise (swirls), a direction, a vortex,
@@ -13,7 +13,7 @@
 //                              flow that never smears out (water, lava, clouds)
 //                      advect  carries a still frame along the flow frame after
 //                              frame: content that follows a plate's motion
-//                              (VectorGenerator) or a painted current
+//                              (MotionVectors) or a painted current
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -128,7 +128,7 @@ inline void edgeMap(Edges edges, const Box& b, double& x, double& y) {
     one(y, b.y1, b.y2);
 }
 
-// ------------------------------------------------------------------ VectorGenerator
+// ------------------------------------------------------------------ MotionVectors
 class VectorGeneratorNode : public Node {
 public:
     bool timeDependent() const override { return true; }
@@ -850,7 +850,7 @@ protected:
 // ------------------------------------------------------------------ SurfaceLock
 // An effect designed on the reference frame stays stuck to the plate's surfaces as the
 // camera moves: each frame looks up the effect where its pixels were on the reference
-// frame, following the plate's motion vectors (VectorGenerator's forward.u / .v) back
+// frame, following the plate's motion vectors (MotionVectors's forward.u / .v) back
 // to it - forwards after the reference, backwards before it.
 class SurfaceLockNode : public FlowMapNode {
 public:
@@ -1011,7 +1011,7 @@ private:
 
 void registerFlowNodes() {
     auto& r = NodeRegistry::instance();
-    r.add("VectorGenerator", [] { return std::make_unique<VectorGeneratorNode>(); });
+    r.add("MotionVectors", [] { return std::make_unique<VectorGeneratorNode>(); });
     r.add("FlowField", [] { return std::make_unique<FlowFieldNode>(); });
     r.add("FlowMap", [] { return std::make_unique<FlowMapNode>(); });
     r.add("SurfaceLock", [] { return std::make_unique<SurfaceLockNode>(); });

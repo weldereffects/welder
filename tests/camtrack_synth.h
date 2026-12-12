@@ -73,7 +73,7 @@ public:
     }
 };
 
-// Card3D params placing a card of `size` units centred at `at` with rotation `rot` (degrees, ZXY).
+// Plane3D params placing a card of `size` units centred at `at` with rotation `rot` (degrees, ZXY).
 inline json cardParams(V3 at, V3 rot, double size) {
     // card: width 24.576 / 50 at local z = -1, scaled by uniform_scale
     const double w = 24.576 / 50;
@@ -123,7 +123,7 @@ inline json sceneNodes(int frames) {
     for (auto& c : cards) {
         std::string tex = "Tex" + std::to_string(i), card = "Card" + std::to_string(i);
         n.push_back({{"name", tex}, {"type", "TestTexture"}, {"params", {{"seed", c.seed}, {"scale", 9}}}});
-        n.push_back({{"name", card}, {"type", "Card3D"}, {"inputs", {tex, "Cam"}}, {"params", cardParams(c.at, c.rot, c.size)}});
+        n.push_back({{"name", card}, {"type", "Plane3D"}, {"inputs", {tex, "Cam"}}, {"params", cardParams(c.at, c.rot, c.size)}});
         if (prev.empty()) prev = card;
         else {
             std::string m = "M" + std::to_string(i);

@@ -3,7 +3,7 @@
 //              which is zoomed / rotated / moved / pushed along the plate's motion,
 //              hue-shifted and blurred a little more each frame - tracers, trails, tunnels.
 //   DepthMix   an effect strong in the distance and gentle up close (or the reverse):
-//              mixes A over B by depth (ScanlineRender's depth.Z, an EXR's depth, a depth
+//              mixes A over B by depth (SceneRender's depth.Z, an EXR's depth, a depth
 //              map) or by a matte (a person matte keeps the actor grounded).
 #include <algorithm>
 #include <cmath>
@@ -333,7 +333,7 @@ public:
         if (di < 0) {
             if (!input(0) && !input(1)) return;
             throw RenderError("no '" + params.str("channel", "depth.Z") +
-                              "' to read: connect the depth input (a ScanlineRender with depth.Z on, a depth map, a matte) or set the channel");
+                              "' to read: connect the depth input (a SceneRender with depth.Z on, a depth map, a matte) or set the channel");
         }
         Node* dn = input(di);
         const std::string chn = params.str("channel", "depth.Z");

@@ -1367,7 +1367,7 @@ bool viewer3DActive(App& app, UiState& ui) {
     for (int i = 0; i < 8 && n && (n->type == "Viewer" || n->type == "Dot"); ++i) n = n->input(0);
     if (ui.v3d.on) return true;
     // nodes that make an image open in 2D (Tab shows their 3D)
-    static const std::set<std::string> image = {"ScanlineRender", "Project3D", "SplatRender", "GaussianSplat",
+    static const std::set<std::string> image = {"SceneRender", "Project3D", "SplatRender", "GaussianSplat",
                                                 "Reconstruct", "NeRF"};
     return !ui.v3d.force2D && n && geo::is3D(n) && !image.count(n->type);
 }
@@ -2115,7 +2115,7 @@ void drawViewer3DIn2D(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p
     s.gizmo2D = false;
     Node* sel = primaryTransformable(app);
     if (!sel || s.tool == View3DState::Tool::Select) return;
-    // the ScanlineRender the viewer shows (the viewed node or upstream of it)
+    // the SceneRender the viewer shows (the viewed node or upstream of it)
     Node* sr = nullptr;
     {
         std::vector<Node*> stack = {app.node(app.viewed)};
@@ -2125,7 +2125,7 @@ void drawViewer3DIn2D(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p
             stack.pop_back();
             if (!x || seen.count(x)) continue;
             seen.insert(x);
-            if (x->type == "ScanlineRender" && !x->disabled()) sr = x;
+            if (x->type == "SceneRender" && !x->disabled()) sr = x;
             for (Node* in : x->inputs) stack.push_back(in);
         }
     }

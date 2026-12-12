@@ -334,7 +334,7 @@ struct TrackerState {
 };
 
 // PlanarTracker tools in the viewer.
-// 2D transform handles in the viewer (Transform, Position, CornerPin2D).
+// 2D transform handles in the viewer (Transform, Position, FourPoint).
 struct Transform2DState {
     enum class Drag { None, Move, Centre, Rotate, Scale, ScaleX, ScaleY, Corner } drag = Drag::None;
     std::string node;
@@ -378,7 +378,7 @@ struct PickerState {
     int comps = 4;
     bool fromInput = false;   // sample the node's input instead of the viewer image
     // "color" (a Color knob), "crypto add" / "crypto remove" (a Cryptomatte's matte
-    // list, from its input's ids), "focus" (a ZDefocus's focus plane, from its input's depth)
+    // list, from its input's ids), "focus" (a DepthDefocus's focus plane, from its input's depth)
     std::string mode = "color";
     bool dragging = false;
     ImVec2 startImg;          // image coordinates where the drag started
@@ -721,7 +721,7 @@ void drawCamTrackerViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVe
 bool camTrackerHotkeys(App& app, UiState& ui);
 // Set component k (-1: all) of an n-component param value; animated components get a key at `frame`.
 void setParamComp(json& v, int n, int k, double val, double frame, const std::vector<double>& defs);
-// 2D transform handles (TransformTool.cpp): Transform, Position, CornerPin2D
+// 2D transform handles (TransformTool.cpp): Transform, Position, FourPoint
 Node* activeTransform2D(App& app);
 void drawTransformViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1, const ViewXf& xf, bool hovered);
 // Handles for the positions / transforms in a node's knobs (ui/KnobHandles.cpp): the node types
@@ -736,7 +736,7 @@ bool viewer3DActive(App& app, UiState& ui);
 void drawViewer3DToolbar(App& app, UiState& ui);
 void drawViewer3D(App& app, UiState& ui, ImVec2 p0, ImVec2 size);
 bool viewer3DHotkeys(App& app, UiState& ui);
-// The selected 3D object's manipulator in the 2D viewer, through the ScanlineRender's camera.
+// The selected 3D object's manipulator in the 2D viewer, through the SceneRender's camera.
 void drawViewer3DIn2D(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1, const ViewXf& xf, bool hovered);
 void drawCamTrackerPanel(App& app, UiState& ui, Node* n);
 void drawMLPanel(App& app, UiState& ui, Node* n);  // ML nodes: worker, models, run

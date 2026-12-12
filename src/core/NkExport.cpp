@@ -1,4 +1,5 @@
 #include "NkExport.h"
+#include "Node.h"
 #include "Studio.h"
 
 #include <algorithm>
@@ -58,8 +59,8 @@ bool isColorKnob(const std::string& k) {
 std::string nkKnob(const std::string& type, const std::string& p) {
     static const std::map<std::pair<std::string, std::string>, std::string> m = {
         {{"Grade", "lift"}, "black"},          {{"Grade", "gain"}, "white"},
-        {{"Grade", "offset"}, "add"},          {{"ZDefocus", "depth_of_field"}, "dof"},
-        {{"ZDefocus", "maximum"}, "max_size"}, {{"ZDefocus", "focus_plane"}, "center"},
+        {{"Grade", "offset"}, "add"},          {{"DepthDefocus", "depth_of_field"}, "dof"},
+        {{"DepthDefocus", "maximum"}, "max_size"}, {{"DepthDefocus", "focus_plane"}, "center"},
         {{"Defocus", "aspect"}, "ratio"},      {{"TimeOffset", "offset"}, "time_offset"},
         {{"CheckerBoard", "size"}, "boxsize"}, {{"Cryptomatte", "matte_list"}, "matteList"},
         {{"Cryptomatte", "invert"}, "invertSelection"}, {{"Transform", "invert"}, "invert_matrix"},
@@ -328,7 +329,7 @@ struct Writer {
     }
 
     Block block(const json& n) {
-        const std::string type = n.value("type", ""), name = n.value("name", "");
+        const std::string type = renamedNodeType(n.value("type", "")), name = n.value("name", "");
         const json p = n.value("params", json::object());
         Block b;
         auto has = [&](const char* k) { return p.contains(k) && !p[k].is_null(); };
@@ -338,13 +339,13 @@ struct Writer {
         };
         auto raw = [&](const std::string& knob, const std::string& text) { b.knobs.push_back({knob, text}); };
         auto maskChannel = [&](const char* nkKnob) {
-            // auto (Welder's default: alpha, else luminance, else red) goes as Nuke's default, alpha
+            // auto (Welder's default: alpha, else luminance, else red) goes as the format's default, alpha
             if (!has("mask_channel") || !p["mask_channel"].is_string()) return;
             std::string mc = p["mask_channel"].get<std::string>(), l = mc;
             for (auto& ch : l) ch = (char)std::tolower((unsigned char)ch);
             if (l == "auto" || l.empty()) return;
             if (l == "luminance" || l == "luma" || l == "lum") {
-                warnings.push_back(name + ": mask from luminance has no Nuke equivalent; exported as the mask's alpha");
+                warnings.push_back(name + ": mask from luminance has no .nk equivalent; exported as the mask's alpha");
                 return;
             }
             raw(nkKnob, nkChannel(mc));
@@ -608,7 +609,7 @@ struct Writer {
             raw("uv", uv.rfind("R,", 0) == 0 ? "rgb" : uv.substr(0, uv.find('.')));
             copy("shutter", "scale");
             mixMask();
-        } else if (type == "ZDefocus") {
+        } else if (type == "DepthDefocus") {
             b.cls = "ZDefocus2";
             mainMask(2, 2);
             std::string math = p.value("math", "1/z");
@@ -859,7 +860,7 @@ struct Writer {
             mainMask(1, -1);
             copy("operation");
             copy("range");
-        } else if (type == "CornerPin2D") {
+        } else if (type == "FourPoint") {
             b.cls = "CornerPin2D";
             mainMask(1, -1);
             for (const char* k : {"to1", "to2", "to3", "to4", "from1", "from2", "from3", "from4"}) copy(k);

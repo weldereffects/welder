@@ -1410,7 +1410,7 @@ void drawTrackerPanel(App& app, UiState& ui, Node* n) {
     // ---- export
     ImGui::Spacing();
     ImGui::SeparatorText("Export");
-    static const char* kExports[] = {"CornerPin2D (use current frame)", "CornerPin2D (use transform ref frame)", "CornerPin2D (stabilize)",
+    static const char* kExports[] = {"FourPoint (use current frame)", "FourPoint (use transform ref frame)", "FourPoint (stabilize)",
                                      "Transform (stabilize)",           "Transform (match-move)",                "Transform (remove jitter)",
                                      "Transform (add jitter)",          "ReferenceLink (match-move, live)",      "ReferenceLink (stabilize, live)"};
     st.exportChoice = std::clamp(st.exportChoice, 0, (int)(sizeof(kExports) / sizeof(kExports[0])) - 1);
@@ -1423,8 +1423,8 @@ void drawTrackerPanel(App& app, UiState& ui, Node* n) {
     ImGui::SameLine();
     const bool create = ImGui::Button("create", ImVec2(100 * theme().uiScale, 0));
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Make the chosen node beside the tracker. CornerPin2D uses four tracks: the selected ones, or the first four enabled.\n"
-                          "The Transform and CornerPin2D exports are baked (keys on every frame); ReferenceLink follows the tracker live.");
+        ImGui::SetTooltip("Make the chosen node beside the tracker. FourPoint uses four tracks: the selected ones, or the first four enabled.\n"
+                          "The Transform and FourPoint exports are baked (keys on every frame); ReferenceLink follows the tracker live.");
     if (!create) return;
     const double ref = track::referenceFrame(n->params.data, frame);
     const std::string choice = kExports[st.exportChoice];
@@ -1480,7 +1480,7 @@ void drawTrackerPanel(App& app, UiState& ui, Node* n) {
         });
         return;
     }
-    // CornerPin2D
+    // FourPoint
     std::vector<int> use(st.sel.begin(), st.sel.end());
     if (use.size() != 4) {
         use.clear();
@@ -1488,7 +1488,7 @@ void drawTrackerPanel(App& app, UiState& ui, Node* n) {
             if (tracks[i].value("enabled", true)) use.push_back(i);
     }
     if (use.size() != 4) {
-        app.message("CornerPin2D export needs four tracks (select four, or have four enabled)");
+        app.message("FourPoint export needs four tracks (select four, or have four enabled)");
         return;
     }
     const bool stabilize = choice.find("stabilize") != std::string::npos;
@@ -1505,7 +1505,7 @@ void drawTrackerPanel(App& app, UiState& ui, Node* n) {
         const json& t = tracks[use[k]];
         auto p = track::positionAt(t, fromFrame);
         if (!p) {
-            app.message("CornerPin2D export: " + t.value("name", "track") + " has no position on frame " + std::to_string((int)fromFrame));
+            app.message("FourPoint export: " + t.value("name", "track") + " has no position on frame " + std::to_string((int)fromFrame));
             return;
         }
         from[k] = *p;
@@ -1534,7 +1534,7 @@ void drawTrackerPanel(App& app, UiState& ui, Node* n) {
     json uij = {{"x", n->ui.value("x", 0.0) + 140}, {"y", n->ui.value("y", 0.0) + 40}};
     app.checkpoint();
     app.edit([&app, params, uij, lost](Comp& c) {
-        Node* t = c.addNode("CornerPin2D", "CornerPin2D", params, uij);
+        Node* t = c.addNode("FourPoint", "FourPoint", params, uij);
         app.selection = {t->name};
         app.message("exported " + t->name +
                     (lost ? " (" + std::to_string(lost) + " frames had fewer than four tracks: solved from the rest; Fill gaps first for better)" : ""));

@@ -5,7 +5,7 @@
 //   Ctrl + drag the centre   move the pivot (the image stays put)
 //   drag the arm             rotate
 //   drag the circle          scale uniformly; its x / y squares scale one axis
-// Position: drag the handle to translate. CornerPin2D: drag the four "to" corners.
+// Position: drag the handle to translate. FourPoint: drag the four "to" corners.
 #include <algorithm>
 #include <cmath>
 
@@ -61,7 +61,7 @@ Format nodeFormatUI(App& app, Node* n, double f) {
 
 Node* activeTransform2D(App& app) {
     Node* n = activeToolNode(app);
-    return n && (n->type == "Transform" || n->type == "TransformMasked" || n->type == "Position" || n->type == "CornerPin2D" ||
+    return n && (n->type == "Transform" || n->type == "TransformMasked" || n->type == "Position" || n->type == "FourPoint" ||
                  n->type == "GridWarp")
                ? n
                : nullptr;
@@ -162,7 +162,7 @@ void drawTransformViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec
         return;
     }
 
-    if (n->type == "CornerPin2D") {
+    if (n->type == "FourPoint") {
         Format fm = nodeFormatUI(app, n, f);
         const double W = fm.width, H = fm.height;
         const double def[4][2] = {{0, 0}, {W, 0}, {W, H}, {0, H}};

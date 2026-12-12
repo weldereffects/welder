@@ -1,6 +1,6 @@
 // The CameraTracker node: 2D feature tracks (CamTrack.h), the camera solve
 // (CamSolve.h) and the scene orientation. Passes its Source input through and
-// provides the solved camera to Card3D and friends.
+// provides the solved camera to Plane3D and friends.
 //
 // params:
 //   features (300), quality (0.01), min_length (8), mask ("none", "mask alpha",

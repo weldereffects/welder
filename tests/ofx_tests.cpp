@@ -50,6 +50,15 @@ static void test(const std::string& name, const std::function<void()>& fn) {
     std::printf("%s %s\n", g_failed == before ? "ok  " : "FAIL", name.c_str());
 }
 
+// The SDK's raw 8-bit-only Invert example, found by the end of its identifier (its vendor prefix
+// comes from the SDK and is not spelled out here).
+static std::string rawInvertId() {
+    const std::string suffix = ".OfxInvertExample";
+    for (auto& [id, label] : listOfxPluginsForUi())
+        if (id.size() > suffix.size() && id.compare(id.size() - suffix.size(), suffix.size(), suffix) == 0) return id;
+    return "missing.OfxInvertExample";
+}
+
 // Animated constant: R ramps 0 -> 0.9 over frames 1..10 so temporal plugins are testable.
 static json ramp() {
     return {{"name", "Src"}, {"type", "Constant"},
@@ -191,7 +200,7 @@ int main(int argc, char** argv) {
         bool threw = false;
         try {
             comp(json::array({ramp(), {{"name", "X"}, {"type", "OFX"}, {"inputs", {"Src"}},
-                                      {"params", {{"plugin", "uk.co.thefoundry.OfxInvertExample"}}}}}));
+                                      {"params", {{"plugin", rawInvertId()}}}}}));
         } catch (const RenderError& e) {
             threw = std::string(e.what()).find("32-bit float") != std::string::npos;
         }

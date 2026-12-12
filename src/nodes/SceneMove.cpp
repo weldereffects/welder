@@ -38,7 +38,7 @@ Sim about(const V3& c, const M3& R, double s) {
 
 namespace {
 
-bool isCard3D(const Node* n) { return n && n->type == "Card3D"; }
+bool isCard3D(const Node* n) { return n && n->type == "Plane3D"; }
 
 // The top of a node's axis chain (the node itself when it has no transformable parent).
 Node* chainRoot(Node* n) {
@@ -110,7 +110,7 @@ std::vector<Node*> linked(Comp& c, Node* tracker, const std::vector<std::string>
     for (auto& up : c.nodes) {
         Node* n = up.get();
         if (isCard3D(n) && cams.count(camOf(n->input(1)))) add(n);
-        if (n->type == "ScanlineRender" && cams.count(camOf(n->input(2)))) {
+        if (n->type == "SceneRender" && cams.count(camOf(n->input(2)))) {
             std::set<Node*> geo, seen;
             collectGeo(n->input(1), geo, seen);
             for (auto& up2 : c.nodes)  // (in script order, so the list reads predictably)

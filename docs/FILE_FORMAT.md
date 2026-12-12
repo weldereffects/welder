@@ -119,6 +119,9 @@ and `invert_mask`.
 
 ## Nodes
 
+Some node types were renamed: files that use an earlier name load as the new node, and are saved
+with the new name.
+
 ### Sources and output
 | Node | Inputs | Params |
 |---|---|---|
@@ -252,7 +255,7 @@ The OCIO nodes also take `unpremult` and `mix`.
 | Reformat | `type` (`to format` with `format` [w, h]; `to box` with `box_width`, `box_height`, `box_fixed`; `scale` with `scale`), `resize` (`none`, `width`, `height`, `fit`, `fill`, `distort`), `center`, `flip`, `flop`, `turn` (rotate 90°), `black_outside`, `pbb` (preserve bounding box), `filter`, `clamp` |
 | MatchSize | inputs: 0 source (the image resized), 1 target (only its size is read). `resize`, `center`, `flip`, `flop`, `turn`, `black_outside`, `pbb`, `filter`, `clamp` as Reformat. A Reformat saved with `type` `to input` loads as a MatchSize |
 | Crop | `box` [x, y, r, t], `reformat`, `softness` |
-| CornerPin2D | `to1`..`to4`, `from1`..`from4` (default: the format corners, bottom-left first, counter-clockwise), `invert`, `filter` |
+| FourPoint | `to1`..`to4`, `from1`..`from4` (default: the format corners, bottom-left first, counter-clockwise), `invert`, `filter` |
 | LensDistortion | inputs: src, lens (a solved CameraTracker: use its lens). `mode` (`undistort`, `redistort`), `output` (`image`, `stmap`: the mapping as an ST map, red = u, green = v), `k1`, `k2`, `k3` (radial, radius normalised by half the image diagonal; negative = barrel), `center` [x, y] (offset in the same units), `squeeze` (anamorphic), `filter` |
 | Twirl | `center`, `radius` (300), `angle` (180: at the centre, easing to 0 at the radius), `filter` |
 | Kaleidoscope | `center`, `segments` (6), `mirror` (true), `angle` (which wedge of the source), `source_center`, `rotate`, `zoom`, `filter` |
@@ -292,7 +295,7 @@ applies the homography to the input; stabilize applies its inverse.
 |---|---|
 | Blur | `size` [x, y], `filter` (`box`, `triangle`, `quadratic`, `gaussian`), `quality` (15: blurs larger than this many pixels are computed at reduced resolution, as is standard; 0 = always full), `channels` (default `all`), `crop` |
 | Sharpen | `amount`, `size`, `channels` (default `rgb`) |
-| ZDefocus | input, filter (an image for `filter_type` image), mask. `depth` (channel, `depth.Z`), `math` (`1/z`: Welder's depth.Z; `z`: distance; `direct`: blur size per pixel), `focus_plane` (distance), `use_focus_point` + `focus_point` [x, y] (focus on what's there), `depth_of_field`, `size` (blur at infinity, px), `maximum` (px), `layers` (16), `output` (`result`, `focal plane setup`, `coc`), `filter_type` (`disc`, `bladed`, `gaussian`, `image`), `blades`, `rotation`, `aspect`, `highlight_threshold` / `highlight_gain` (bright pixels bloom into bokeh), `quality` (12: larger kernels run at reduced resolution), `mix`. Blur = size x \|1 - focus / distance\| |
+| DepthDefocus | input, filter (an image for `filter_type` image), mask. `depth` (channel, `depth.Z`), `math` (`1/z`: Welder's depth.Z; `z`: distance; `direct`: blur size per pixel), `focus_plane` (distance), `use_focus_point` + `focus_point` [x, y] (focus on what's there), `depth_of_field`, `size` (blur at infinity, px), `maximum` (px), `layers` (16), `output` (`result`, `focal plane setup`, `coc`), `filter_type` (`disc`, `bladed`, `gaussian`, `image`), `blades`, `rotation`, `aspect`, `highlight_threshold` / `highlight_gain` (bright pixels bloom into bokeh), `quality` (12: larger kernels run at reduced resolution), `mix`. Blur = size x \|1 - focus / distance\| |
 | Defocus | input, filter, mask. `defocus` (px) and the bokeh knobs above |
 | VectorBlur | input, vectors (optional; else the input's channels), mask. `uv` (`forward.u,forward.v`: pixels to the next frame), `shutter` (frames, 0.5), `offset` (`centred`, `start`, `end`), `samples` (16), `max_length` (px), `depth` / `depth_math` (optional, for occlusion), `invert`, `channels` (rgba), `mix` |
 | Glow | input, mask. `tolerance` (0.8: luminance above it glows), `brightness` [r, g, b], `saturation`, `size` (20 px), `effect_only`, `crop` (to the format), `mix`. Large glows blur at reduced resolution. |
@@ -305,8 +308,8 @@ All keyers write the matte to alpha and pass other channels through.
 |---|---|---|
 | Cryptomatte | source | `layer` (`cryptoobject`, `cryptomaterial`, `cryptoasset`), `matte_list` (comma-separated names; `<8 hex digits>` for unnamed ids), `invert`, `output` (`alpha`, `premultiplied rgba`, `matte channel`: matte.A), `preview` (false colours per id). Names are hashed as the Cryptomatte spec says (MurmurHash3); manifests in EXR headers name the picked ids. |
 | ScreenKeyer | source, garbage, core | `screen_color` [r,g,b,a], `screen_gain` (1.05), `screen_balance` (0.5), `clip_black`, `clip_white`, `screen_preblur`, `shrink_grow`, `softness` (px), `despill`, `despill_limit` (`balance`, `average`, `max`, `min`), `restore_luminance`, `output` (`final` premultiplied, `intermediate`, `matte`, `status`) |
-| IBKColour | plate | `screen_type` (`green`, `blue`), `threshold` (0.05), `erode` (px, 2). Output: clean plate rgb, alpha = where the screen was found |
-| IBKGimme | fg, c (clean plate), bg | `screen_type`, `red_weight`, `blue_green_weight` (0.5), `screen_subtraction` (true), `use_bkg_luminance`, `screen_color` (used when c is not connected) |
+| PlateExtend | plate | `screen_type` (`green`, `blue`), `threshold` (0.05), `erode` (px, 2). Output: clean plate rgb, alpha = where the screen was found |
+| EdgeKey | fg, c (clean plate), bg | `screen_type`, `red_weight`, `blue_green_weight` (0.5), `screen_subtraction` (true), `use_bkg_luminance`, `screen_color` (used when c is not connected) |
 | ChromaKeyer | source | `screen_color`, `tolerance` (0.15), `softness` (0.35), `dark_threshold` (0.02), `despill`, `output` (`premultiplied`, `unpremultiplied`, `matte`) |
 | Keyer | source | `operation` (luminance key, red/green/blue/alpha keyer, saturation key, min/max keyer, greenscreen/bluescreen keyer), `range` [A, B, C, D], `invert` |
 | HueKeyer | source | `hue` (degrees), `width`, `softness`, `sat_threshold`, `invert` |
@@ -321,8 +324,8 @@ All keyers write the matte to alpha and pass other channels through.
 | FrameHold | `first_frame`, `increment` |
 | TimeEcho | `frames` (5, including the current one), `step` (1), `falloff` (0.7: each earlier frame's weight), `method` (`max`, `plus`, `average`, `screen`) |
 | TimeOffset | `offset` |
-| OFlow | `method` (`motion`, `blend`, `frame`), `timing` (`output speed`, `input speed`, `frame`), `speed` (0.5), `input_speed`, `frame` (animate it), `input_first` / `input_last` (default: the input's range), `channels` (interpolated; the rest take the nearest frame), `vector_detail` (0.2), `smoothness` (0.5), `flicker`, `weight_red` / `weight_green` / `weight_blue`, `filter` (`bilinear`, `cubic`), `shutter_samples`, `shutter_time` (output frames), `auto_shutter` |
-| RIFE | as OFlow, with `model` (a folder name in models/rife; empty = the newest), `resolution` (`auto`, `full`, `half`, `quarter`), `use_gpu` (true) instead of the motion-estimation params |
+| FlowRetime | `method` (`motion`, `blend`, `frame`), `timing` (`output speed`, `input speed`, `frame`), `speed` (0.5), `input_speed`, `frame` (animate it), `input_first` / `input_last` (default: the input's range), `channels` (interpolated; the rest take the nearest frame), `vector_detail` (0.2), `smoothness` (0.5), `flicker`, `weight_red` / `weight_green` / `weight_blue`, `filter` (`bilinear`, `cubic`), `shutter_samples`, `shutter_time` (output frames), `auto_shutter` |
+| RIFE | as FlowRetime, with `model` (a folder name in models/rife; empty = the newest), `resolution` (`auto`, `full`, `half`, `quarter`), `use_gpu` (true) instead of the motion-estimation params |
 | Dot, NoOp | – |
 
 ### Groups and annotations
@@ -341,8 +344,8 @@ group and its contents, as in a comp.
 | Node | Params |
 |---|---|
 | Camera | `translate` [x, y, z], `rotate` [x, y, z] (degrees), `rot_order` (`ZXY`; `XYZ` = X first), `focal` (mm, 50), `haperture` / `vaperture` (film back, mm), `near`. Looks down -Z with +Y up, as is standard. No image of its own. |
-| Card3D | inputs: img, cam (a Camera or a solved CameraTracker; default a 50 mm camera at the origin). `translate`, `rotate`, `scaling` [x, y, z], `uniform_scale`, `pivot`, `rot_order`, `lens_in_focal` (50), `lens_in_haperture` (24.576), `filter`. The card sits at z = -1 in its own space, `lens_in_haperture / lens_in_focal` units wide, so the defaults leave the image unchanged. Minified areas are supersampled. |
-| CameraTracker | inputs: Source, Mask. `lens_mode` (`none`, `known`, `k1`, `k1k2`: solve radial distortion with the camera), `k1` / `k2` (known values), `features` (300), `quality` (0.01), `mask` (`none`, `mask alpha`, `mask inverted`, `source alpha`, `source inverted`), `range` (`input`, `custom`), `first` / `last`, `focal_mode` (`unknown`, `approximate`, `known`), `focal` (mm), `haperture` (mm), `min_length` (8), `threshold` (px, 0 = automatic), `tracks`, `tracks_id`, `solve`, `scene` (below). Passes Source through; provides the solved camera to Card3D. |
+| Plane3D | inputs: img, cam (a Camera or a solved CameraTracker; default a 50 mm camera at the origin). `translate`, `rotate`, `scaling` [x, y, z], `uniform_scale`, `pivot`, `rot_order`, `lens_in_focal` (50), `lens_in_haperture` (24.576), `filter`. The card sits at z = -1 in its own space, `lens_in_haperture / lens_in_focal` units wide, so the defaults leave the image unchanged. Minified areas are supersampled. |
+| CameraTracker | inputs: Source, Mask. `lens_mode` (`none`, `known`, `k1`, `k1k2`: solve radial distortion with the camera), `k1` / `k2` (known values), `features` (300), `quality` (0.01), `mask` (`none`, `mask alpha`, `mask inverted`, `source alpha`, `source inverted`), `range` (`input`, `custom`), `first` / `last`, `focal_mode` (`unknown`, `approximate`, `known`), `focal` (mm), `haperture` (mm), `min_length` (8), `threshold` (px, 0 = automatic), `tracks`, `tracks_id`, `solve`, `scene` (below). Passes Source through; provides the solved camera to Plane3D. |
 
 3D scene nodes (the classic conventions: +Y up, cameras look down -Z, transforms scale-rotate-translate about the pivot, degrees). All take the transform params `translate`, `rotate`, `scaling` [x, y, z], `uniform_scale`, `pivot`, `rot_order`:
 
@@ -357,7 +360,7 @@ group and its contents, as in a comp.
 | TransformGeo | inputs: geo, axis. Moves the geometry coming in. |
 | Scene | any number of inputs: gathers geometry |
 | Project3D | inputs: img, cam. A material: plug it into a geometry's img input to project img through cam onto it. `crop` (true) |
-| ScanlineRender | inputs: bg, obj/scn, cam. `antialiasing` (`none`, `low`, `medium`, `high`), `filter` (`impulse`, `bilinear`, `trilinear`), `z_channel` (true: depth.Z = 1 / distance), `motion_vectors` (forward.u/v, backward.u/v: pixels to where each surface is a frame later / earlier), `motionblur` (samples across the shutter, 0 = off), `shutter` (frames, 0.5), `shutter_offset` (`centred`, `start`, `end`) |
+| SceneRender | inputs: bg, obj/scn, cam. `antialiasing` (`none`, `low`, `medium`, `high`), `filter` (`impulse`, `bilinear`, `trilinear`), `z_channel` (true: depth.Z = 1 / distance), `motion_vectors` (forward.u/v, backward.u/v: pixels to where each surface is a frame later / earlier), `motionblur` (samples across the shutter, 0 = off), `shutter` (frames, 0.5), `shutter_offset` (`centred`, `start`, `end`) |
 | BlenderRender | inputs: cam, scn. Renders with Blender 4.2+ (below). `blender` (the executable; empty = `WELDER_BLENDER`, then the newest install found), `file` (a .blend; optional), `engine` (`cycles`, `eevee`, `workbench`, `file`), `device` (`auto`, `gpu`, `cpu`), `samples` (64), `denoise`, `transparent`, `camera` (`input`, `file`: the .blend's camera), `geometry` (`visible`, `shadow catcher`, `holdout`), `shader` (`principled`, `emission`), `pass_depth` (true), `pass_normal`, `pass_vector`, `pass_position`, `pass_mist`, `pass_diffuse`, `pass_glossy`, `pass_transmission`, `pass_emission`, `pass_environment`, `pass_ao`, `pass_shadow`, `pass_cryptomatte`, `frame_offset` (Blender frame = Welder frame + offset), `frames_ahead` (8: frames per Blender launch), `python` (run in Blender after the scene is set up; `bpy`, `scene`, `job`) |
 
 | ReadSplat | inputs: axis. `file` (Gaussian splat `.ply`, INRIA layout; point-cloud `.ply` files load as small splats), plus the transform params |

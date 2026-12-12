@@ -37,33 +37,33 @@
 - [x] Proxy / render scale, disk cache (content-keyed viewer frames), cost-aware tile cache
 
 ## Phase 3 — production
-- [x] Keyers: ScreenKeyer (Keylight-style), IBKColour + IBKGimme, ChromaKeyer, Keyer, HueKeyer, Difference, Despill; viewer colour picker
-- [x] Tracker: point tracks (NCC, sub-pixel), background tracking, match-move / stabilise, exports to Transform / CornerPin2D / roto shapes, CornerPin2D node
-- [x] Tracker corner pin and gap filling: a live corner pin from 4 or more tracks (least squares, a bad track dropped, carries on from 3 / 2 / 1 when corners are lost, lost corners shown where they're solved), CornerPin2D export through it; Fill gaps for lost frames from the tracks still tracking (or interpolated), filled frames marked and clearable, in Python and MCP too
-- [x] PlanarTracker: robust homography alignment (pyramid Lucas-Kanade, gain/bias, outlier rejection), region drawn or taken from a roto shape, surface corner pin, match-move / stabilise, exports to CornerPin2D and roto shapes, advanced-edition import
-- [ ] Tracking next: affine pattern warping, tracking roto shapes directly; HueKeyer / HueCorrect curves; Primatte-style 3D keyer
-- [x] Retiming: OFlow (variational optical flow, occlusion-aware interpolation, speed / frame curves, shutter motion blur, OFlow2 / Kronos import) and RIFE (neural frame interpolation through ncnn, Vulkan GPU or CPU)
-- [ ] Retiming next: vector output (motion vectors as channels), VectorBlur, user-drawn background / foreground mattes for OFlow
+- [x] Keyers: ScreenKeyer (colour-difference keyer), PlateExtend + EdgeKey, ChromaKeyer, Keyer, HueKeyer, Difference, Despill; viewer colour picker
+- [x] Tracker: point tracks (NCC, sub-pixel), background tracking, match-move / stabilise, exports to Transform / FourPoint / roto shapes, FourPoint node
+- [x] Tracker corner pin and gap filling: a live corner pin from 4 or more tracks (least squares, a bad track dropped, carries on from 3 / 2 / 1 when corners are lost, lost corners shown where they're solved), FourPoint export through it; Fill gaps for lost frames from the tracks still tracking (or interpolated), filled frames marked and clearable, in Python and MCP too
+- [x] PlanarTracker: robust homography alignment (pyramid Lucas-Kanade, gain/bias, outlier rejection), region drawn or taken from a roto shape, surface corner pin, match-move / stabilise, exports to FourPoint and roto shapes, advanced-edition import
+- [ ] Tracking next: affine pattern warping, tracking roto shapes directly; HueKeyer / HueCorrect curves; 3D colour-space keyer
+- [x] Retiming: FlowRetime (variational optical flow, occlusion-aware interpolation, speed / frame curves, shutter motion blur, optical-flow retime import) and RIFE (neural frame interpolation through ncnn, Vulkan GPU or CPU)
+- [ ] Retiming next: vector output (motion vectors as channels), VectorBlur, user-drawn background / foreground mattes for FlowRetime
 - [x] Creative: Noise (19 types, fractal / warped / animated / looping), Ramp, GradientMap with a gradient editor and presets, HueShift, Twirl, Kaleidoscope, Polar, Mirror, IDistort, Displace, ChromaticAberration, Glow, TimeEcho
 - [ ] Creative next: feedback (recursive) loops, a reaction-diffusion / flow-field generator, noise as a 3D texture on geometry, more gradient presets and saving your own
-- [x] CG passes: VectorBlur, ZDefocus / Defocus (bokeh shapes, focus picking), Cryptomatte keyer with viewer picking, ScanlineRender motion blur and motion vectors
+- [x] CG passes: VectorBlur, DepthDefocus / Defocus (bokeh shapes, focus picking), Cryptomatte keyer with viewer picking, SceneRender motion blur and motion vectors
 - [x] .nk panel parity: Read (frame modes, loop / bounce, missing frames, proxy, premultiplied, auto alpha, Metadata tab), Transform (every classic filter with downscale footprint, clamp, black outside, skew X / Y, motion blur with shutter), Reformat (to box, turn, pbb), Merge / Copy layers, Grade reverse, (un)premult by, the Node tab (label, lifetime, hide input)
 - [ ] Next: Cryptomatte preview in the viewer's overlay
 - [ ] GPU rendering (OFX GPU suites; native nodes in compute shaders)
-- [x] Camera tracking: CameraTracker (automatic KLT feature tracks, masks, structure-from-motion solve with bundle adjustment and focal-length solve, error display, ground plane / origin / scale), Camera and Card3D nodes, exports to Camera nodes, cards on tracked points, .nk, .chan and Blender
+- [x] Camera tracking: CameraTracker (automatic KLT feature tracks, masks, structure-from-motion solve with bundle adjustment and focal-length solve, error display, ground plane / origin / scale), Camera and Plane3D nodes, exports to Camera nodes, cards on tracked points, .nk, .chan and Blender
 - [x] Lens distortion: solved jointly with the camera (k1 / k2), LensDistortion undistort / redistort and ST map output, STMap
 - [ ] Camera tracking next: varying focal length (zooms), nodal pans (tripod solve), user tracks and survey points, tangential / anamorphic distortion models
-- [x] 3D: Axis, Card, Cube, Sphere, Cylinder, ReadGeo (OBJ), TransformGeo, Scene, Project3D, ScanlineRender (antialiased, mipmapped, depth); a 3D Viewer with Maya's navigation, selection, move / rotate / scale manipulators and keying; persp / top / front / side / camera views
-- [x] Viewer handles: Transform jack, Position, CornerPin2D corners; 3D manipulators over a ScanlineRender in 2D
-- [ ] 3D next: lights and shading, ReadGeo for FBX / Alembic, motion blur in ScanlineRender, point-cloud geometry, snapping, a camera's view with the plate behind it
+- [x] 3D: Axis, Card, Cube, Sphere, Cylinder, ReadGeo (OBJ), TransformGeo, Scene, Project3D, SceneRender (antialiased, mipmapped, depth); a 3D Viewer with Maya's navigation, selection, move / rotate / scale manipulators and keying; persp / top / front / side / camera views
+- [x] Viewer handles: Transform jack, Position, FourPoint corners; 3D manipulators over a SceneRender in 2D
+- [ ] 3D next: lights and shading, ReadGeo for FBX / Alembic, motion blur in SceneRender, point-cloud geometry, snapping, a camera's view with the plate behind it
 - [x] AI nodes on an ML worker (Python, the user's GPU): AlphaGen and LTX-2.5 IC-LoRAs, GaussianSplat training with joint camera refinement, Reconstruct (MapAnything feed-forward cameras / depth / points), NeRF with BARF-style camera optimisation; ReadSplat / SplatRender; in-panel model downloads
 - [x] BlenderRender: Cycles / EEVEE renders through the Welder camera with Welder geometry (visible, shadow catcher, holdout; textures and Project3D projections), cached frames, passes as channels
 - [ ] Blender next: lights and cameras from Welder 3D lights, Alembic / USD exchange, render on another machine
-- [ ] AI next: LTX text / image to video, splats in ScanlineRender (with geometry), splat editing (crop boxes), remote workers
+- [ ] AI next: LTX text / image to video, splats in SceneRender (with geometry), splat editing (crop boxes), remote workers
 - [x] Deep compositing, part 1: deep samples through the graph (any flat node sees them flattened), DeepRead (deep scanline / tiled EXR), DeepToImage, deep EXR writing (Write with deep on; DeepWrite in 0.2.6)
 - [x] Deep compositing, part 2: DeepMerge (combine / plus / holdout; volumes split where they overlap), DeepHoldout, DeepFromImage, DeepRecolor, DeepGrade, DeepColorCorrect, DeepTransform, DeepCrop, DeepReformat
-- [x] Deep compositing, part 3: ScanlineRender as a deep source (every surface per pixel), DeepSample, DeepToPoints in the 3D viewer, deep samples from Python (`deep_samples`) and MCP (`sample_deep`)
-- [x] Deep compositing, part 4: flatten and DeepMerge on the GPU (CPU fallback), deep-aware ZDefocus, deep samples under the viewer cursor
+- [x] Deep compositing, part 3: SceneRender as a deep source (every surface per pixel), DeepSample, DeepToPoints in the 3D viewer, deep samples from Python (`deep_samples`) and MCP (`sample_deep`)
+- [x] Deep compositing, part 4: flatten and DeepMerge on the GPU (CPU fallback), deep-aware DepthDefocus, deep samples under the viewer cursor
 - [ ] OFX: overlays/interacts, parametric params, 8/16-bit plugins
 - [ ] .nk importer: more nodes, TCL beyond [frame] / [value]; pixel-diff test suite against the original renders
 - [ ] Windows/macOS builds and CI

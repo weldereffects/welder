@@ -2163,7 +2163,7 @@ bool whenOk(const Node* n, const NodeDef& def, const KnobDef& k) {
     return true;
 }
 
-// OFlow / RIFE: the input range (automatic unless set), the resulting output
+// FlowRetime / RIFE: the input range (automatic unless set), the resulting output
 // range, and for RIFE the device and models.
 void retimeInfo(Ctx& c) {
     Node* n = c.node;
@@ -2966,7 +2966,7 @@ void infoKnob(Ctx& c, const KnobDef& k) {
             if (l->type != "ReferenceLink") break;
             l = l->input(1);
         }
-        if (chain.empty()) ImGui::TextColored(ImVec4(1, .8f, .4f, 1), "Connect a Tracker, CornerPin2D, Transform... to the link input");
+        if (chain.empty()) ImGui::TextColored(ImVec4(1, .8f, .4f, 1), "Connect a Tracker, FourPoint, Transform... to the link input");
         else if (!l || l->type == "ReferenceLink") ImGui::TextColored(ImVec4(1, .8f, .4f, 1), "%s  (nothing at the end)", chain.c_str());
         else ImGui::TextColored(ImVec4(0.55f, 0.85f, 0.5f, 1), "%s", chain.c_str());
         return;
@@ -3850,7 +3850,7 @@ static void nodePanelBody(App& app, UiState& ui, Node* n, bool* keepOpen) {
         drawShufflePanel(app, ui, n);
         for (const char* k : {"mapping", "in1", "in2", "in1_input", "in2_input", "out1", "out2", "new_layers"}) shown.insert(k);
     } else if (def) {
-        if (n->type == "OFlow" || n->type == "RIFE") {
+        if (n->type == "FlowRetime" || n->type == "RIFE") {
             retimeInfo(c);
             shown.insert("input_first");
             shown.insert("input_last");
@@ -3882,7 +3882,7 @@ static void nodePanelBody(App& app, UiState& ui, Node* n, bool* keepOpen) {
             drawMLPanel(app, ui, n);
             shown.insert("ml");
         }
-        if (n->type == "ZDefocus") {
+        if (n->type == "DepthDefocus") {
             ImGui::Separator();
             modeButton("pick focus", "focus", "Click what should be sharp in the viewer: sets the focus plane from its depth.");
         }

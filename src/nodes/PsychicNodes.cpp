@@ -1,7 +1,7 @@
 // Psychic Rendering: motion-coupled looks that grow out of the plate instead of sitting on it.
 //   FlowBreath   surfaces breathe: the image is pushed around by curl noise (swirls that neither
 //                bunch up nor tear), the noise rides along with the plate's motion (vectors from
-//                VectorGenerator) so the ripples stick to moving surfaces, and the push is
+//                MotionVectors) so the ripples stick to moving surfaces, and the push is
 //                strongest on textured areas (foliage, bark, fabric) while flat ones (sky) hold
 //   FractalFold  kaleidoscopic geometry folded out of the plate's own texture: recursive polar
 //                folds (a KIFS) around a centre or on a grid of tiles, mixed back in where the

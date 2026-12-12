@@ -1,4 +1,4 @@
-// OFlow retiming a big scan sequence at full resolution: the time per output frame with one engine
+// FlowRetime retiming a big scan sequence at full resolution: the time per output frame with one engine
 // (as a Write renders) and with several engines at once (as viewer playback reads ahead).
 // tests/oflow_bench [engines] [frames] [speed]. Writes a short 4608x3164 EXR sequence to the temp
 // folder first (a texture drifting a few pixels a frame).
@@ -63,7 +63,7 @@ int main(int argc, char** argv) {
     c->firstFrame = 1001;
     c->lastFrame = 1001 + frames - 1;
     Node* rd = c->addNode("Read", "Read1", json{{"file", (dir / "scan.####.exr").string()}, {"first", 1001}, {"last", 1001 + src - 1}});
-    Node* of = c->addNode("OFlow", "OFlow1", json{{"speed", speed}});
+    Node* of = c->addNode("FlowRetime", "OFlow1", json{{"speed", speed}});
     c->setInput(of, 0, rd);
     const int hw = (int)std::max(1u, std::thread::hardware_concurrency());
     std::vector<std::unique_ptr<Engine>> es;

@@ -10,7 +10,7 @@
 // affects it, so a frame renders once. Asking for a frame starts Blender on it
 // and the next few (frames_ahead) in one process; the node waits only for the
 // frame it needs. Passes come back as Welder channels:
-//   Combined -> R G B A        Depth -> depth.Z (1 / distance, like ScanlineRender)
+//   Combined -> R G B A        Depth -> depth.Z (1 / distance, like SceneRender)
 //   Normal -> N.X N.Y N.Z      Position -> P.X P.Y P.Z    (Welder's Y-up world)
 //   Vector -> forward.u forward.v (pixels to where the point is next frame),
 //             backward.u backward.v (to where it was the frame before)

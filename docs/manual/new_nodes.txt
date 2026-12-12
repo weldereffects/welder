@@ -7,7 +7,7 @@ AppendClip
 Bilateral
 BlackOutside
 Blend
-BumpBoss
+BumpLight
 CMSTestPattern
 CameraShake
 CardTransform
@@ -53,7 +53,7 @@ MatchGrade
 Matrix
 Median
 MergeExpression
-MinColor
+MatchMin
 MotionBlur
 MotionBlur2D
 NoTimeBlur
@@ -70,7 +70,7 @@ SoftClip
 Soften
 Sparkles
 SphericalTransform
-TVIScale
+SmartUpscale
 TemporalMedian
 Text
 Tile
@@ -82,7 +82,7 @@ Toe
 TransformMasked
 VolumeRays
 ZSlice
-KillOutline
+EdgeClean
 GlitchBlocks
 Tear
 RGBSplit

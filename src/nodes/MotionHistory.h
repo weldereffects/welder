@@ -12,7 +12,7 @@
 //     re-renders; nodes also return chainKey from Node::pastHash so the engine's own caches agree.
 // Resolution, proxy scale and format belong in `base`, so changing them starts new chains.
 //
-// Also here: motion vectors read from an image (VectorGenerator's forward / backward channels or an
+// Also here: motion vectors read from an image (MotionVectors's forward / backward channels or an
 // RG flowmap), and the earlier frames a trail reads.
 #pragma once
 

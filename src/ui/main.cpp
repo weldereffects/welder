@@ -1933,7 +1933,7 @@ int main(int argc, char** argv) {
                                     : n->type == "CameraTracker" ? ("features " + n->params.str("features", "-") + " min_length " + n->params.str("min_length", "-")).c_str()
                                                                  : "");
                     }
-                    if (n->type == "Card" || n->type == "Camera" || n->type == "Card3D")
+                    if (n->type == "Card" || n->type == "Camera" || n->type == "Plane3D")
                         std::printf("DRAG %s translate %s\n", n->name.c_str(), n->params.has("translate") ? n->params.data["translate"].dump().substr(0, 120).c_str() : "-");
                 }
         }

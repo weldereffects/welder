@@ -2,7 +2,7 @@
 // ReadGeo / PointsToMesh meshes) and point clouds, written natively (vendored Alembic, Ogawa).
 //
 // Conventions in the file: Y up, cameras look down -Z, scene units as in Welder - the Alembic
-// standard, so Maya, Nuke, Houdini and Katana read it as is and Blender's importer turns it to
+// standard, so Maya, Houdini, Katana and compositors read it as is and Blender's importer turns it to
 // Z up itself. (The 3D viewer's Z-up preference only changes how Welder draws the scene.)
 // Each item is an Xform with its shape under it ("Camera1" / "Camera1Shape"); transforms that
 // change over the frames are written per frame (uniform time sampling at the comp's fps, from

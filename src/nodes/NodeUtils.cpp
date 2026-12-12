@@ -373,7 +373,7 @@ std::optional<std::pair<double, double>> nodeFrameRange(Node* n) {
             r = r ? std::make_pair(std::min(r->first, ri->first), std::max(r->second, ri->second)) : *ri;
             if (x->disabled()) break;  // a disabled node shows input 0
         }
-        if ((x->type == "OFlow" || x->type == "RIFE") && !x->disabled()) {
+        if ((x->type == "FlowRetime" || x->type == "RIFE") && !x->disabled()) {
             // the input range the retime reads, stretched by the speed
             const Params& p = x->params;
             if (p.has("input_first") && p.has("input_last"))

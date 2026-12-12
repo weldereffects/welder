@@ -1859,7 +1859,7 @@ static void drawPreferences(App& app, UiState& ui) {
             app.saveSettings();
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("Heavy nodes (Transform, CornerPin, Blur, Defocus, optical flow and others) run on the graphics\n"
+            ImGui::SetTooltip("Heavy nodes (Transform, FourPoint, Blur, Defocus, optical flow and others) run on the graphics\n"
                               "card through Vulkan. Grade, Merge and the other per-pixel colour nodes go to the card when it\n"
                               "times faster there than on the CPU (see Viewer > Performance). Results match the CPU's.\n"
                               "Off: everything on the CPU.");

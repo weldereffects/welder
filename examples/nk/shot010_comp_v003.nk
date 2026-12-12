@@ -158,7 +158,7 @@ Merge2 {
  xpos 0
  ypos -40
 }
-OFXuk.co.thefoundry.noisereduction_v2 {
+OFXcom.example.noisereduction_v2 {
  amount 0.5
  name Denoise1
  xpos 0

@@ -1,4 +1,4 @@
-// OFlow's splat of a pair's motion to time t (nodes/Retime.cpp, fieldsAt) on the GPU. Every pixel
+// FlowRetime's splat of a pair's motion to time t (nodes/Retime.cpp, fieldsAt) on the GPU. Every pixel
 // of A and of B lands at its place at t and offers itself to the 2x2 pixels around; each target
 // keeps the lowest cost, ties going to the earlier source (pixel i of A = 2i, of B = 2i + 1), as
 // the CPU's pass in that order does. Two dispatches: the least cost (float bits, all >= 0, order as

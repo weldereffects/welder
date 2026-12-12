@@ -266,7 +266,7 @@ worker started by hand reads the model folders Welder uses from
   trained on. Replace the `<...>` parts.
 * **reference** sets what the model sees:
   * `preset`: what the preset expects.
-  * `input`: src as is, for example a depth pass from ScanlineRender, or your
+  * `input`: src as is, for example a depth pass from SceneRender, or your
     own edges or pose.
   * `depth`: made with Video Depth Anything Small, which stays steady over
     time.
@@ -373,8 +373,8 @@ worker started by hand reads the model folders Welder uses from
 ### Reconstruct
 * **Input:** src.
 * After **Reconstruct**, the node passes src through with `depth.Z`
-  (1 / distance, like ScanlineRender's) and provides the estimated camera.
-  Connect it to Card3D, Project3D or ScanlineRender like any camera.
+  (1 / distance, like SceneRender's) and provides the estimated camera.
+  Connect it to Plane3D, Project3D or SceneRender like any camera.
 * The point cloud shows in the 3D viewer.
 * **film back** sets the aperture used to turn the estimated focal length
   into millimetres.
@@ -389,7 +389,7 @@ worker started by hand reads the model folders Welder uses from
   near end of each shot, falling towards 0 far away), which is already depth.Z's sense
   (bigger = nearer). That's all DepthMix needs (leave "it holds" at 1/z).
 * **depth: metric (metres)** gives distance in metres, written as 1 / metres like
-  ScanlineRender's depth.Z, so it can sit beside a tracked 3D scene. It's trained on
+  SceneRender's depth.Z, so it can sit beside a tracked 3D scene. It's trained on
   driving and indoor scenes: treat the scale as approximate.
 * **model:** small (fast, Apache 2.0), base, large (finer edges; weights
   **CC-BY-NC-4.0, non-commercial use only**: not for paid client work without a licence
@@ -405,7 +405,7 @@ worker started by hand reads the model folders Welder uses from
 
 ### CorridorKey
 * **Inputs:** src (the green or blue screen plate) and, optionally, **hint**: a rough
-  matte, white = keep (a quick Keylight, a garbage roto, an AlphaGen). Without a hint,
+  matte, white = keep (a quick ScreenKeyer, a garbage roto, an AlphaGen). Without a hint,
   CorridorKey picks the subject itself. **Key** runs the frame range.
 * **view: keyed** is CorridorKey's despilled foreground with its matte (premultiplied
   unless you turn **premultiply** off). **plate + matte** keeps your plate and only

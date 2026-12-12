@@ -149,7 +149,7 @@ bool isTransformable(const Node* n) {
                  n->type == "ReadSplat");
 }
 bool is3D(const Node* n) {
-    return n && (isGeoFlow(n) || n->type == "Axis" || n->type == "Camera" || n->type == "ScanlineRender" ||
+    return n && (isGeoFlow(n) || n->type == "Axis" || n->type == "Camera" || n->type == "SceneRender" ||
                  n->type == "Project3D" || n->type == "ReadSplat" || n->type == "SplatRender" ||
                  n->type == "GaussianSplat" || n->type == "Reconstruct" || n->type == "NeRF" || n->type == "DeepToPoints");
 }
@@ -672,7 +672,7 @@ void collect(Node* n, double f, Engine* e, const M4& xf, std::vector<Object>& ou
         collect(n->input(0), f, e, xf * worldMatrix(n, f), out, depth + 1);
     } else if (n->type == "Scene") {
         for (Node* in : n->inputs) collect(in, f, e, xf, out, depth + 1);
-    } else if (n->type == "ScanlineRender") {
+    } else if (n->type == "SceneRender") {
         collect(n->input(1), f, e, xf, out, depth + 1);
     }
 }
@@ -701,7 +701,7 @@ SceneData viewerScene(Comp& comp, Node* n, double f, Engine* e) {
         for (Node* in : x->inputs) stack.push_back(in);
     }
     bool any = false;
-    for (Node* x : reach) any = any || is3D(x) || x->type == "CameraTracker" || x->type == "VanishingCamera" || x->type == "Card3D" || x->type == "Scene3D";
+    for (Node* x : reach) any = any || is3D(x) || x->type == "CameraTracker" || x->type == "VanishingCamera" || x->type == "Plane3D" || x->type == "Scene3D";
     if (!any) {
         reach.clear();
         for (auto& x : comp.nodes) reach.push_back(x.get());
@@ -713,7 +713,7 @@ SceneData viewerScene(Comp& comp, Node* n, double f, Engine* e) {
         if (x->type == "TransformGeo") consumed.insert(x->input(0));
         if (x->type == "Scene")
             for (Node* in : x->inputs) consumed.insert(in);
-        if (x->type == "ScanlineRender") consumed.insert(x->input(1));
+        if (x->type == "SceneRender") consumed.insert(x->input(1));
     }
     std::set<Node*> scene3dFed;  // CameraTrackers a Scene3D shows (not twice)
     for (Node* x : reach)
@@ -725,7 +725,7 @@ SceneData viewerScene(Comp& comp, Node* n, double f, Engine* e) {
             auto g = geometryOf(x, f, e);
             s.objects.insert(s.objects.end(), g.begin(), g.end());
         }
-        if (x->type == "ScanlineRender") {
+        if (x->type == "SceneRender") {
             auto g = geometryOf(x, f, e);
             s.objects.insert(s.objects.end(), g.begin(), g.end());
         }
