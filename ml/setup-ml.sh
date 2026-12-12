@@ -3,6 +3,7 @@
 #   venv        Python 3.12, PyTorch 2.8 (CUDA 12.8): LTX-2.5, Alpha Gen, MapAnything, NeRF
 #   venv-splat  Python 3.10, PyTorch 2.4 (CUDA 12.4) with gsplat's prebuilt kernels: Gaussian splats
 #   venv-corridorkey  Python 3.12, PyTorch 2.9.1 (CUDA 12.8): CorridorKey (it pins numpy < 2, transformers < 5)
+#   venv-geogen  NVIDIA only: Python 3.12, PyTorch 2.8 (CUDA 12.8) with TRELLIS.2's CUDA helpers: GeoGen
 # The PyTorch builds follow the GPU: CUDA for NVIDIA, ROCm for AMD, XPU for Intel Arc.
 # Usage: setup-ml.sh [ml home] [nvidia|amd|intel|cpu]   (default ~/.local/share/welder/ml; the GPU is found by
 # itself, the second argument or WELDER_ML_GPU picks one instead)
@@ -55,33 +56,49 @@ torchok() {  # $1 python, then the packages / index
 mkvenv() {  # $1 folder, $2 Python version; packages already there are kept
     uv venv --python "$2" --allow-existing "$MLHOME/$1" && echo portable > "$MLHOME/$1/.welder-portable"
 }
-echo "[1/6] Python 3.12 environment"
+echo "[1/7] Python 3.12 environment"
 mkvenv venv 3.12
 PY="$MLHOME/venv/bin/python"
-echo "[2/6] PyTorch 2.8 ($TORCHBUILD)"
+echo "[2/7] PyTorch 2.8 ($TORCHBUILD)"
 torchok "$PY" "torch==2.8.0+$TORCHBUILD" "torchvision==0.23.0+$TORCHBUILD" "torchaudio==2.8.0+$TORCHBUILD" --index-url "https://download.pytorch.org/whl/$TORCHBUILD"
-echo "[3/6] LTX-2.5 pipelines, MapAnything and the rest"
+echo "[3/7] LTX-2.5 pipelines, MapAnything and the rest"
 uv pip install --python "$PY" --no-sources -r "$HERE/requirements.txt"
 cp "$HERE/requirements.txt" "$MLHOME/requirements-installed.txt"   # Welder offers "Update ML" when a newer one differs
-echo "[4/6] Gaussian splat environment (Python 3.10, PyTorch 2.4, CUDA 12.4)"
+echo "[4/7] Gaussian splat environment (Python 3.10, PyTorch 2.4, CUDA 12.4)"
 if [ "$GPU" != nvidia ]; then
     echo "skipped: gsplat's kernels are CUDA only. GaussianSplat trains with the slower PyTorch rasteriser."
 elif mkvenv venv-splat 3.10 &&
    uv pip install --python "$MLHOME/venv-splat/bin/python" torch==2.4.0 --index-url https://download.pytorch.org/whl/cu124 &&
    uv pip install --python "$MLHOME/venv-splat/bin/python" "numpy<2" opencv-python-headless pillow ninja jaxtyping rich packaging setuptools &&
-   echo "[5/6] gsplat" &&
+   echo "[5/7] gsplat" &&
    uv pip install --python "$MLHOME/venv-splat/bin/python" --no-deps "gsplat==1.5.3+pt24cu124" --index-url https://docs.gsplat.studio/whl
 then :
 else
     echo "The Gaussian splat environment could not be set up: GaussianSplat will use the slower PyTorch rasteriser."
 fi
-echo "[6/6] CorridorKey environment (Python 3.12, PyTorch 2.9.1, $TORCHBUILD)"
+echo "[6/7] CorridorKey environment (Python 3.12, PyTorch 2.9.1, $TORCHBUILD)"
 if mkvenv venv-corridorkey 3.12 &&
    torchok "$MLHOME/venv-corridorkey/bin/python" "torch==2.9.1+$TORCHBUILD" "torchvision==0.24.1+$TORCHBUILD" --index-url "https://download.pytorch.org/whl/$TORCHBUILD" &&
    uv pip install --python "$MLHOME/venv-corridorkey/bin/python" -r "$HERE/requirements-corridorkey.txt"
 then :
 else
     echo "The CorridorKey environment could not be set up: the CorridorKey node won't run. Everything else is ready."
+fi
+echo "[7/7] GeoGen environment (Python 3.12, PyTorch 2.8, CUDA 12.8, TRELLIS.2's CUDA helpers)"
+GPY="$MLHOME/venv-geogen/bin/python"
+if [ "$GPU" != nvidia ]; then
+    echo "skipped: GeoGen (image to 3D) needs an NVIDIA GPU"
+elif ! grep -q '^flex_gemm' "$HERE/requirements-geogen-wheels-linux.txt" 2>/dev/null; then
+    echo "TRELLIS.2's CUDA helpers aren't published for this Welder yet: GeoGen won't run."
+elif mkvenv venv-geogen 3.12 &&
+   torchok "$GPY" "torch==2.8.0+cu128" "torchvision==0.23.0+cu128" --index-url https://download.pytorch.org/whl/cu128 &&
+   uv pip install --python "$GPY" -r "$HERE/requirements-geogen.txt" &&
+   uv pip install --python "$GPY" --no-deps "xformers==0.0.32.post2" &&
+   uv pip install --python "$GPY" --no-deps --require-hashes -r "$HERE/requirements-geogen-wheels-linux.txt" &&
+   "$GPY" -c "import torch, xformers, flex_gemm, cumesh, o_voxel; print('torch', torch.__version__, 'CUDA', torch.cuda.is_available())"
+then :
+else
+    echo "The GeoGen environment could not be set up: the GeoGen node won't run. Everything else is ready."
 fi
 echo ok > "$MLHOME/setup-ok.txt"
 echo "Done. Welder starts the ML worker when a node needs it."

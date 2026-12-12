@@ -141,7 +141,8 @@ M4 worldMatrix(Node* n, double f) {
 bool isGeometry(const Node* n) {
     if (!n) return false;
     const std::string& t = n->type;
-    return t == "Card" || t == "Cube" || t == "Sphere" || t == "Cylinder" || t == "ReadGeo" || t == "PointsToMesh" || t == "EditMesh";
+    return t == "Card" || t == "Cube" || t == "Sphere" || t == "Cylinder" || t == "ReadGeo" || t == "PointsToMesh" || t == "EditMesh" ||
+           t == "GeoGen";
 }
 bool isGeoFlow(const Node* n) { return n && (isGeometry(n) || n->type == "TransformGeo" || n->type == "Scene"); }
 bool isTransformable(const Node* n) {
@@ -589,10 +590,16 @@ public:
 
 std::shared_ptr<const Mesh> meshOf(Node* n, double frame, double aspect) {
     if (auto* g = dynamic_cast<GeoNode*>(n)) return g->mesh(frame, aspect);
+    if (auto* s = dynamic_cast<MeshSource*>(n)) return s->sourceMesh(frame, nullptr);
     return nullptr;
 }
 
 std::string meshStatus(Node* n, double frame) {
+    if (auto* s = dynamic_cast<MeshSource*>(n)) {
+        std::string st;
+        s->sourceMesh(frame, &st);
+        return st;
+    }
     auto* g = dynamic_cast<GeoNode*>(n);
     if (!g) return "";
     g->mesh(frame, 1.0);
@@ -664,9 +671,10 @@ void collect(Node* n, double f, Engine* e, const M4& xf, std::vector<Object>& ou
     if (isGeometry(n)) {
         Object o;
         o.node = n;
-        o.mesh = meshOf(n, f, aspectOf(n->input(0), e, n->comp, f));
+        const bool own = dynamic_cast<MeshSource*>(n) != nullptr;  // textured with its own image
+        o.mesh = own ? meshOf(n, f, 1.0) : meshOf(n, f, aspectOf(n->input(0), e, n->comp, f));
         o.xform = xf * worldMatrix(n, f);
-        o.mat = materialFor(n->input(0), f);
+        o.mat = materialFor(own ? n : n->input(0), f);
         if (o.mesh && o.mesh->triangles()) out.push_back(o);
     } else if (n->type == "TransformGeo") {
         collect(n->input(0), f, e, xf * worldMatrix(n, f), out, depth + 1);

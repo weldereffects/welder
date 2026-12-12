@@ -35,6 +35,7 @@ Expression
 Flare
 FrameBlend
 FrameRange
+GeoGen
 Glint
 GodRays
 Grain

@@ -3,6 +3,7 @@ rem Welder ML setup: the Python environments the ML worker runs in.
 rem   venv        Python 3.12, PyTorch 2.8 (CUDA 12.8): LTX-2.5, Alpha Gen, MapAnything, NeRF
 rem   venv-splat  Python 3.10, PyTorch 2.4 (CUDA 12.4) with gsplat's prebuilt kernels: Gaussian splats
 rem   venv-corridorkey  Python 3.12, PyTorch 2.9.1 (CUDA 12.8): CorridorKey (it pins numpy < 2, transformers < 5)
+rem   venv-geogen  NVIDIA only: Python 3.12, PyTorch 2.8 (CUDA 12.8) with TRELLIS.2's CUDA helpers: GeoGen
 rem   venv-directml  AMD Radeon only: Python 3.12, PyTorch 2.4.1 + torch-directml: the AI masking nodes
 rem The PyTorch builds follow the GPU: CUDA for NVIDIA, XPU for Intel Arc, DirectML for AMD Radeon (the main
 rem environment then gets PyTorch's CPU build), the CPU build when there's no GPU PyTorch can use.
@@ -100,7 +101,7 @@ set "UV_PYTHON_INSTALL_DIR=%MLHOME%\python"
 set "UV_PYTHON_PREFERENCE=only-managed"
 
 echo.
-echo [1/7] Python 3.12 environment
+echo [1/8] Python 3.12 environment
 call :venv venv 3.12
 if errorlevel 1 goto :fail
 set "PY=%MLHOME%\venv\Scripts\python.exe"
@@ -113,19 +114,19 @@ if /i "%GPUKIND%"=="cpu" set "TORCHBUILD=cpu"
 echo %GPUKIND%> "%MLHOME%\gpu.txt"
 
 echo.
-echo [2/7] PyTorch 2.8 (%TORCHBUILD%, up to 3 GB)
+echo [2/8] PyTorch 2.8 (%TORCHBUILD%, up to 3 GB)
 call :torch "%PY%" "torch==2.8.0+%TORCHBUILD% torchvision==0.23.0+%TORCHBUILD% torchaudio==2.8.0+%TORCHBUILD% --index-url https://download.pytorch.org/whl/%TORCHBUILD%"
 if errorlevel 1 goto :fail
 
 echo.
-echo [3/7] LTX-2.5 pipelines, MapAnything and the rest
+echo [3/8] LTX-2.5 pipelines, MapAnything and the rest
 call uv pip install --python "%PY%" --no-sources -r "%HERE%requirements.txt"
 if errorlevel 1 goto :fail
 rem what was installed: Welder compares it with a newer requirements.txt and offers "Update ML"
 copy /y "%HERE%requirements.txt" "%MLHOME%\requirements-installed.txt" >nul
 
 echo.
-echo [4/7] Gaussian splat environment: Python 3.10 + PyTorch 2.4 (CUDA 12.4)
+echo [4/8] Gaussian splat environment: Python 3.10 + PyTorch 2.4 (CUDA 12.4)
 if /i not "%GPUKIND%"=="nvidia" (
   echo  skipped: gsplat's kernels are CUDA only. GaussianSplat trains with the slower PyTorch rasteriser.
   goto :corridorkey
@@ -140,7 +141,7 @@ call uv pip install --python "%SPY%" "numpy<2" opencv-python-headless pillow nin
 if errorlevel 1 goto :splatfail
 
 echo.
-echo [5/7] gsplat (prebuilt CUDA kernels)
+echo [5/8] gsplat (prebuilt CUDA kernels)
 call uv pip install --python "%SPY%" --no-deps "gsplat==1.5.3+pt24cu124" --index-url https://docs.gsplat.studio/whl
 if errorlevel 1 goto :splatfail
 
@@ -158,9 +159,9 @@ echo  with a much slower PyTorch rasteriser. Everything else is ready.
 :corridorkey
 echo.
 if /i "%GPUKIND%"=="amd" (
-  echo [6/7] CorridorKey environment: Python 3.12 + PyTorch 2.4.1 with DirectML
+  echo [6/8] CorridorKey environment: Python 3.12 + PyTorch 2.4.1 with DirectML
 ) else (
-  echo [6/7] CorridorKey environment: Python 3.12 + PyTorch 2.9.1 ^(%TORCHBUILD%^)
+  echo [6/8] CorridorKey environment: Python 3.12 + PyTorch 2.9.1 ^(%TORCHBUILD%^)
 )
 call :venv venv-corridorkey 3.12
 if errorlevel 1 goto :ckfail
@@ -175,16 +176,51 @@ if errorlevel 1 goto :ckfail
 :ckreqs
 call uv pip install --python "%CPY%" -r "%HERE%requirements-corridorkey.txt"
 if errorlevel 1 goto :ckfail
-goto :directml
+goto :geogen
 
 :ckfail
 echo.
 echo  The CorridorKey environment could not be set up: the CorridorKey node won't run.
 echo  Everything else is ready. Run "Set up ML" again to retry.
 
+:geogen
+echo.
+echo [7/8] GeoGen environment: Python 3.12 + PyTorch 2.8 (CUDA 12.8) + TRELLIS.2's CUDA helpers
+if /i not "%GPUKIND%"=="nvidia" (
+  echo  skipped: GeoGen ^(image to 3D^) needs an NVIDIA GPU
+  goto :directml
+)
+call :venv venv-geogen 3.12
+if errorlevel 1 goto :ggfail
+set "GPY=%MLHOME%\venv-geogen\Scripts\python.exe"
+call :torch "%GPY%" "torch==2.8.0+cu128 torchvision==0.23.0+cu128 --index-url https://download.pytorch.org/whl/cu128"
+if errorlevel 1 goto :ggfail
+call uv pip install --python "%GPY%" -r "%HERE%requirements-geogen.txt"
+if errorlevel 1 goto :ggfail
+rem (xformers pins torch==2.8.0: --no-deps keeps the CUDA build)
+call uv pip install --python "%GPY%" --no-deps "xformers==0.0.32.post2"
+if errorlevel 1 goto :ggfail
+rem flex_gemm, cumesh and o_voxel, prebuilt by Welder's GitHub workflow, checked against their SHA-256
+findstr /b /c:"flex_gemm" "%HERE%requirements-geogen-wheels-win.txt" >nul 2>nul
+if errorlevel 1 (
+  echo  TRELLIS.2's CUDA helpers aren't published for this Welder yet: GeoGen won't run.
+  goto :directml
+)
+call uv pip install --python "%GPY%" --no-deps --require-hashes -r "%HERE%requirements-geogen-wheels-win.txt"
+if errorlevel 1 goto :ggfail
+echo Checking GeoGen's environment loads ...
+"%GPY%" -c "import sys; sys.path.insert(0, r'%HERE%.'); from strata_ml.winfix import fix_torch_openmp; fix_torch_openmp(); import torch, xformers, flex_gemm, cumesh, o_voxel; print('torch', torch.__version__, 'CUDA', torch.cuda.is_available())"
+if errorlevel 1 goto :ggfail
+goto :directml
+
+:ggfail
+echo.
+echo  The GeoGen environment could not be set up: the GeoGen node won't run.
+echo  Everything else is ready. Run "Set up ML" again to retry.
+
 :directml
 echo.
-echo [7/7] DirectML environment (AMD Radeon): Python 3.12 + PyTorch 2.4.1 + torch-directml
+echo [8/8] DirectML environment (AMD Radeon): Python 3.12 + PyTorch 2.4.1 + torch-directml
 if /i not "%GPUKIND%"=="amd" (
   echo  skipped: only needed for AMD GPUs
   goto :done

@@ -13,6 +13,8 @@
 //                  in one pass (src); a camera, depth.Z, points in the 3D view
 //   NeRF           a NeRF trained with joint camera optimisation (src, cam, mask),
 //                  rendered through any camera (render cam)
+//   GeoGen         TRELLIS.2: a textured 3D mesh from one picture (img, axis, mask);
+//                  geometry (geo::MeshSource) whose own image is its baked texture
 //
 // Running one is a two-step affair driven by the editor: the inputs are
 // written out as a job ("spec" says what), the worker runs it, and the node
@@ -137,6 +139,10 @@ struct SplineOptions {
 json trackMaskSplines(Node* n, Engine& e, const std::vector<int>& ids, int first, int last, const SplineOptions& opt,
                       std::string* why = nullptr);
 bool trackMaskMatte(Node* n, int objectId, double f, std::vector<float>& out, int& w, int& h);
+
+// GeoGen: copy the generated files (GLB, OBJ + MTL, the PNG maps) next to `path`, named after it
+// (path's extension is dropped). As generated: without the node's transform.
+bool saveGeoGenFiles(Node* n, const std::string& path, std::string* err);
 
 // Cameras (refined / estimated) a job wrote as out/cameras.json, as a camera at `frame`.
 std::optional<cam3d::Camera> cameraFromResult(const std::string& key, double frame, double haperture);

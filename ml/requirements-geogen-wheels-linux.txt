@@ -1,0 +1,3 @@
+# TRELLIS.2's compiled CUDA helpers for GeoGen's environment (linux): wheels built by
+# .github/workflows/geogen-wheels.yml and attached to a prerelease of this repository, each with its
+# SHA-256 (setup installs them with --require-hashes). Filled in once the workflow has published them.

@@ -51,6 +51,7 @@ def registry():
         "nerf_render": _lazy("nerf", "render"),
         "imagegen": _lazy("imagegen", "run"),
         "corridorkey": _lazy("corridorkey", "run"),
+        "geogen": _lazy("geogen", "run"),
     }
 
 
@@ -58,4 +59,4 @@ def core_tasks():
     """Tasks a child process (strata_ml.subtask) may run."""
     return {"splat_train": _lazy("splat", "train_core"), "corridorkey": _lazy("corridorkey", "run_core"),
             "segment": _lazy("segment", "run"), "textfind": _lazy("textfind", "run"),
-            "matte_refine": _lazy("matte_refine", "run")}
+            "matte_refine": _lazy("matte_refine", "run"), "geogen": _lazy("geogen", "run_core")}
