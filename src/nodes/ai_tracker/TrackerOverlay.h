@@ -1,0 +1,41 @@
+// The AITracker in the editor's viewer: point handles to add, select and drag, coloured by
+// visibility, and the points list in its panel.
+//
+// This file is UI code (ImGui) kept beside the node so the AI tracker sits in one folder; it is
+// built into welder_ui only (CMakeLists.txt), never into strata_core.
+//
+// Viewer (while an AITracker's properties are open):
+//   Add Point (panel) + click, or Ctrl+Alt+click   a new point here, keyed on this frame
+//   click a point / Shift+click                    select it / add it to (or take it from) the selection
+//   drag a point                                   move the selected points: x / y keyed on this frame
+//   click on the image                             select nothing; Esc: drop Add Point
+//   Delete / Backspace                             delete the selected points
+// Handles: green when seen (visibility >= 66%), amber when partly hidden, red when hidden (< 33%);
+// filled on frames with a key, a ring between keys. Each shows its name and visibility.
+#pragma once
+
+#include <string>
+
+#include "imgui.h"
+
+namespace strata {
+class Node;
+}
+
+namespace strata::ui {
+
+class App;
+struct UiState;
+struct ViewXf;
+
+Node* activeAITracker(App& app);
+void drawAITrackerViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1, const ViewXf& xf, bool hovered);
+bool aiTrackerHotkeys(App& app, UiState& ui);
+bool aiTrackerInfo(App& app, Node* n, const std::string& info);   // the panel's points list
+bool aiTrackerButton(App& app, Node* n, const std::string& action);  // the panel's ait_* buttons
+
+// (UI tests) the screen position of an image position, as last drawn; whether Add Point is armed
+ImVec2 aiTrackerTestScreen(double x, double y);
+bool aiTrackerAddArmed();
+
+}  // namespace strata::ui

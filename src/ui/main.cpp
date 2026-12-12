@@ -32,6 +32,8 @@
 #include "ScriptRunner.h"
 #include "nodes/Scene3D.h"
 #include "nodes/VanishCam.h"
+#include "nodes/ai_tracker/AITrackerNode.h"
+#include "nodes/ai_tracker/TrackerOverlay.h"
 #include "Tablet.h"
 #include "core/Crash.h"
 #include "SmokeTest.h"
@@ -1997,6 +1999,78 @@ int main(int argc, char** argv) {
                                     n->params.has("strokes") ? n->params.data["strokes"].size() : (size_t)0,
                                     n->params.has("strokes") && !n->params.data["strokes"].empty() ? n->params.data["strokes"][0]["pts"].size() : (size_t)0);
         }
+        // STRATA_TEST_AITRACKER="ax,ay,bx,by,f2,cx,cy": with an AITracker's panel open: Add Point, click at
+        // image position a (a point keyed on this frame); go to frame f2 and drag the point from a to b (a key
+        // there); Ctrl+Alt+click at c (a second point); then a third point and visibility keys set directly, so
+        // the screenshot shows every handle colour. Prints the points (tools/ai_tracker_test.sh).
+        bool aiTest = false;
+        if (const char* ta = std::getenv("STRATA_TEST_AITRACKER"); ta && *ta && !opt.screenshot.empty()) {
+            double a[7] = {0, 0, 0, 0, 0, 0, 0};
+            std::sscanf(ta, "%lf,%lf,%lf,%lf,%lf,%lf,%lf", &a[0], &a[1], &a[2], &a[3], &a[4], &a[5], &a[6]);
+            ImGuiIO& tio = ImGui::GetIO();
+            Node* an = activeAITracker(app);
+            auto at = [&](double x, double y) {
+                ImVec2 p = aiTrackerTestScreen(x, y);
+                tio.AddMousePosEvent(p.x, p.y);
+            };
+            aiTest = frameCount < 110;
+            if (an) {
+                auto dump = [&](const char* when) {
+                    std::printf("AITRACK %s frame %g armed %d points %s\n", when, app.frame, aiTrackerAddArmed() ? 1 : 0,
+                                an->params.data.value("points", json::array()).dump().c_str());
+                    std::fflush(stdout);
+                };
+                if (frameCount == 20) aiTrackerButton(app, an, "ait_add_point");
+                if (frameCount == 21) std::printf("AITRACK armed %d\n", aiTrackerAddArmed() ? 1 : 0);
+                if (frameCount == 22) at(a[0], a[1]);
+                if (frameCount == 24) tio.AddMouseButtonEvent(0, true);
+                if (frameCount == 26) tio.AddMouseButtonEvent(0, false);
+                if (frameCount == 30) dump("added");
+                if (frameCount == 32) app.frame = a[4];
+                if (frameCount == 36) at(a[0], a[1]);
+                if (frameCount == 38) tio.AddMouseButtonEvent(0, true);
+                if (frameCount > 38 && frameCount <= 46) {
+                    const double t = (frameCount - 38) / 8.0;
+                    at(a[0] + (a[2] - a[0]) * t, a[1] + (a[3] - a[1]) * t);
+                }
+                if (frameCount == 48) tio.AddMouseButtonEvent(0, false);
+                if (frameCount == 52) dump("dragged");
+                if (frameCount == 56) {
+                    at(a[5], a[6]);
+                    tio.AddKeyEvent(ImGuiMod_Ctrl, true);
+                    tio.AddKeyEvent(ImGuiMod_Alt, true);
+                }
+                if (frameCount == 58) tio.AddMouseButtonEvent(0, true);
+                if (frameCount == 60) tio.AddMouseButtonEvent(0, false);
+                if (frameCount == 62) {
+                    tio.AddKeyEvent(ImGuiMod_Ctrl, false);
+                    tio.AddKeyEvent(ImGuiMod_Alt, false);
+                    at(a[5] + 300, a[6] + 300);  // (off the handles)
+                }
+                if (frameCount == 66) dump("ctrl-alt");
+                if (frameCount == 70) {  // partly hidden / hidden, for the colours
+                    const double f = app.frame, x = (a[2] + a[5]) / 2, y = std::min(a[3], a[6]) - 120;
+                    app.edit([an, f, x, y](Comp&) {
+                        json& pts = an->params.data["points"];
+                        if (pts.size() >= 2) aitrack::keyVisibility(pts[1], f, 0.5);
+                        pts.push_back(aitrack::newPoint(pts, f, x, y));
+                        aitrack::keyVisibility(pts.back(), f, 0.1);
+                        an->paramsChanged();
+                    });
+                }
+                if (frameCount == 76 && std::getenv("STRATA_TEST_AITRACKER_CURVES"))  // the screenshot shows the Curve Editor
+                    ImGui::SetWindowFocus(ui.win("Curve Editor").c_str());
+                if (frameCount == 74) {
+                    dump("final");
+                    for (auto& p : aitrack::pointsOf(an->params.data)) {
+                        const auto s1 = aitrack::sampleAt(p, 1), s2 = aitrack::sampleAt(p, app.frame);
+                        std::printf("AITRACK sample %s f1 %.3f %.3f vis %.2f key %d | f%g %.3f %.3f vis %.2f key %d\n", p.value("name", std::string()).c_str(),
+                                    s1.x, s1.y, s1.vis, s1.keyHere ? 1 : 0, app.frame, s2.x, s2.y, s2.vis, s2.keyHere ? 1 : 0);
+                    }
+                    std::fflush(stdout);
+                }
+            }
+        }
         // STRATA_TEST_VANISH="x:x1,y1,x2,y2;z:...;o:x,y": with a VanishingCamera's panel open, for each item
         // press 1 / 2 / 3 (x / y / z) over the viewer and drag a line between the two image positions,
         // or ("o") drag the origin cross to x, y; then print the lines and the solved camera
@@ -2549,7 +2623,7 @@ int main(int argc, char** argv) {
                     scanResult = conflicts.empty() ? 0 : 3;
                     break;
                 }
-            } else if (frameCount > 8 && (settled > 4 || forceShot) && !pipeTest && !playTest && !altTest && !vclickTest && !deepHoverTest && !vdragTest && !sc3Test && !stabTest && !flowTest && !penTest && !markupTest && !vanishTest && !matchTest && !dragTest && !camTest && !swapTest && !exposeTest && !shakeTest && !alignTest && !altDragTest && !messTest && !panelDragTest && !actionsTest && !keysTest && !menuTest && !tmTest && !reTest && !pcTest && !trackTest) {
+            } else if (frameCount > 8 && (settled > 4 || forceShot) && !pipeTest && !playTest && !altTest && !vclickTest && !deepHoverTest && !vdragTest && !sc3Test && !stabTest && !flowTest && !penTest && !markupTest && !vanishTest && !aiTest && !matchTest && !dragTest && !camTest && !swapTest && !exposeTest && !shakeTest && !alignTest && !altDragTest && !messTest && !panelDragTest && !actionsTest && !keysTest && !menuTest && !tmTest && !reTest && !pcTest && !trackTest) {
                 if (std::getenv("STRATA_TEST_OPEN")) std::fprintf(stderr, "OPENTEST viewed '%s'\n", app.viewed.c_str());
                 bool ok = savePng(opt.screenshot, fbw, fbh);
                 std::printf("%s %s (%dx%d)\n", ok ? "wrote" : "failed to write", opt.screenshot.c_str(), fbw, fbh);

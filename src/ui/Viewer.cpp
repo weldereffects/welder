@@ -14,6 +14,7 @@
 
 #include "GL.h"
 #include "Panels.h"
+#include "nodes/ai_tracker/TrackerOverlay.h"
 #include "PanelKit.h"
 #include "nodes/Cryptomatte.h"
 #include "nodes/Track.h"
@@ -1327,6 +1328,10 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     if (v.overlays && activeVanishCam(app)) {
         ViewXf xf{center, v.pan, v.zoom, vpar};
         drawVanishCamViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
+    }
+    if (v.overlays && activeAITracker(app)) {
+        ViewXf xf{center, v.pan, v.zoom, vpar};
+        drawAITrackerViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
     }
     if (v.overlays && activeFlowField(app)) {
         ViewXf xf{center, v.pan, v.zoom, vpar};

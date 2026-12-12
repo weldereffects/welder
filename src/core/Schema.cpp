@@ -2558,6 +2558,35 @@ std::vector<NodeDef> build() {
                  "and real colour in hair, motion blur and glass. Optional hint input: a rough matte. Downloaded from Corridor Digital "
                  "under its own licence (CorridorKey is free to use on commercial work; not for resale). Needs a GPU: an NVIDIA RTX 30-series "
                  "or newer works best; AMD Radeon (DirectML on Windows, ROCm on Linux) and Intel Arc run it too. Runs on the ML worker."});
+    // AITracker (nodes/ai_tracker): the points live in "points" (keyed x / y / vis curves), drawn and
+    // edited in the viewer (ui TrackerOverlay). Phase 1: the knobs are stored; the model comes later.
+    d.push_back({"AITracker", "AI",
+                 {InfoRow("aitracker_points", "points"),
+                  Div("Tracking"),
+                  Btn("ait_track_backward", "Track Backward", "Track the selected points (all, if none are selected) back to the start"),
+                  Same(Btn("ait_track_both", "Track Both Ways", "Track the selected points from this frame to both ends of the shot"), true),
+                  Same(Btn("ait_track_forward", "Track Forward", "Track the selected points on to the end"), true),
+                  Btn("ait_add_point", "Add Point", "Then click in the viewer to place a point (Ctrl+Alt+click places one any time)"),
+                  Same(Btn("ait_clear_points", "Clear Points", "Remove every point and its keys"), true),
+                  Div("Mode & Quality"),
+                  Tip(C("quality", "Quality", "Fast 256", {"Fast 256", "High 512"}),
+                      "The size the frame is looked at: 256 is quick, 512 follows small or fine detail better"),
+                  Tip(C("when_hidden", "When Hidden", "Keep Tracking", {"Keep Tracking", "Pause"}),
+                      "While a point is hidden: carry on estimating where it is, or hold it until it shows again"),
+                  Tip(B("neural_refine", "Neural Refine", true), "A second, finer pass on each point (slower, steadier)"),
+                  Tip(B("track_scale", "Track Scale", false), "Also follow how big the feature gets (for Output: MatchMove / Stabilize)"),
+                  F("smooth", "Smooth", 0, 0, 1, "Smooth the tracked paths: 0 keeps every wobble, 1 is the steadiest"),
+                  Div("AI Targeting"),
+                  Tip(S("ai_target", "AI Target", ""), "What to follow, in words (\"the left headlight\"); empty: the points as placed"),
+                  Tip(C("ai_guide", "AI Guide", "Off", {"Off", "Re-center at Cuts", "Find Start + Cuts"}),
+                      "Let the AI Target put points back on the subject after a cut, and also find it on the first frame"),
+                  Div("Output"),
+                  Tip(C("output", "Output", "None", {"None", "MatchMove", "Stabilize"}),
+                      "What the node does to the image. None passes it through untouched (phase 1: always)")},
+                 "Tracks points with an image model (phase 1: place, select and drag points, keyed per frame; the tracking itself "
+                 "comes next). Each point's x, y and visibility are keyed curves in the Curve Editor. Add Point, then click in the "
+                 "viewer (or Ctrl+Alt+click); drag a point to key it on this frame. Handles are green when seen, amber when partly "
+                 "hidden, red when hidden. The image passes through untouched."});
     d.push_back({"TrackMask", "AI",
                  frames({InfoRow("trackmask", ""),
                          Btn("trackmask_clear_frame", "Clear this frame", "Remove the active object's clicks and box on this frame"),
