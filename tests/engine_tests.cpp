@@ -4441,6 +4441,40 @@ int main(int argc, char** argv) {
         CHECK_NEAR(px(img, 30, 20, "B"), 0.5, 1e-4);
     });
 
+    test("blur: frame edges extend by default, black on request (#200)", [] {
+        for (double size : {6.0, 60.0}) {  // full resolution and the reduced-resolution path
+            auto c = comp(json::array({
+                {{"name", "K"}, {"type", "Constant"}, {"params", {{"color", {0.5, 0.5, 0.5, 1}}}}},
+                {{"name", "B"}, {"type", "Blur"}, {"inputs", {"K"}}, {"params", {{"size", {size, size}}}}},
+                {{"name", "D"}, {"type", "Blur"}, {"inputs", {"K"}}, {"params", {{"size", {size, size}}, {"edges", "black"}}}},
+            }));
+            auto img = render(*c, "B");
+            CHECK_NEAR(px(img, 0, 0, "R"), 0.5, 1e-3);  // a flat picture stays flat, at the edge too
+            CHECK_NEAR(px(img, 63, 20, "A"), 1.0, 1e-3);
+            auto blk = render(*c, "D");
+            CHECK(px(blk, 0, 0, "R") < 0.4);  // the old look: the border falls off to black
+        }
+    });
+
+    test("color correct: channels, alpha on its own (#199)", [] {
+        auto c = comp(json::array({
+            {{"name", "K"}, {"type", "Constant"}, {"params", {{"color", {0.25, 0.25, 0.25, 0.5}}}}},
+            {{"name", "C"}, {"type", "ColorCorrect"}, {"inputs", {"K"}}, {"params", {{"gain", {2, 2, 2, 2}}}}},
+            {{"name", "A"}, {"type", "ColorCorrect"}, {"inputs", {"K"}}, {"params", {{"gain", {2, 2, 2, 2}}, {"channels", "alpha"}}}},
+            {{"name", "R"}, {"type", "ColorCorrect"}, {"inputs", {"K"}}, {"params", {{"gain", {2, 2, 2, 2}}, {"channels", {"R"}}}}},
+        }));
+        auto img = render(*c, "C");  // the default: colour only, as before
+        CHECK_NEAR(px(img, 5, 5, "R"), 0.5, 1e-4);
+        CHECK_NEAR(px(img, 5, 5, "A"), 0.5, 1e-4);
+        img = render(*c, "A");
+        CHECK_NEAR(px(img, 5, 5, "R"), 0.25, 1e-4);
+        CHECK_NEAR(px(img, 5, 5, "A"), 1.0, 1e-4);
+        img = render(*c, "R");
+        CHECK_NEAR(px(img, 5, 5, "R"), 0.5, 1e-4);
+        CHECK_NEAR(px(img, 5, 5, "G"), 0.25, 1e-4);
+        CHECK_NEAR(px(img, 5, 5, "A"), 0.5, 1e-4);
+    });
+
     test("lookup curves: cusp and flat points (#166)", [] {
         // smooth: a plateau's edges overshoot; flat: they don't; cusp: straight to the neighbours
         const json pts = json::array({json::array({0, 0}), json::array({0.3, 1}), json::array({0.7, 1}), json::array({1, 0})});

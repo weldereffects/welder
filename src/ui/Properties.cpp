@@ -1668,16 +1668,28 @@ void channelsKnob(Ctx& c, const KnobDef& k, float avail) {
     };
     // the layer menu
     const float menuW = std::min(avail * 0.4f, std::round(ImGui::GetFontSize() * 11));
-    if (kit::beginCombo("##layer", layer.c_str(), menuW)) {
-        std::vector<std::string> opts = abRow ? std::vector<std::string>{"rgba"} : std::vector<std::string>{"none", "all", "rgba"};
+    // "rgb" and "alpha" are picks of the rgba boxes (#199): the menu names them when exactly
+    // those boxes are on, and the boxes stay so they can still be changed one by one
+    std::string shown = layer;
+    if (!abRow && layer == "rgba") {
+        if (on == std::set<std::string>{"R", "G", "B"}) shown = "rgb";
+        else if (on == std::set<std::string>{"A"}) shown = "alpha";
+    }
+    if (kit::beginCombo("##layer", shown.c_str(), menuW)) {
+        std::vector<std::string> opts =
+            abRow ? std::vector<std::string>{"rgba"} : std::vector<std::string>{"none", "all", "rgba", "rgb", "alpha"};
         for (auto& l : layers)
             if (std::find(opts.begin(), opts.end(), l) == opts.end()) opts.push_back(l);
         if (std::find(opts.begin(), opts.end(), layer) == opts.end()) opts.push_back(layer);
         for (auto& o : opts)
-            if (ImGui::Selectable(o.c_str(), o == layer)) {
-                std::set<std::string> all;
-                for (auto& ch : layerChannels(o)) all.insert(ch);
-                store(o, all);
+            if (ImGui::Selectable(o.c_str(), o == shown)) {
+                if (o == "rgb") store("rgba", {"R", "G", "B"});
+                else if (o == "alpha") store("rgba", {"A"});
+                else {
+                    std::set<std::string> all;
+                    for (auto& ch : layerChannels(o)) all.insert(ch);
+                    store(o, all);
+                }
             }
         ImGui::EndCombo();
     }

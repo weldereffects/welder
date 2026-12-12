@@ -271,11 +271,17 @@ protected:
     // With `clampEdges`, pixels outside the input's bbox repeat its nearest edge
     // pixel instead of reading as black, so the frame edge isn't treated as a
     // hard edge (Sharpen would otherwise draw a bright rim round the frame).
+    // With Edges::Frame (Blur's "extend", #200) only the frame edge repeats: outside the format, or
+    // the bbox where it reaches past the format; inside the frame, black stays black.
+    enum class Edges { Black, Bbox, Frame };
     ImagePtr blurInto(RenderArgs& a, Image& out, std::vector<int>& idx, const std::string& defSel = "all",
-                      bool clampEdges = false) {
+                      Edges clampEdges = Edges::Black) {
         BlurPlan p = plan(a.frame, a.engine.scale());
         const Box& R = a.region;
-        Box valid = clampEdges ? a.engine.dod(input(0), a.frame) : Box();
+        Box valid;
+        if (clampEdges == Edges::Bbox) valid = a.engine.dod(input(0), a.frame);
+        else if (clampEdges == Edges::Frame)  // the format, or past it where the picture has overscan
+            valid = nodeFormat(a.engine, this, input(0), a.frame).box().unite(a.engine.dod(input(0), a.frame));
         auto clamp = [&](ImagePtr src) { return valid.empty() ? src : edgeClamped(src, valid); };
         if (p.f == 1) {
             ImagePtr src = clamp(a.fetch(input(0), R.pad(p.bx.radius, p.by.radius)));
@@ -346,7 +352,9 @@ public:
     }
     void render(RenderArgs& a, Image& out) override {
         std::vector<int> idx;
-        ImagePtr src = blurInto(a, out, idx);
+        // extend only with crop on: uncropped, the blur spreads out past the frame and fades as it always did
+        const bool extend = params.flag("crop", true) && params.str("edges", "extend") != "black";
+        ImagePtr src = blurInto(a, out, idx, "all", extend ? Edges::Frame : Edges::Black);
         MaskMix mm = MaskMix::setup(a, this, 1);
         if (!mm.active()) return;
         for (int y = out.bounds.y1; y < out.bounds.y2; ++y)
@@ -363,7 +371,7 @@ class SharpenNode : public BlurBase {
 public:
     void render(RenderArgs& a, Image& out) override {
         std::vector<int> idx;
-        ImagePtr src = blurInto(a, out, idx, "rgb", true);
+        ImagePtr src = blurInto(a, out, idx, "rgb", Edges::Bbox);
         float amount = (float)params.num("amount", a.frame, 1.0);
         MaskMix mm = MaskMix::setup(a, this, 1);
         for (int y = out.bounds.y1; y < out.bounds.y2; ++y)

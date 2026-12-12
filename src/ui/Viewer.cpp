@@ -224,6 +224,10 @@ std::shared_ptr<const color::GpuShader> viewerTransform(App& app) {
     return sh;
 }
 
+// How far the gain goes either way, in stops (#198: depth passes run to the thousands, 2^-30 brings
+// 10^9 down to about 1).
+static constexpr float kMaxStops = 30.0f;
+
 // The two-row toolbar's second row (Look::viewerRows): gain (f/stop) with step arrows, gamma and
 // saturation, each a value field and a slider, sharing `width`; then a reset.
 template <class Drag>
@@ -242,14 +246,14 @@ static void displaySliders(ViewerState& v, float width, Drag resettingDrag) {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("One stop darker");
     ImGui::SameLine(0, 2);
     ImGui::SetNextItemWidth(field);
-    resettingDrag("##fstop", &v.fstop, 0.05f, -10.0f, 10.0f, v.fstop == 0 ? "0" : "%+.1f", 0.0f);
+    resettingDrag("##fstop", &v.fstop, 0.05f, -kMaxStops, kMaxStops, v.fstop == 0 ? "0" : "%+.1f", 0.0f);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Gain in stops (double-click: 0, Ctrl+click: type a value)");
     ImGui::SameLine(0, 2);
     if (ImGui::ArrowButton("##fup", ImGuiDir_Right)) v.fstop = std::ceil(v.fstop - 0.001f) + (std::fabs(v.fstop - std::round(v.fstop)) < 0.001f ? 1 : 0);
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("One stop brighter");
     ImGui::SameLine(0, 4);
     double d = v.fstop;
-    if (kit::tickSlider("##fstop_s", &d, -6, 6, sw)) v.fstop = (float)d;
+    if (kit::tickSlider("##fstop_s", &d, -12, 12, sw)) v.fstop = (float)d;
     ImGui::SameLine(0, 14);
     ImGui::TextDisabled("gamma");
     ImGui::SameLine(0, 4);
@@ -709,7 +713,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
             ImGui::TextDisabled(" f/stop");
             ImGui::SameLine(0, 4);
             ImGui::SetNextItemWidth(52.0f * theme().uiScale);
-            resettingDrag("##fstop", &v.fstop, 0.05f, -10.0f, 10.0f, v.fstop == 0 ? "0" : "%+.1f", 0.0f);
+            resettingDrag("##fstop", &v.fstop, 0.05f, -kMaxStops, kMaxStops, v.fstop == 0 ? "0" : "%+.1f", 0.0f);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Exposure in stops (double-click: 0, Ctrl+click: type a value)");
             ImGui::SameLine(0, 8);
             ImGui::TextDisabled("gamma");
@@ -1392,7 +1396,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
         ImGui::TextDisabled("Viewer settings");
         ImGui::Separator();
         ImGui::SetNextItemWidth(160.0f * theme().uiScale);
-        ImGui::SliderFloat("f/stop", &v.fstop, -6.0f, 6.0f, "%.1f");
+        ImGui::SliderFloat("f/stop", &v.fstop, -12.0f, 12.0f, "%.1f");
         ImGui::SetNextItemWidth(160.0f * theme().uiScale);
         ImGui::SliderFloat("gamma", &v.gamma, 0.2f, 4.0f, "%.2f");
         ImGui::SetNextItemWidth(160.0f * theme().uiScale);

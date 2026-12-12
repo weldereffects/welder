@@ -1541,6 +1541,7 @@ std::vector<NodeDef> build() {
             auto rr = ccRange(r);
             k.insert(k.end(), rr.begin(), rr.end());
         }
+        k.insert(k.begin(), Ch("channels", "channels", "rgb"));
         d.push_back({"ColorCorrect", "Color", colorMask(k), ""});
     }
     d.push_back({"Saturation", "Color",
@@ -1783,6 +1784,10 @@ std::vector<NodeDef> build() {
                  withMask({Ch("channels", "channels", "all"), Split(XY("size", "size", json::array({0, 0}), 0, 100)),
                            Width(C("filter", "filter", "gaussian", {"box", "triangle", "quadratic", "gaussian"}), 100),
                            F("quality", "quality", 15, 0, 100, "Blurs larger than this many pixels are computed at reduced resolution (faster). 0 = always full resolution."),
+                           Width(Tip(C("edges", "frame edges", "extend", {"extend", "black"}),
+                                     "extend: the edge pixels carry on past the frame, so the picture's border doesn't darken "
+                                     "(with crop to format on). black: outside the frame counts as black."),
+                                 100),
                            B("crop", "crop to format", true)}),
                  ""});
     d.push_back({"Sharpen", "Filter",
