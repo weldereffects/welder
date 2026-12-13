@@ -470,6 +470,21 @@ worker started by hand reads the model folders Welder uses from
   It also fetches ONNX Runtime 1.32 (the CUDA build when the worker's PyTorch has CUDA)
   into `<ML home>/onnxruntime/lib`. CUDA's own libraries (cuDNN, cuBLAS) come from the
   worker's PyTorch. By hand: see `PUT_FILES_HERE.txt` in the model's folder.
+* **Neural Refine** (on by default): where a point is clearly seen (visibility 66% or more),
+  its patch from the seed frame is matched round the model's estimate on the full-resolution
+  plate (normalized cross-correlation in a window of about 1.5 model pixels each way, with a
+  quadratic fit for the sub-pixel part), taking out the jitter of the model's 256 / 512 grid.
+  Not a second network: TAPNext++ has none. It never drifts (the seed patch never changes)
+  and keeps the model's estimate where the match isn't confident.
+* **Track Scale:** 4 more points in a tight square round each point (2.5% of the frame's long
+  side) are tracked with it, and a similarity (rotation, scale) is solved from them each frame:
+  keyed as the point's `rotate` / `scale`.
+* **Smooth:** when a track ends, a Gaussian-weighted local quadratic fit (Savitzky-Golay's idea)
+  over the keys it made, up to 6 frames each way at 1; the seed frame's keys stay.
+* **Output:** None passes the plate through untouched. MatchMove / Stabilize warp it through
+  the Transform node's code (GPU with the CPU fallback, its filters and motion blur) from the
+  reference frame: a Track Scale point's own motion; else 2+ points' similarity; else one
+  point's translation. A ReferenceLink can follow an AITracker too.
 * **Overrides:** `WELDER_ONNXRUNTIME` (ONNX Runtime's folder), `WELDER_TAPNEXT_DIR` (a
   folder with the `.onnx` files), `WELDER_ONNX_DEVICE` (`cpu` / `cuda`).
 

@@ -54,6 +54,9 @@ struct TrackRun {
     std::string label;           // "forward" / "backward" / "both ways"
     int keyed = 0;               // samples keyed so far
     bool reported = true;        // the end has been reported
+    std::vector<int> points;     // the points it tracks
+    double seed = 0, first = 0, last = 0;
+    double smoothSigma = 0;      // Smooth: run over the tracked keys when the job ends
 } gRun;
 std::unique_ptr<Engine> gTrackEngine;  // the worker's own engine (only the worker thread renders on it)
 
@@ -187,8 +190,22 @@ void drawAITrackerViewer(App& app, UiState&, ImDrawList* dl, ImVec2 p0, ImVec2 p
         dl->AddCircle(P, r, c, 0, 2.0f);                                 // between keys: a ring
         dl->AddLine(ImVec2(P.x - 3, P.y), ImVec2(P.x + 3, P.y), IM_COL32(0, 0, 0, 200), 1.0f);
         dl->AddLine(ImVec2(P.x, P.y - 3), ImVec2(P.x, P.y + 3), IM_COL32(0, 0, 0, 200), 1.0f);
+        if (s.rotScale) {  // Track Scale: the cluster's square, turned and scaled as solved
+            const double cr = aitrack::clusterRadius(W, H) * s.scale, ang = s.rotate * M_PI / 180.0;
+            ImVec2 q[4];
+            for (int k = 0; k < 4; ++k) {
+                const double t = ang + k * M_PI / 2;
+                q[k] = S(s.x + cr * std::cos(t), s.y + cr * std::sin(t));
+            }
+            dl->AddPolyline(q, 4, alpha(c, 150), ImDrawFlags_Closed, 1.0f);
+            dl->AddLine(P, q[0], alpha(c, 220), 1.5f);  // which way is "0 degrees"
+        }
         char label[160];
-        std::snprintf(label, sizeof(label), "%s  %d%%", p.value("name", std::string("point")).c_str(), (int)std::lround(s.vis * 100));
+        if (s.rotScale)
+            std::snprintf(label, sizeof(label), "%s  %d%%  %.1f deg  x%.3f", p.value("name", std::string("point")).c_str(),
+                          (int)std::lround(s.vis * 100), s.rotate, s.scale);
+        else
+            std::snprintf(label, sizeof(label), "%s  %d%%", p.value("name", std::string("point")).c_str(), (int)std::lround(s.vis * 100));
         const ImVec2 at(P.x + r + 5, P.y - 7);
         dl->AddText(ImVec2(at.x + 1, at.y + 1), IM_COL32(0, 0, 0, 200), label);
         dl->AddText(at, sel || hot ? kSelRing : c, label);
@@ -315,7 +332,10 @@ bool aiTrackerInfo(App& app, Node* n, const std::string& info) {
         }
         ImGui::SameLine();
         char row[200];
-        if (s.ok)
+        if (s.ok && s.rotScale)
+            std::snprintf(row, sizeof(row), "%s   %.1f, %.1f   %d%%   %.1f deg  x%.3f%s", p.value("name", std::string()).c_str(), s.x, s.y,
+                          (int)std::lround(s.vis * 100), s.rotate, s.scale, s.keyHere ? "   key" : "");
+        else if (s.ok)
             std::snprintf(row, sizeof(row), "%s   %.1f, %.1f   %d%%%s", p.value("name", std::string()).c_str(), s.x, s.y,
                           (int)std::lround(s.vis * 100), s.keyHere ? "   key" : "");
         else std::snprintf(row, sizeof(row), "%s   (no position)", p.value("name", std::string()).c_str());
@@ -352,7 +372,7 @@ bool aiTrackerInfo(App& app, Node* n, const std::string& info) {
         editPoints(app, name, [sel, frame](json& q) {
             for (int i : sel)
                 if (i < (int)q.size())
-                    for (const char* c : {"x", "y", "vis"})
+                    for (const char* c : {"x", "y", "vis", "rotate", "scale"})
                         if (q[i].contains(c)) aitrack::removeKey(q[i][c], frame);
         });
     }
@@ -406,6 +426,13 @@ bool startAITracking(App& app, Node* n, int dir) {
     const json& P = n->params.data;
     const int size = aitrack::qualitySize(P.value("quality", std::string("Fast 256")));
     job.pauseWhenHidden = P.value("when_hidden", std::string("Keep Tracking")) == "Pause";
+    job.refine = P.value("neural_refine", true);
+    job.trackScale = P.value("track_scale", false);
+    for (int i : job.points) {
+        const aitrack::PointSample s = aitrack::sampleAt(pts[i], seed);
+        job.seedRotate.push_back(s.rotScale ? s.rotate : 0.0);
+        job.seedScale.push_back(s.rotScale ? s.scale : 1.0);
+    }
     job.modelPath = aitrack::tapNextModelPath(size);
     if (job.modelPath.empty()) {
         app.message(name + ": the tracking model (" + aitrack::tapNextModelId(size) +
@@ -429,13 +456,19 @@ bool startAITracking(App& app, Node* n, int dir) {
     {
         const std::vector<int> idx = job.points;
         const std::vector<aitrack::Vec2> at = job.seedPx;
-        editPoints(app, name, [idx, at, seed](json& q) {
-            for (size_t k = 0; k < idx.size(); ++k)
-                if (idx[k] < (int)q.size() && !aitrack::hasKeyAt(q[idx[k]]["x"], seed)) aitrack::keyPosition(q[idx[k]], seed, at[k].x, at[k].y);
+        const std::vector<double> rot = job.seedRotate, scl = job.seedScale;
+        const bool rs = job.trackScale;
+        editPoints(app, name, [idx, at, seed, rot, scl, rs](json& q) {
+            for (size_t k = 0; k < idx.size(); ++k) {
+                if (idx[k] >= (int)q.size()) continue;
+                json& p = q[idx[k]];
+                if (!aitrack::hasKeyAt(p["x"], seed)) aitrack::keyPosition(p, seed, at[k].x, at[k].y);
+                if (rs && !(p.contains("rotate") && aitrack::hasKeyAt(p["rotate"], seed))) aitrack::keyRotateScale(p, seed, rot[k], scl[k]);
+            }
         });
     }
     App* ap = &app;
-    auto source = [ap, name, config, working, display, view](double frame, int S, std::vector<float>& rgb, std::string* err) {
+    auto source = [ap, name, config, working, display, view](double frame, int S, aitrack::FrameData& fd, std::string* err) {
         if (!gTrackEngine) {
             EngineOptions o;
             o.cacheBytes = size_t(512) << 20;
@@ -448,7 +481,8 @@ bool startAITracking(App& app, Node* n, int dir) {
             if (err) *err = "the AITracker or its input went away";
             return false;
         }
-        return aitrack::renderModelFrame(*gTrackEngine, src, frame, S, config, working, display, view, rgb, err);
+        return aitrack::renderModelFrame(*gTrackEngine, src, frame, S, config, working, display, view, fd.rgb, err,
+                                         fd.wantLuma ? &fd.luma : nullptr);
     };
     std::string err;
     if (!gRun.worker.start(job, source, {}, &err)) {
@@ -456,6 +490,9 @@ bool startAITracking(App& app, Node* n, int dir) {
         return false;
     }
     gRun.node = name, gRun.label = label, gRun.keyed = 0, gRun.reported = false;
+    gRun.points = job.points, gRun.seed = seed;
+    gRun.first = dir > 0 ? seed : job.first, gRun.last = dir < 0 ? seed : job.last;
+    gRun.smoothSigma = aitrack::smoothSigma(P.value("smooth", 0.0));
     app.message(name + ": tracking " + std::to_string(job.points.size()) + (job.points.size() == 1 ? " point " : " points ") + label +
                 " from frame " + std::to_string((int)seed) + " (Esc cancels)");
     return true;
@@ -472,6 +509,7 @@ void aiTrackerPoll(App& app) {
                 json& p = q[s.point];
                 if (s.position) aitrack::keyPosition(p, s.frame, r3(s.x), r3(s.y));
                 aitrack::keyVisibility(p, s.frame, r3(s.vis));
+                if (s.rotScale) aitrack::keyRotateScale(p, s.frame, r3(s.rotate), std::round(s.scale * 1e5) / 1e5);
             }
         });
     }
@@ -479,6 +517,14 @@ void aiTrackerPoll(App& app) {
     if (!st.running && !gRun.reported) {
         gRun.worker.join();
         gRun.reported = true;
+        if (gRun.smoothSigma > 0 && gRun.keyed > 0) {  // Smooth: over what this job keyed (the seed's keys stay)
+            const std::vector<int> idx = gRun.points;
+            const double a = gRun.first, b = gRun.last, sg = gRun.smoothSigma, seed = gRun.seed;
+            editPoints(app, gRun.node, [idx, a, b, sg, seed](json& q) {
+                for (int i : idx)
+                    if (i < (int)q.size()) aitrack::smoothPoint(q[i], a, b, sg, {seed});
+            });
+        }
         std::string m = gRun.node + ": ";
         if (!st.error.empty()) m += "tracking stopped: " + st.error;
         else if (st.cancelled) m += "tracking cancelled after " + std::to_string(st.done) + " frames (the keys so far stay)";
@@ -487,6 +533,8 @@ void aiTrackerPoll(App& app) {
             std::snprintf(b, sizeof(b), "tracked %s, %d frames on %s (%.0f ms a frame)", gRun.label.c_str(), st.done,
                           st.device.c_str(), st.msPerFrame);
             m += b;
+            if (st.refineTried > 0) m += ", refined " + std::to_string(st.refined) + " of " + std::to_string(st.refineTried) + " point positions";
+            if (gRun.smoothSigma > 0) m += ", smoothed";
         }
         if (!st.note.empty()) m += " - " + st.note;
         app.message(m);
@@ -523,6 +571,17 @@ bool aiTrackerButton(App& app, Node* n, const std::string& action) {
     if (action == "ait_track_backward" || action == "ait_track_both" || action == "ait_track_forward") {
         const int dir = action == "ait_track_forward" ? 1 : action == "ait_track_backward" ? -1 : 0;
         startAITracking(app, n, dir);
+        return true;
+    }
+    if (action == "ait_ref_here") {
+        app.checkpoint();
+        const double f = app.frame;
+        app.edit([name, f](Comp& c) {
+            if (Node* x = c.find(name)) {
+                x->params.data["reference_frame"] = f;
+                x->paramsChanged();
+            }
+        });
         return true;
     }
     if (action == "ait_cancel") {

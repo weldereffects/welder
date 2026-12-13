@@ -267,7 +267,7 @@ The OCIO nodes also take `unpremult` and `mix`.
 | STMap | inputs: src, stmap. `uv` (the stmap's channels, default `R,G`), `filter`. Each pixel takes src at (u x width, v x height) |
 | Tracker | `tracks` (below), `transform` (`none`, `match-move`, `stabilize`), `reference_frame`, `filter`, `min_score` (0.7), `pattern_update` (`keyframe`, `every frame`) |
 | PlanarTracker | `region` (polygon `[[x, y], ...]` on the reference frame), `surface` (four corner-pin corners on the reference frame), `reference_frame`, `keys` (below), `transform` (`none`, `match-move`, `stabilize`), `filter`, `min_score` (0.75) |
-| AITracker | `points` (below), `quality` (`Fast 256`, `High 512`), `when_hidden` (`Keep Tracking`, `Pause`), `neural_refine`, `track_scale`, `smooth` (0-1), `ai_target` (text), `ai_guide` (`Off`, `Re-center at Cuts`, `Find Start + Cuts`), `output` (`None`, `MatchMove`, `Stabilize`). Passes its input through untouched. Tracking keys every frame of `x`, `y` and `vis` (TAPNext++ through ONNX Runtime; `neural_refine`, `track_scale`, `smooth`, `ai_target`, `ai_guide` and `output` are stored but not used yet) |
+| AITracker | `points` (below), `quality` (`Fast 256`, `High 512`), `when_hidden` (`Keep Tracking`, `Pause`), `neural_refine`, `track_scale`, `smooth` (0-1), `ai_target` (text), `ai_guide` (`Off`, `Re-center at Cuts`, `Find Start + Cuts`), `output` (`None`, `MatchMove`, `Stabilize`). `reference_frame`, `filter`, `black_outside`, `motionblur`, `shutter`, `shutteroffset` (as Transform). Output `None` passes its input through untouched; `MatchMove` / `Stabilize` transform it from the points (a point with `rotate` / `scale`: its own motion; 2+ points: their similarity; 1 point: its translation). Tracking keys every frame of `x`, `y`, `vis` (and `rotate` / `scale` with `track_scale`) through TAPNext++ in ONNX Runtime; `ai_target` and `ai_guide` are stored but not used yet |
 
 A Tracker track:
 
@@ -286,8 +286,9 @@ scale (about their centroid) from the tracks with `R` / `S` on; `stabilize` is
 its inverse.
 
 An AITracker point (x / y in full-resolution pixels, y up, as Tracker tracks;
-`vis` is its visibility, 1 seen to 0 hidden). Each is an ordinary animated
-value, so the Curve Editor and Dope Sheet show and edit them like any knob:
+`vis` is its visibility, 1 seen to 0 hidden; with Track Scale also `rotate`, degrees
+counter-clockwise, and `scale`, both relative to how the point was placed). Each is an
+ordinary animated value, so the Curve Editor and Dope Sheet show and edit them like any knob:
 
 ```json
 {"name": "point 1", "enabled": true,

@@ -198,7 +198,7 @@ void writeBackShapeKeys(Comp& c) {
     gShapeDirty.clear();
 }
 
-// An AITracker point's curves: param "aipt:<i>:x" / "y" / "vis" is the animated value
+// An AITracker point's curves: param "aipt:<i>:x" / "y" / "vis" / "rotate" / "scale" is the animated value
 // in the point itself (nodes/ai_tracker/AITrackerNode.h), edited in place like any knob's curve.
 bool aiPointRef(const CurveRef& r, int& index, std::string& key) {
     if (r.param.rfind("aipt:", 0) != 0) return false;
@@ -206,7 +206,7 @@ bool aiPointRef(const CurveRef& r, int& index, std::string& key) {
     if (c2 == std::string::npos) return false;
     index = std::atoi(r.param.c_str() + 5);
     key = r.param.substr(c2 + 1);
-    return key == "x" || key == "y" || key == "vis";
+    return key == "x" || key == "y" || key == "vis" || key == "rotate" || key == "scale";
 }
 json* aiPointValue(const Comp& c, const CurveRef& r) {
     int i;
@@ -296,13 +296,13 @@ std::vector<CurveRef> curvesOf(App& app, const std::string& node) {
                 v.push_back({node, "track:" + std::to_string(i) + ":x", -1});
                 v.push_back({node, "track:" + std::to_string(i) + ":y", -1});
             }
-    // an AITracker's points: x, y and visibility, under the point's name
+    // an AITracker's points: x, y, visibility (and Track Scale's rotate / scale), under the point's name
     if (n->type == aitrack::kType)
         for (int i = 0; i < (int)aitrack::pointsOf(n->params.data).size(); ++i) {
             const json& p = n->params.data["points"][i];
             if (!p.is_object()) continue;
             const std::string nm = p.value("name", std::string("point ") + std::to_string(i + 1));
-            for (const char* k : {"x", "y", "vis"})
+            for (const char* k : {"x", "y", "vis", "rotate", "scale"})
                 if (p.contains(k) && params::isAnimated(p[k])) {
                     const std::string param = "aipt:" + std::to_string(i) + ":" + k;
                     v.push_back({node, param, -1});
@@ -361,7 +361,12 @@ ImU32 curveColor(const CurveRef& r, int idx) {
     int ti, ta;
     if (trackCurveRef(r, ti, ta)) return ta ? IM_COL32(110, 220, 100, 255) : IM_COL32(235, 90, 80, 255);
     std::string aik;
-    if (aiPointRef(r, ti, aik)) return aik == "x" ? IM_COL32(235, 90, 80, 255) : aik == "y" ? IM_COL32(110, 220, 100, 255) : IM_COL32(230, 200, 90, 255);
+    if (aiPointRef(r, ti, aik))
+        return aik == "x"        ? IM_COL32(235, 90, 80, 255)
+               : aik == "y"      ? IM_COL32(110, 220, 100, 255)
+               : aik == "rotate" ? IM_COL32(120, 170, 255, 255)
+               : aik == "scale"  ? IM_COL32(200, 130, 240, 255)
+                                 : IM_COL32(230, 200, 90, 255);
     if (r.comp == 0) return IM_COL32(235, 90, 80, 255);
     if (r.comp == 1) return IM_COL32(110, 220, 100, 255);
     if (r.comp == 2) return IM_COL32(100, 150, 255, 255);

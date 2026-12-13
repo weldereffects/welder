@@ -5566,16 +5566,18 @@ int main(int argc, char** argv) {
             }
             std::string device() const override { return "CPU"; }
         };
-        auto source = [](double frame, int S, std::vector<float>& rgb, std::string*) {
-            rgb.assign(size_t(S) * S * 3, frame == 3 ? -1.f : 1.f);  // frame 3: the point is hidden
+        auto source = [](double frame, int S, FrameData& fd, std::string*) {
+            fd.rgb.assign(size_t(S) * S * 3, frame == 3 ? -1.f : 1.f);  // frame 3: the point is hidden
             return true;
         };
         auto factory = [](const TrackJob&, std::string*) { return std::unique_ptr<PointModel>(new Fake); };
-        auto runJob = [&](int dir, bool pause) {
+        auto runJob = [&](int dir, bool pause, bool scale = false) {
             TrackJob job;
             job.points = {0};
             job.seedPx = {{960, 540}};  // model (128, 128)
             job.seed = 5, job.first = 1, job.last = 8, job.direction = dir, job.pauseWhenHidden = pause;
+            job.trackScale = scale;
+            job.seedRotate = {10}, job.seedScale = {2};
             TrackingWorker w;
             std::string err;
             CHECK(w.start(job, source, factory, &err));
@@ -5598,14 +5600,21 @@ int main(int argc, char** argv) {
         CHECK(keep[1].vis < 0.5 && keep[1].position);  // Keep Tracking: the estimate is keyed
         auto both = runJob(0, false);
         CHECK(both.size() == 7);
+        CHECK(!both[0].rotScale);
+        // Track Scale: the 4 satellites move with the point (a pure shift): rotation and scale stay the seed's
+        auto rs = runJob(1, false, true);
+        CHECK(rs.size() == 3 && rs[0].rotScale);
+        CHECK_NEAR(rs[0].rotate, 10, 1e-9);
+        CHECK_NEAR(rs[0].scale, 2, 1e-9);
+        CHECK_NEAR(rs[0].x, 960 + 2 * 1920 / 256.0, 1e-9);
         // cancel before anything runs: no samples, cancelled
         {
             TrackingWorker w;
             TrackJob job;
             job.points = {0}, job.seedPx = {{10, 10}}, job.seed = 1, job.first = 1, job.last = 500, job.direction = 1;
-            auto slow = [](double, int S, std::vector<float>& rgb, std::string*) {
+            auto slow = [](double, int S, FrameData& fd, std::string*) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
-                rgb.assign(size_t(S) * S * 3, 0.f);
+                fd.rgb.assign(size_t(S) * S * 3, 0.f);
                 return true;
             };
             CHECK(w.start(job, slow, factory));
@@ -5615,9 +5624,172 @@ int main(int argc, char** argv) {
         }
     });
 
+    test("AITracker: similarity, smoothing and the sub-pixel polish", [] {
+        using namespace aitrack;
+        // a known similarity back from points (and the 2-point minimum)
+        Sim2 truth = Sim2::about({100, 50}, {130, 40}, 25, 1.3);
+        std::vector<Vec2> a = {{100, 50}, {150, 50}, {100, 100}, {60, 20}, {120, 70}}, b;
+        for (auto p : a) b.push_back(truth.apply(p));
+        Sim2 got;
+        CHECK(solveSimilarity(a, b, {}, true, got));
+        CHECK_NEAR(got.rotateDeg(), 25, 1e-9);
+        CHECK_NEAR(got.scale(), 1.3, 1e-9);
+        Vec2 t = got.apply({100, 50});
+        CHECK_NEAR(t.x, 130, 1e-9);
+        CHECK_NEAR(t.y, 40, 1e-9);
+        Vec2 back = got.inverse().apply(got.apply({7, -3}));
+        CHECK_NEAR(back.x, 7, 1e-9);
+        CHECK_NEAR(back.y, -3, 1e-9);
+        Sim2 comp2 = got * got.inverse();
+        CHECK_NEAR(comp2.a, 1, 1e-9);
+        CHECK_NEAR(comp2.tx, 0, 1e-9);
+        // weights: a point with weight 0 doesn't count
+        b[4] = {9999, 9999};
+        CHECK(solveSimilarity(a, b, {1, 1, 1, 1, 0}, true, got));
+        CHECK_NEAR(got.scale(), 1.3, 1e-9);
+        CHECK(!solveSimilarity({{1, 1}}, {{2, 2}}, {}, true, got));  // one point: translation only
+        CHECK_NEAR(got.tx, 1, 1e-12);
+        CHECK(clusterAround({0, 0}, 5).size() == 4 && clusterRadius(1920, 1080) == 48);
+        // smoothing: lines and parabolas come through as they are (a local quadratic), noise flattens
+        std::vector<double> tt, line, para, noisy, w;
+        uint32_t seedv = 7;
+        auto rnd = [&] { seedv = seedv * 1664525u + 1013904223u; return (seedv >> 8) / double(1 << 24) - 0.5; };
+        for (int i = 0; i < 40; ++i) {
+            tt.push_back(i), line.push_back(3 + 2 * i), para.push_back(0.1 * i * i - i), w.push_back(1);
+            noisy.push_back(5 + 2 * rnd());
+        }
+        auto sl = smoothSeries(tt, line, w, 4), sp = smoothSeries(tt, para, w, 4), sn = smoothSeries(tt, noisy, w, 4);
+        double el = 0, ep = 0, vn = 0, vs = 0;
+        for (int i = 0; i < 40; ++i) {
+            el = std::max(el, std::fabs(sl[i] - line[i])), ep = std::max(ep, std::fabs(sp[i] - para[i]));
+            vn += (noisy[i] - 5) * (noisy[i] - 5), vs += (sn[i] - 5) * (sn[i] - 5);
+        }
+        CHECK(el < 1e-6 && ep < 1e-6);
+        CHECK(vs < vn * 0.25);
+        CHECK(smoothSeries(tt, noisy, w, 0) == noisy);
+        auto un = unwrapDegrees({170, -175, -160, 175});
+        CHECK_NEAR(un[1], 185, 1e-9);
+        CHECK_NEAR(un[3], 175, 1e-9);
+        // the polish: a textured plate, the same texture moved by a fraction of a pixel; the model's
+        // estimate 3 px off; the match finds the true spot to a small fraction of a pixel
+        auto texture = [](double x, double y) {
+            return 0.5 + 0.2 * std::sin(x * 0.31 + y * 0.17) + 0.15 * std::cos(x * 0.13 - y * 0.29) + 0.1 * std::sin((x + 2 * y) * 0.07);
+        };
+        Plane seed, cur;
+        seed.w = cur.w = 200, seed.h = cur.h = 160;
+        seed.v.resize(200 * 160), cur.v.resize(200 * 160);
+        const double sx = 4.35, sy = -2.6;
+        for (int y = 0; y < 160; ++y)
+            for (int x = 0; x < 200; ++x) {
+                seed.v[y * 200 + x] = (float)texture(x + 0.5, y + 0.5);
+                cur.v[y * 200 + x] = (float)texture(x + 0.5 - sx, y + 0.5 - sy);
+            }
+        RefineOptions ro;
+        ro.patch = 10, ro.search = 6;
+        const Vec2 at{100.5, 80.25};
+        RefineResult r = refinePoint(seedPatch(seed, at, ro.patch), cur, {at.x + sx + 3, at.y + sy - 2}, ro);
+        CHECK(r.ok && r.score > 0.95);
+        CHECK(std::hypot(r.pos.x - (at.x + sx), r.pos.y - (at.y + sy)) < 0.12);
+        // a rotated, scaled plate: the warped seed patch still matches
+        for (int y = 0; y < 160; ++y)
+            for (int x = 0; x < 200; ++x) {
+                Vec2 q = Sim2::about({at.x + sx, at.y + sy}, at, -12, 1 / 1.1).apply({x + 0.5, y + 0.5});
+                cur.v[y * 200 + x] = (float)texture(q.x, q.y);
+            }
+        r = refinePoint(seedPatch(seed, at, ro.patch, 12, 1.1), cur, {at.x + sx - 2, at.y + sy + 2}, ro);
+        CHECK(r.ok && std::hypot(r.pos.x - (at.x + sx), r.pos.y - (at.y + sy)) < 0.2);
+        // a flat patch: nothing to match, the estimate stays
+        Plane flat;
+        flat.w = flat.h = 64, flat.v.assign(64 * 64, 0.5f);
+        r = refinePoint(seedPatch(flat, {32, 32}, 8), flat, {33, 31}, ro);
+        CHECK(!r.ok && r.pos.x == 33);
+        CHECK(refineSearch(256, 1920, 1080) == 12 && refineSearch(512, 1920, 1080) == 6);
+    });
+
+    test("AITracker: MatchMove / Stabilize from the points, Smooth over the keys", [] {
+        using namespace aitrack;
+        json P = {{"output", "MatchMove"}, {"reference_frame", 1}, {"points", json::array()}};
+        double m[9];
+        CHECK(!outputMatrix(P, 5, m));  // no points
+        json& pts = P["points"];
+        pts.push_back(newPoint(pts, 1, 100, 100));
+        keyPosition(pts[0], 5, 130, 90);
+        CHECK(outputMatrix(P, 5, m));  // one point: its move
+        CHECK_NEAR(m[0], 1, 1e-12);
+        CHECK_NEAR(m[1], 0, 1e-12);
+        CHECK_NEAR(m[2], 30, 1e-9);
+        CHECK_NEAR(m[5], -10, 1e-9);
+        P["output"] = "Stabilize";
+        CHECK(outputMatrix(P, 5, m));
+        CHECK_NEAR(m[2], -30, 1e-9);
+        P["output"] = "None";
+        CHECK(!outputMatrix(P, 5, m));
+        CHECK_NEAR(m[2], 0, 1e-12);
+        // two points: rotation and scale between them
+        P["output"] = "MatchMove";
+        pts.push_back(newPoint(pts, 1, 200, 100));
+        Sim2 truth = Sim2::about({100, 100}, {130, 90}, 30, 1.5);
+        Vec2 q = truth.apply({200, 100});
+        keyPosition(pts[1], 5, q.x, q.y);
+        CHECK(outputMatrix(P, 5, m));
+        CHECK_NEAR(std::atan2(m[3], m[0]) * 180 / M_PI, 30, 1e-6);
+        CHECK_NEAR(std::hypot(m[0], m[3]), 1.5, 1e-9);
+        // a Track Scale point wins: its own rotation / scale
+        keyRotateScale(pts[0], 1, 0, 1);
+        keyRotateScale(pts[0], 5, -10, 0.5);
+        CHECK(outputMatrix(P, 5, m));
+        CHECK_NEAR(std::atan2(m[3], m[0]) * 180 / M_PI, -10, 1e-6);
+        CHECK_NEAR(std::hypot(m[0], m[3]), 0.5, 1e-9);
+        CHECK_NEAR(m[0] * 100 + m[1] * 100 + m[2], 130, 1e-9);  // the point lands on itself
+        CHECK(sampleAt(pts[0], 3).rotScale);
+        CHECK(keyFrames(pts[0]) == std::vector<double>({1, 5}));
+        // the reference frame: on frame 5 itself, nothing moves
+        P["reference_frame"] = 5;
+        CHECK(outputMatrix(P, 5, m));
+        CHECK_NEAR(m[0], 1, 1e-9);
+        CHECK_NEAR(m[2], 0, 1e-9);
+        // Smooth: a jittery straight path flattens; the seed's key stays where it was
+        json sp = newPoint(json::array(), 10, 0, 0);
+        for (int f = 1; f <= 30; ++f)
+            if (f != 10) keyPosition(sp, f, 5.0 * (f - 10) + ((f % 2) ? 1.5 : -1.5), 0);
+        smoothPoint(sp, 1, 30, smoothSigma(1), {10});
+        double worst = 0;
+        for (auto& k : sp["x"]["keys"]) worst = std::max(worst, std::fabs(k[1].get<double>() - 5.0 * (k[0].get<double>() - 10)));
+        CHECK(worst < 0.6);
+        CHECK_NEAR(sampleAt(sp, 10).x, 0, 1e-12);
+    });
+
+    test("AITracker: Output transforms the plate (None leaves it untouched)", [] {
+        json pts = json::array();
+        pts.push_back(aitrack::newPoint(pts, 1, 20, 20));
+        aitrack::keyPosition(pts[0], 2, 27, 15);  // +7, -5 by frame 2
+        auto c = comp(json::array({{{"name", "R"}, {"type", "Ramp"}},
+                                   {{"name", "T"}, {"type", "AITracker"}, {"inputs", {"R"}},
+                                    {"params", {{"output", "None"}, {"points", pts}, {"reference_frame", 1}}}}}));
+        auto a = render(*c, "R", 2), b = render(*c, "T", 2);
+        CHECK(a && b && a->data == b->data);  // None: the very same pixels
+        CHECK(c->find("T")->identityInput(2) == 0);
+        c->find("T")->params.data["output"] = "MatchMove";
+        c->find("T")->paramsChanged();
+        CHECK(c->find("T")->identityInput(2) == -1);
+        auto m = render(*c, "T", 2);
+        CHECK(m && m->bounds == a->bounds);
+        // a whole-pixel move: exact (the Transform path's integer shift)
+        const int ch = a->nch();
+        double worst = 0;
+        for (int y = a->bounds.y1 + 10; y < a->bounds.y2 - 10; ++y)
+            for (int x = a->bounds.x1 + 10; x < a->bounds.x2 - 10; ++x)
+                worst = std::max(worst, (double)std::fabs(m->at(x, y, 0) - a->at(x - 7, y + 5, 0)));
+        CHECK(worst < 1e-6);
+        (void)ch;
+        // on the reference frame: no move
+        auto r1 = render(*c, "T", 1), a1 = render(*c, "R", 1);
+        CHECK(r1 && a1 && r1->data == a1->data);
+    });
+
     test("AITracker: passes the plate through; point keys are native curves", [] {
         using namespace aitrack;
-        // pass-through: the same pixels as its input, whatever the knobs say
+        // no points yet: the same pixels as its input, whatever the knobs say
         auto c = comp(json::array({{{"name", "R"}, {"type", "Ramp"}},
                                    {{"name", "T"}, {"type", "AITracker"}, {"inputs", {"R"}},
                                     {"params", {{"output", "Stabilize"}, {"quality", "High 512"}, {"ai_target", "the car"}}}}}));

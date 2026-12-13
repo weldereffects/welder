@@ -160,6 +160,7 @@ add_library(strata_core STATIC
   src/nodes/ai_tracker/TrackMath.cpp
   src/nodes/ai_tracker/OnnxBackend.cpp
   src/nodes/ai_tracker/TrackingWorker.cpp
+  src/nodes/ai_tracker/Refine.cpp
   src/nodes/ai_tracker/models/TapNextTracker.cpp
   third_party/ufbx/ufbx.c
   src/nodes/Scanline.cpp

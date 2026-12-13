@@ -17,7 +17,9 @@
 // centre is i + 0.5; normalized 0 and 1 are the frame's outer edges.
 #pragma once
 
+#include <algorithm>
 #include <string>
+#include <vector>
 
 namespace strata::aitrack {
 
@@ -64,5 +66,41 @@ Vec2 modelToPixel(Vec2 m, double W, double H);
 Vec2 inputPixelToSource(double i, double j, int S, double W, double H);
 // The visibility the model's logit stands for (a logistic: 0 at -inf, 0.5 at 0, 1 at +inf).
 double visibilityFromLogit(double logit);
+
+// ---- scale and rotation (Track Scale)
+// A 2D similarity in keyframe space: p' = [a -b; b a] p + t, i.e. scale s = |(a, b)|, rotation
+// atan2(b, a) (degrees counter-clockwise, as Transform's rotate: y is up), then translation.
+struct Sim2 {
+    double a = 1, b = 0, tx = 0, ty = 0;
+    Vec2 apply(Vec2 p) const { return {a * p.x - b * p.y + tx, b * p.x + a * p.y + ty}; }
+    double scale() const;
+    double rotateDeg() const;
+    Sim2 inverse() const;
+    Sim2 operator*(const Sim2& o) const;  // this after o
+    // Row-major 3 x 3.
+    void matrix(double m[9]) const;
+    // Rotate by `deg` and scale by `s` about `pivot`, then move `pivot` to `to`.
+    static Sim2 about(Vec2 pivot, Vec2 to, double deg, double s);
+};
+// The least-squares similarity taking src[i] to dst[i] (weights w: empty = all 1). With
+// rotateScale false only the (weighted) translation is solved. False with fewer than 2 points of
+// weight for rotation / scale (then the translation alone), or none at all.
+bool solveSimilarity(const std::vector<Vec2>& src, const std::vector<Vec2>& dst, const std::vector<double>& w, bool rotateScale,
+                     Sim2& out);
+// The 4 satellites Track Scale tracks round a point: right, up, left, down, `radius` pixels away.
+// The radius: a tight cluster that is still a few model pixels across at Fast 256.
+double clusterRadius(double W, double H);
+std::vector<Vec2> clusterAround(Vec2 center, double radius);
+
+// ---- smoothing (Smooth)
+// A Gaussian-weighted local quadratic fit at each sample (Savitzky-Golay's idea with a Gaussian
+// window): steady paths flatten, real motion and the ends of the range aren't dragged in the way a
+// plain average drags them. t: frames (increasing), v: values, w: weights (0: ignored, e.g. hidden
+// frames). sigma in frames (<= 0: the values as they are).
+std::vector<double> smoothSeries(const std::vector<double>& t, const std::vector<double>& v, const std::vector<double>& w, double sigma);
+// The Smooth knob (0..1) as a sigma in frames: 0 off, 1 = 6 frames.
+inline double smoothSigma(double smooth) { return smooth <= 0 ? 0 : 6.0 * std::min(smooth, 1.0); }
+// Angles (degrees) made continuous (no jump of 360 between neighbours), for smoothing.
+std::vector<double> unwrapDegrees(std::vector<double> deg);
 
 }  // namespace strata::aitrack

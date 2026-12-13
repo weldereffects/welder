@@ -2110,6 +2110,10 @@ int main(int argc, char** argv) {
                 if (stage == 3 && ended()) stage = 4, waitFrom = frameCount;
                 if (stage == 4 && frameCount > waitFrom + 3) {
                     std::printf("AITRACK both %s\n", an->params.data.value("points", json::array()).dump().c_str());
+                    if (const char* sv = std::getenv("STRATA_TEST_AITRACKER_SAVE"); sv && *sv && app.comp) {  // the tracked comp
+                        std::ofstream o(sv, std::ios::binary);
+                        o << app.comp->toJson().dump(1);
+                    }
                     for (auto& m : app.log) std::printf("AITRACK log: %s\n", m.c_str());
                     std::fflush(stdout);
                     stage = 9;

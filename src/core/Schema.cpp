@@ -2589,6 +2589,9 @@ std::vector<NodeDef> build() {
                  "or newer works best; AMD Radeon (DirectML on Windows, ROCm on Linux) and Intel Arc run it too. Runs on the ML worker."});
     // AITracker (nodes/ai_tracker): the points live in "points" (keyed x / y / vis curves), drawn and
     // edited in the viewer (ui TrackerOverlay). Phase 1: the knobs are stored; the model comes later.
+    KnobDef aitRef = F("reference_frame", "reference frame", 1, -100000, 100000,
+                       "MatchMove / Stabilize: the frame where the image is left as it is");
+    aitRef.def = "$first";
     d.push_back({"AITracker", "AI",
                  {InfoRow("aitracker_points", "points"),
                   Div("Tracking"),
@@ -2602,21 +2605,29 @@ std::vector<NodeDef> build() {
                       "The size the model sees the frame at (TAPNext++, installed from the ML panel): 256 is about 4x quicker, 512 is steadier on small or fine detail"),
                   Tip(C("when_hidden", "When Hidden", "Keep Tracking", {"Keep Tracking", "Pause"}),
                       "While a point is hidden (visibility under 50%): key where the model thinks it is, or key only its visibility so it holds where it was last seen"),
-                  Tip(B("neural_refine", "Neural Refine", true), "A second, finer pass on each point (slower, steadier). Not used yet"),
-                  Tip(B("track_scale", "Track Scale", false), "Also follow how big the feature gets (for Output: MatchMove / Stabilize). Not used yet"),
-                  F("smooth", "Smooth", 0, 0, 1, "Smooth the tracked paths: 0 keeps every wobble, 1 is the steadiest. Not used yet"),
+                  Tip(B("neural_refine", "Neural Refine", true), "Where a point is clearly seen, polish the model's estimate on the full-resolution plate: its patch from the seed frame is matched round it to a fraction of a pixel (takes out the jitter of the model's 256 / 512 grid)"),
+                  Tip(B("track_scale", "Track Scale", false), "Also track 4 points in a tight square round each point and solve its rotation and scale every frame (keyed as the point's rotate / scale; Output uses them)"),
+                  F("smooth", "Smooth", 0, 0, 1, "After tracking, smooth the tracked keys (a local fit over up to 6 frames each way; the seed frame's keys stay): 0 keeps every wobble, 1 is the steadiest"),
                   Div("AI Targeting"),
                   Tip(S("ai_target", "AI Target", ""), "What to follow, in words (\"the left headlight\"); empty: the points as placed. Not used yet"),
                   Tip(C("ai_guide", "AI Guide", "Off", {"Off", "Re-center at Cuts", "Find Start + Cuts"}),
                       "Let the AI Target put points back on the subject after a cut, and also find it on the first frame. Not used yet"),
                   Div("Output"),
                   Tip(C("output", "Output", "None", {"None", "MatchMove", "Stabilize"}),
-                      "What the node does to the image. None passes it through untouched (for now: always)")},
+                      "What the node does to the image. None passes it through untouched; MatchMove moves it as the points move from the reference frame; Stabilize holds the points where they are on the reference frame. One point: position; a Track Scale point, or 2+ points: position, rotation and scale"),
+                  aitRef, Same(Btn("ait_ref_here", "set to current frame", "Make the frame you're on the reference frame"), true),
+                  Width(C("filter", "filter", "cubic", {"impulse", "bilinear", "cubic", "keys", "simon", "rifman", "mitchell", "parzen", "notch",
+                                                       "lanczos4", "lanczos6", "sinc4"}), 110),
+                  Same(B("black_outside", "black outside", true)),
+                  Log(F("motionblur", "motion blur", 0, 0, 4)), F("shutter", "shutter", 0.5, 0, 2),
+                  Width(C("shutteroffset", "shutter offset", "centred", {"centred", "start", "end"}), 100)},
                  "Tracks points with an image model (TAPNext++, installed from the ML panel; on the GPU with CUDA, else the CPU). "
                  "Add Point, then click in the viewer (or Ctrl+Alt+click); drag a point to key it on this frame. Track Forward / "
                  "Backward / Both Ways follow the points from this frame over the play range, keying x, y and visibility on every "
                  "frame (one undo step; Esc cancels and keeps what's done). The keys are ordinary curves in the Curve Editor. "
-                 "Handles are green when seen, amber when partly hidden, red when hidden. The image passes through untouched."});
+                 "Handles are green when seen, amber when partly hidden, red when hidden. Neural Refine polishes each point on "
+                 "the full-resolution plate, Track Scale adds rotation and scale, Smooth smooths what was tracked. Output: None "
+                 "passes the plate through untouched; MatchMove / Stabilize transform it (as Transform does) from the points."});
     d.push_back({"TrackMask", "AI",
                  frames({InfoRow("trackmask", ""),
                          Btn("trackmask_clear_frame", "Clear this frame", "Remove the active object's clicks and box on this frame"),

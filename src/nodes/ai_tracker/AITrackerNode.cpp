@@ -7,6 +7,7 @@
 
 #include "../../core/Comp.h"
 #include "../../core/Engine.h"
+#include "TrackMath.h"
 
 namespace strata::aitrack {
 
@@ -32,6 +33,11 @@ PointSample sampleAt(const json& point, double frame) {
     s.y = params::evalScalar(y, frame, 0);
     s.vis = point.contains("vis") ? std::clamp(params::evalScalar(point["vis"], frame, 1), 0.0, 1.0) : 1.0;
     s.keyHere = hasKeyAt(x, frame) || hasKeyAt(y, frame);
+    if (point.contains("rotate") && point.contains("scale")) {
+        s.rotScale = true;
+        s.rotate = params::evalScalar(point["rotate"], frame, 0);
+        s.scale = params::evalScalar(point["scale"], frame, 1);
+    }
     return s;
 }
 
@@ -69,7 +75,7 @@ void removeKey(json& value, double frame) {
 
 std::vector<double> keyFrames(const json& point) {
     std::set<double> s;
-    for (const char* c : {"x", "y", "vis"})
+    for (const char* c : {"x", "y", "vis", "rotate", "scale"})
         if (point.contains(c) && animated(point[c]))
             for (auto& k : point[c]["keys"])
                 if (k.is_array() && !k.empty()) s.insert(k[0].get<double>());
@@ -82,6 +88,72 @@ void keyPosition(json& point, double frame, double x, double y) {
 }
 
 void keyVisibility(json& point, double frame, double vis) { setKey(point["vis"], frame, std::clamp(vis, 0.0, 1.0)); }
+
+void keyRotateScale(json& point, double frame, double rotate, double scale) {
+    setKey(point["rotate"], frame, rotate);
+    setKey(point["scale"], frame, scale);
+}
+
+void smoothPoint(json& point, double first, double last, double sigma, const std::vector<double>& keep) {
+    if (sigma <= 0 || !point.is_object()) return;
+    auto isKept = [&](double f) {
+        for (double k : keep)
+            if (std::fabs(k - f) < kSameFrame) return true;
+        return false;
+    };
+    for (const char* c : {"x", "y", "rotate", "scale"}) {
+        if (!point.contains(c) || !animated(point[c])) continue;
+        json& keys = point[c]["keys"];
+        std::vector<size_t> idx;
+        std::vector<double> t, v, w;
+        for (size_t i = 0; i < keys.size(); ++i) {
+            const json& k = keys[i];
+            if (!k.is_array() || k.size() < 2 || !k[0].is_number() || !k[1].is_number()) continue;
+            const double f = k[0].get<double>();
+            if (f < first - kSameFrame || f > last + kSameFrame) continue;
+            idx.push_back(i), t.push_back(f), v.push_back(k[1].get<double>());
+            w.push_back(point.contains("vis") ? std::max(0.05, params::evalScalar(point["vis"], f, 1)) : 1.0);
+        }
+        if (t.size() < 3) continue;
+        if (std::string(c) == "rotate") v = unwrapDegrees(v);
+        const std::vector<double> sm = smoothSeries(t, v, w, sigma);
+        for (size_t j = 0; j < idx.size(); ++j)
+            if (!isKept(t[j])) keys[idx[j]][1] = std::round(sm[j] * 1000) / 1000;
+    }
+}
+
+bool outputMatrix(const json& P, double frame, double m[9], double defaultRef) {
+    Sim2().matrix(m);
+    const std::string mode = P.value("output", std::string("None"));
+    if (mode != "MatchMove" && mode != "Stabilize") return false;
+    const json& pts = pointsOf(P);
+    double ref = defaultRef;
+    if (P.contains("reference_frame") && (P["reference_frame"].is_number() || params::isAnimated(P["reference_frame"])))
+        ref = params::evalScalar(P["reference_frame"], frame, defaultRef);
+    std::vector<Vec2> a, b;
+    std::vector<double> w;
+    Sim2 sim;
+    bool have = false;
+    for (const json& p : pts) {
+        if (!p.is_object() || !p.value("enabled", true)) continue;
+        const PointSample r = sampleAt(p, ref), c = sampleAt(p, frame);
+        if (!r.ok || !c.ok) continue;
+        if (r.rotScale && c.rotScale && r.scale > 1e-6) {  // Track Scale: this point's own similarity
+            sim = Sim2::about({r.x, r.y}, {c.x, c.y}, c.rotate - r.rotate, c.scale / r.scale);
+            have = true;
+            break;
+        }
+        a.push_back({r.x, r.y}), b.push_back({c.x, c.y});
+        w.push_back(std::max(1e-3, std::min(r.vis, c.vis)));
+    }
+    if (!have) {
+        if (a.empty()) return false;
+        solveSimilarity(a, b, w, a.size() >= 2, sim);
+    }
+    if (mode == "Stabilize") sim = sim.inverse();
+    sim.matrix(m);
+    return true;
+}
 
 json newPoint(const json& points, double frame, double x, double y) {
     std::set<std::string> used;
@@ -96,35 +168,19 @@ json newPoint(const json& points, double frame, double x, double y) {
     return p;
 }
 
-// ================================================================= the node
-namespace {
-
-// For now the image passes through whatever the settings say (Output: MatchMove / Stabilize are
-// still to come), so the plate is never touched: the engine hands input 0
-// on as it is, and with nothing connected the node is empty.
-class AITrackerNode : public Node {
-public:
-    int maxInputs() const override { return 1; }
-    std::string inputLabel(int) const override { return "src"; }
-    int identityInput(double) override { return input(0) ? 0 : -1; }
-    Box dod(Engine& e, double f) override { return input(0) ? e.dod(input(0), f) : Box(); }
-    ChannelSet channels(Engine& e, double f) override { return input(0) ? e.channels(input(0), f) : rgbaChannels(); }
-    void render(RenderArgs&, Image& out) override { std::fill(out.data.begin(), out.data.end(), 0.0f); }
-
-    json info(Engine&, double f) override {
-        json pts = json::array();
-        for (auto& p : pointsOf(params.data)) {
-            const PointSample s = sampleAt(p, f);
-            json j = {{"name", p.value("name", std::string())}, {"enabled", p.value("enabled", true)}};
-            if (s.ok) j["position"] = {s.x, s.y}, j["visibility"] = s.vis, j["key"] = s.keyHere;
-            pts.push_back(j);
-        }
-        return {{"points", pts}};
+json nodeInfo(const json& params, double f, double defaultRef) {
+    json pts = json::array();
+    for (auto& p : pointsOf(params)) {
+        const PointSample s = sampleAt(p, f);
+        json j = {{"name", p.value("name", std::string())}, {"enabled", p.value("enabled", true)}};
+        if (s.ok) j["position"] = {s.x, s.y}, j["visibility"] = s.vis, j["key"] = s.keyHere;
+        if (s.rotScale) j["rotate"] = s.rotate, j["scale"] = s.scale;
+        pts.push_back(j);
     }
-};
-
-}  // namespace
-
-void registerNode() { NodeRegistry::instance().add(kType, [] { return std::make_unique<AITrackerNode>(); }); }
+    json out = {{"points", pts}};
+    double m[9];
+    if (outputMatrix(params, f, m, defaultRef)) out["matrix"] = {m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]};
+    return out;
+}
 
 }  // namespace strata::aitrack
