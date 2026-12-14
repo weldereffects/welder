@@ -1,0 +1,9 @@
+TAPNext / TAPNext++ point tracker (PyTorch), for the AITracker node's model export.
+
+Taken from google-deepmind/tapnet (https://github.com/google-deepmind/tapnet, Apache-2.0):
+tapnet/tapnext/tapnext_torch.py, tapnext_lru_modules.py and pscan.py. Changes for Welder: imports
+made relative. Nothing else is changed; tapnext_export.py (Welder's own) wraps the model for a
+one-frame ONNX step with explicit recurrent state.
+
+The TAPNext++ checkpoints (Apache-2.0) are not included: Welder downloads them from Google's
+storage and converts them to ONNX on the user's machine (tapnext_export.py).

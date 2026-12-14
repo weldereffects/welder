@@ -453,6 +453,41 @@ worker started by hand reads the model folders Welder uses from
   publishers, into `ml\models\corridorkey-2`. To install it by hand, see that
   folder's `PUT_FILES_HERE.txt`.
 
+### AITracker
+* **Input:** the plate. Open its properties and view it: Add Point, then click in the viewer
+  (or Ctrl+Alt+click). Track Forward / Backward / Both Ways follow the selected points (all
+  enabled ones when none are selected) from the current frame over the play range.
+* **Runs inside Welder**, not in the ML worker: TAPNext++ (Google DeepMind's online point
+  tracker) through ONNX Runtime's native library, frame by frame on a background thread.
+  On the GPU with CUDA (NVIDIA), else on the CPU (much slower: seconds a frame at 256).
+  Each frame goes through the comp's viewer display transform (OCIO) first, as the model
+  expects display-referred pixels. The results are keyed on `x`, `y` and `vis` of every
+  frame as one undo step; Esc cancels and keeps what's done.
+* **Install:** **Download** TAPNext++ 256 (Quality Fast 256) or 512 (High 512) in the ML
+  panel. Google ships the model as a PyTorch checkpoint only (about 2.5 GB), so the worker
+  downloads it, converts it to ONNX (`tapnextpp_256.onnx`, about 1 GB; a few minutes and
+  several GB of memory), checks the conversion against PyTorch and deletes the checkpoint.
+  It also fetches ONNX Runtime 1.32 (the CUDA build when the worker's PyTorch has CUDA)
+  into `<ML home>/onnxruntime/lib`. CUDA's own libraries (cuDNN, cuBLAS) come from the
+  worker's PyTorch. By hand: see `PUT_FILES_HERE.txt` in the model's folder.
+* **Neural Refine** (on by default): where a point is clearly seen (visibility 66% or more),
+  its patch from the seed frame is matched round the model's estimate on the full-resolution
+  plate (normalized cross-correlation in a window of about 1.5 model pixels each way, with a
+  quadratic fit for the sub-pixel part), taking out the jitter of the model's 256 / 512 grid.
+  Not a second network: TAPNext++ has none. It never drifts (the seed patch never changes)
+  and keeps the model's estimate where the match isn't confident.
+* **Track Scale:** 4 more points in a tight square round each point (2.5% of the frame's long
+  side) are tracked with it, and a similarity (rotation, scale) is solved from them each frame:
+  keyed as the point's `rotate` / `scale`.
+* **Smooth:** when a track ends, a Gaussian-weighted local quadratic fit (Savitzky-Golay's idea)
+  over the keys it made, up to 6 frames each way at 1; the seed frame's keys stay.
+* **Output:** None passes the plate through untouched. MatchMove / Stabilize warp it through
+  the Transform node's code (GPU with the CPU fallback, its filters and motion blur) from the
+  reference frame: a Track Scale point's own motion; else 2+ points' similarity; else one
+  point's translation. A ReferenceLink can follow an AITracker too.
+* **Overrides:** `WELDER_ONNXRUNTIME` (ONNX Runtime's folder), `WELDER_TAPNEXT_DIR` (a
+  folder with the `.onnx` files), `WELDER_ONNX_DEVICE` (`cpu` / `cuda`).
+
 ### TrackMask
 * **Inputs:** src, and an optional mask (an object can take its mask from it on a frame). Open its
   properties and view it: the viewer's tools are on.
@@ -588,6 +623,8 @@ worker started by hand reads the model folders Welder uses from
 | Video Depth Anything code (bundled in `ml/strata_ml/vendor`) | Apache 2.0 |
 | SAM 2.1 checkpoints (`facebook/sam2.1-hiera-*`) and code (bundled in `ml/strata_ml/vendor/sam2pkg`) | Apache 2.0 |
 | gsplat | Apache 2.0 |
+| TAPNext++ (code bundled in `ml/strata_ml/vendor/tapnext`, checkpoints from Google) | Apache 2.0 |
+| ONNX Runtime (downloaded from its GitHub releases) | MIT |
 | CorridorKey 2.0 (code and weights, `nikopueringer/CorridorKey2.0`) | Corridor Key Licence 2.0 (CC BY-NC-SA 4.0 plus additional terms): free to use for any lawful purpose including commercial projects, and what you make with it is yours. You may not resell or repackage it, or sell inference with it as a paid API; companies with more than US $20M annual revenue need a seat per user. Credit it as "CorridorKey". Its foundation models: C-RADIOv4-SO400M (NVIDIA Open Model License), MoGe-2 (MIT), RVM (CC-BY 4.0) |
 
 Welder ships none of these weights (nor CorridorKey's code). They download from

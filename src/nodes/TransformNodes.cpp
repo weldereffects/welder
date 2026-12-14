@@ -15,6 +15,7 @@
 #include "Planar.h"
 #include "Scene3D.h"
 #include "Track.h"
+#include "ai_tracker/AITrackerNode.h"
 #include "Stabilize.h"
 #include <mutex>
 #include "../gpu/Gpu.h"
@@ -499,6 +500,32 @@ public:
     }
 };
 
+// AITracker (nodes/ai_tracker): point tracks from the image model, and from them Output's
+// transform: "MatchMove" (the image moves as the points move from reference_frame) or
+// "Stabilize" (that motion undone), through the same warp as Transform (GPU with the CPU
+// fallback, filter / black_outside / motionblur / shutter knobs, concatenation). Output "None"
+// hands the plate on untouched (the engine passes input 0 straight through).
+class AITrackerNode : public TransformNode {
+public:
+    bool moves() const {
+        const std::string m = params.str("output", "None");
+        return m == "MatchMove" || m == "Stabilize";
+    }
+    int maxInputs() const override { return 1; }
+    std::string inputLabel(int) const override { return "src"; }
+    int identityInput(double) override { return moves() || !input(0) ? -1 : 0; }
+    bool timeDependent() const override { return moves() || Node::timeDependent(); }
+    double defaultRef() const { return comp ? comp->firstFrame : 1.0; }
+    Mat3 matrixAt(Engine& e, double f) override {
+        double m[9];
+        if (!aitrack::outputMatrix(params.data, f, m, defaultRef())) return Mat3();
+        track::H9 H;
+        for (int i = 0; i < 9; ++i) H.m[i] = m[i];
+        return TrackerNode::toRenderScale(H, e.scale());
+    }
+    json info(Engine&, double f) override { return aitrack::nodeInfo(params.data, f, defaultRef()); }
+};
+
 // WarpStabilize: the camera's motion measured through the shot (Analyse: see
 // Stabilize.h, stored in "motion"), then smoothed ("smooth motion": a gaussian
 // over `smoothness` frames) or removed ("no motion": every frame lined up with
@@ -749,6 +776,16 @@ public:
             M.m[0][0] = A.a, M.m[0][1] = A.b, M.m[0][2] = A.tx * sc;
             M.m[1][0] = A.c, M.m[1][1] = A.d, M.m[1][2] = A.ty * sc;
             return M;
+        }
+        if (n->type == aitrack::kType) {  // its points' motion, as its MatchMove
+            json p = n->params.data;
+            p["output"] = "MatchMove";
+            p["reference_frame"] = ref;
+            double m[9];
+            if (!aitrack::outputMatrix(p, f, m)) return std::nullopt;
+            track::H9 H;
+            for (int i = 0; i < 9; ++i) H.m[i] = m[i];
+            return TrackerNode::toRenderScale(H, sc);
         }
         if (n->type == "PlanarTracker") {
             if (!n->params.has("keys")) return std::nullopt;
@@ -2005,6 +2042,7 @@ public:
 
 void registerTransformNodes() {
     NodeRegistry::instance().add("Tracker", [] { return std::make_unique<TrackerNode>(); });
+    NodeRegistry::instance().add(aitrack::kType, [] { return std::make_unique<AITrackerNode>(); });
     NodeRegistry::instance().add("PlanarTracker", [] { return std::make_unique<PlanarTrackerNode>(); });
     NodeRegistry::instance().add("Plane3D", [] { return std::make_unique<Card3DNode>(); });
     NodeRegistry::instance().add("FourPoint", [] { return std::make_unique<CornerPin2DNode>(); });

@@ -32,6 +32,7 @@ licence texts are in the `licenses/` folder next to this file.
 | NVIDIA nv-codec-headers (FFmpeg's NVENC loader) | 12.1.14.0 | MIT | `licenses/nv-codec-headers.txt` |
 | AMD AMF headers (FFmpeg's AMF encoder) | 1.4.36 | MIT | `licenses/AMF.txt` |
 | Vulkan headers (FFmpeg's Vulkan Video encoder) | 1.3.296 | Apache-2.0 or MIT | headers only |
+| ONNX Runtime headers (the AITracker node) | 1.32.0 | MIT | `licenses/onnxruntime.txt`; the library is loaded at run time |
 
 FFmpeg is built without its GPL or non-free parts (`tools/build_ffmpeg.sh` lists exactly what
 is enabled) and linked statically. H.264 / H.265 are written only through the machine's own
@@ -49,6 +50,7 @@ own source and build scripts are public, so you can rebuild Welder against a mod
 | SAM 2 code (the segmentation tools) | Apache-2.0 | `bin/ml/strata_ml/vendor/sam2pkg/LICENSE` |
 | Video Depth Anything code (the depth tools) | Apache-2.0 | `bin/ml/strata_ml/vendor/video_depth_anything/LICENSE` |
 | DWPose code via easy_dwpose (LTX Union Control pose) | Apache-2.0 | `bin/ml/strata_ml/vendor/dwpose/LICENSE` |
+| TAPNext code (google-deepmind/tapnet, the AITracker's model export) | Apache-2.0 | `bin/ml/strata_ml/vendor/tapnext/LICENSE` |
 | TRELLIS.2 inference code (the GeoGen node) | MIT | `bin/ml/strata_ml/vendor/trellis2pkg/LICENSE` |
 
 The AI models these tools use are not included. They are downloaded from Hugging Face when you
@@ -56,7 +58,9 @@ first use them, each under the licence on its Hugging Face page. Check a model's
 using it on paid work: some (the larger Video Depth Anything models, for example) are for
 non-commercial use only, and LTX has its own licence terms. CorridorKey (Corridor Digital) is not
 included either, code or weights: the CorridorKey node downloads both from Corridor Digital's GitHub
-and Hugging Face pages, under the Corridor Key Licence 2.0.
+and Hugging Face pages, under the Corridor Key Licence 2.0. The AITracker's TAPNext++ weights
+(Apache-2.0) come from Google's storage and are converted to ONNX on your machine; ONNX Runtime
+(MIT) is downloaded from Microsoft's GitHub releases with them.
 GeoGen's compiled helpers (FlexGEMM, CuMesh, o-voxel; MIT) are downloaded by ML setup as wheels this
 repository's GitHub workflow builds; CuMesh is built without its BVH, which carries NVIDIA's
 non-commercial source licence. GeoGen never installs nvdiffrast or RMBG-2.0 (both non-commercial).
