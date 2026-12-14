@@ -162,18 +162,70 @@ bool spawn(const std::wstring& cmd, DWORD flags, std::string* err) {
     CloseHandle(pi.hProcess);
     return true;
 }
+// Start the worker with its stdout/stderr going to logPath, so whatever Python prints before the worker
+// opens its log (the venv launcher's "No Python at ...", a failed import) is kept (#81: it was lost, and
+// nothing said why the worker didn't start). Only that one handle is inherited. *proc: the process.
+bool spawnLogged(const std::wstring& cmd, const std::wstring& logPath, DWORD flags, std::string* err, HANDLE* proc) {
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    HANDLE lf = CreateFileW(logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, &sa,
+                            OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (lf == INVALID_HANDLE_VALUE) return spawn(cmd, flags, err);
+    SIZE_T attrSize = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &attrSize);
+    std::vector<char> attrBuf(attrSize);
+    auto* attrs = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrBuf.data());
+    HANDLE inherit[1] = {lf};
+    if (!InitializeProcThreadAttributeList(attrs, 1, 0, &attrSize) ||
+        !UpdateProcThreadAttribute(attrs, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit, sizeof(inherit), nullptr, nullptr)) {
+        CloseHandle(lf);
+        return spawn(cmd, flags, err);
+    }
+    STARTUPINFOEXW si{};
+    si.StartupInfo.cb = sizeof(si);
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = nullptr;
+    si.StartupInfo.hStdOutput = lf;
+    si.StartupInfo.hStdError = lf;
+    si.lpAttributeList = attrs;
+    PROCESS_INFORMATION pi{};
+    std::wstring c = cmd;
+    const BOOL ok = CreateProcessW(nullptr, c.data(), nullptr, nullptr, TRUE, flags | EXTENDED_STARTUPINFO_PRESENT, nullptr,
+                                   nullptr, &si.StartupInfo, &pi);
+    const DWORD e = GetLastError();
+    DeleteProcThreadAttributeList(attrs);
+    CloseHandle(lf);
+    if (!ok) {
+        if (err) *err = "could not start the process (error " + std::to_string(e) + ")";
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    if (proc) *proc = pi.hProcess;
+    else CloseHandle(pi.hProcess);
+    return true;
+}
 #else
-// Start a detached process (double fork so it never becomes a zombie of ours).
-bool spawn(const std::vector<std::string>& args, const std::string& logPath, std::string* err) {
+// Start a detached process (double fork so it never becomes a zombie of ours). *started: its process id.
+bool spawn(const std::vector<std::string>& args, const std::string& logPath, std::string* err, long long* started = nullptr) {
+    int fds[2] = {-1, -1};
+    if (started && pipe(fds) != 0) fds[0] = fds[1] = -1;
     pid_t pid = fork();
     if (pid < 0) {
         if (err) *err = "fork failed";
+        if (fds[0] >= 0) close(fds[0]), close(fds[1]);
         return false;
     }
     if (pid == 0) {
         setsid();
         pid_t p2 = fork();
-        if (p2 != 0) _exit(0);
+        if (p2 != 0) {
+            if (fds[1] >= 0) {
+                long long v = p2 > 0 ? (long long)p2 : 0;
+                ssize_t w = write(fds[1], &v, sizeof(v));
+                (void)w;
+            }
+            _exit(0);
+        }
+        if (fds[0] >= 0) close(fds[0]), close(fds[1]);
         int devnull = open("/dev/null", O_RDONLY);
         if (devnull >= 0) dup2(devnull, 0);
         int lf = logPath.empty() ? -1 : open(logPath.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0644);
@@ -189,6 +241,12 @@ bool spawn(const std::vector<std::string>& args, const std::string& logPath, std
     }
     int st = 0;
     waitpid(pid, &st, 0);
+    if (fds[0] >= 0) {
+        close(fds[1]);
+        long long v = 0;
+        if (read(fds[0], &v, sizeof(v)) == (ssize_t)sizeof(v) && started) *started = v;
+        close(fds[0]);
+    }
     return true;
 }
 #endif
@@ -664,6 +722,31 @@ WorkerInfo workerInfo() {
 // refuses to run twice (worker.lock).
 static std::atomic<double> gLastLaunch{-1e9};
 
+// The last worker this Welder started, so a worker that dies as it starts can say why (#81: Start did
+// nothing, and worker.log was empty because Python's own errors went nowhere).
+namespace {
+struct Launch {
+    long long pid = 0;  // 0: none being watched
+#ifdef _WIN32
+    HANDLE proc = nullptr;
+#endif
+    double time = 0;
+    std::string log;
+    std::uintmax_t logStart = 0;
+    std::string problem;  // why the last one stopped as it started ("" = it didn't)
+};
+std::mutex gLaunchM;
+Launch gLaunch;
+
+void forgetLaunchLocked() {
+#ifdef _WIN32
+    if (gLaunch.proc) CloseHandle(gLaunch.proc);
+    gLaunch.proc = nullptr;
+#endif
+    gLaunch.pid = 0;
+}
+}  // namespace
+
 bool launchWorker(std::string* err) {
     if (nowSeconds() - gLastLaunch.load() < 60 && !workerInfo().online) return true;  // still starting
     std::string pkg = packageDir();
@@ -687,12 +770,33 @@ bool launchWorker(std::string* err) {
     gLastLaunch = nowSeconds();
     std::string script = S(P(pkg) / "strata_ml_worker.py");
     std::string log = S(P(h) / "worker.log");
+    std::uintmax_t logStart = fs::file_size(P(log), ec);
+    if (ec) logStart = 0, ec.clear();
+    long long pid = 0;
 #ifdef _WIN32
     std::wstring cmd = L"\"" + W(py) + L"\" \"" + W(script) + L"\" --home \"" + W(h) + L"\" --log \"" + W(log) + L"\" --started-by-welder";
-    return spawn(cmd, CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, err);
+    HANDLE proc = nullptr;
+    const bool ok = spawnLogged(cmd, W(log), CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP, err, &proc);
+    if (proc) pid = (long long)GetProcessId(proc);
 #else
-    return spawn({py, script, "--home", h, "--log", log, "--started-by-welder"}, log, err);
+    const bool ok = spawn({py, script, "--home", h, "--log", log, "--started-by-welder"}, log, err, &pid);
 #endif
+    std::lock_guard<std::mutex> l(gLaunchM);
+    forgetLaunchLocked();
+    gLaunch.problem.clear();
+    if (ok && pid > 0) {
+        gLaunch.pid = pid;
+#ifdef _WIN32
+        gLaunch.proc = proc;
+#endif
+        gLaunch.time = nowSeconds();
+        gLaunch.log = log;
+        gLaunch.logStart = logStart;
+    }
+#ifdef _WIN32
+    else if (proc) CloseHandle(proc);
+#endif
+    return ok;
 }
 
 void stopWorker(bool cancelRunning) {
@@ -859,8 +963,83 @@ static bool pidAlive(long long pid) {
     CloseHandle(h);
     return alive;
 #else
-    return ::kill((pid_t)pid, 0) == 0 || errno == EPERM;
+    if (::kill((pid_t)pid, 0) != 0 && errno != EPERM) return false;
+#ifdef __linux__
+    // a process that has ended but nobody reaped yet (a zombie: in a container whose first process doesn't
+    // reap orphans, the worker's would stay one) still answers kill(0)
+    std::ifstream st("/proc/" + std::to_string(pid) + "/stat");
+    std::string line;
+    if (std::getline(st, line)) {
+        const auto rp = line.rfind(')');
+        if (rp != std::string::npos && rp + 2 < line.size() && (line[rp + 2] == 'Z' || line[rp + 2] == 'X')) return false;
+    }
 #endif
+    return true;
+#endif
+}
+
+// The lines worker.log got after `from` (the last `maxLines` of them).
+static std::string logLinesSince(const std::string& path, std::uintmax_t from, int maxLines) {
+    std::ifstream f(P(path), std::ios::binary);
+    if (!f) return "";
+    f.seekg(0, std::ios::end);
+    const std::streamoff end = f.tellg();
+    std::streamoff start = (std::streamoff)from;
+    if (start > end) start = 0;  // (the log was replaced)
+    if (end - start > 64 * 1024) start = end - 64 * 1024;
+    f.seekg(start);
+    std::string s((size_t)(end - start), '\0');
+    f.read(s.data(), (std::streamsize)s.size());
+    s.resize((size_t)f.gcount());
+    std::vector<std::string> lines;
+    std::stringstream in(s);
+    for (std::string line; std::getline(in, line);) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.find_first_not_of(" \t") != std::string::npos) lines.push_back(line);
+    }
+    std::string out;
+    for (size_t i = lines.size() > (size_t)maxLines ? lines.size() - maxLines : 0; i < lines.size(); ++i) out += lines[i] + "\n";
+    if (!out.empty()) out.pop_back();
+    return out;
+}
+
+std::string workerStartProblem() {
+    std::lock_guard<std::mutex> l(gLaunchM);
+    if (gLaunch.pid == 0) return gLaunch.problem;
+    // it wrote a heartbeat after we started it: it started (stopping later isn't a start problem)
+    if (const WorkerInfo w = workerInfo(); w.age < 1e8 && nowSeconds() - w.age >= gLaunch.time - 1) {
+        forgetLaunchLocked();
+        return gLaunch.problem = "";
+    }
+    long long code = -1;
+#ifdef _WIN32
+    DWORD c = 0;
+    if (!gLaunch.proc || !GetExitCodeProcess(gLaunch.proc, &c) || c == STILL_ACTIVE) return "";
+    code = (long long)c;
+#else
+    if (pidAlive(gLaunch.pid)) return "";
+    (void)code;
+#endif
+    forgetLaunchLocked();
+    gLastLaunch = -1e9;  // Start / Generate can try again straight away
+    const std::string tail = logLinesSince(gLaunch.log, gLaunch.logStart, 12);
+    std::string msg = "the ML worker stopped as it started";
+#ifdef _WIN32
+    if (code == (long long)0xC0000135 || code == (long long)0xC000007B)
+        msg += " (Windows couldn't load a DLL it needs: install the Microsoft Visual C++ Redistributable, x64, and try again)";
+    else if (code >= 0)
+        msg += " (exit code " + std::to_string(code) + ")";
+#endif
+    if (tail.empty())
+        msg += ". It printed nothing. Check that " + pythonPath() + " runs from a Command Prompt.";
+    else {
+        if (tail.find("WinError 126") != std::string::npos || tail.find("DLL load failed") != std::string::npos)
+            msg += ". A DLL didn't load: on a new machine, install the Microsoft Visual C++ Redistributable (x64), which PyTorch needs.";
+        else if (tail.find("No Python at") != std::string::npos)
+            msg += ". The ML environment's Python isn't there: run Set up ML on the machine with internet, then copy the whole ML home again.";
+        msg += " Last lines of " + gLaunch.log + ":\n" + tail;
+    }
+    return gLaunch.problem = msg;
 }
 
 static bool gClientRegistered = false;
@@ -935,7 +1114,13 @@ bool ensureWorkerFor(const std::string& key, std::string* err) {
         }
         return true;
     }
-    if (now - lastLaunch < 60) return true;  // a starting worker can take a while to write its first heartbeat
+    if (now - lastLaunch < 60) {  // a starting worker can take a while to write its first heartbeat
+        if (std::string why = workerStartProblem(); !why.empty()) {  // (or it died: say why, try again in a minute)
+            if (err) *err = why;
+            return false;
+        }
+        return true;
+    }
     lastLaunch = now;
     return launchWorker(err);
 }

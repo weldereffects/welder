@@ -1,3 +1,6 @@
 # TRELLIS.2's compiled CUDA helpers for GeoGen's environment (win): wheels built by
 # .github/workflows/geogen-wheels.yml and attached to a prerelease of this repository, each with its
-# SHA-256 (setup installs them with --require-hashes). Filled in once the workflow has published them.
+# SHA-256 (setup installs them with --require-hashes). Published as the geogen-wheels-1 prerelease.
+flex_gemm @ https://github.com/weldereffects/welder/releases/download/geogen-wheels-1/flex_gemm-1.0.0-cp312-cp312-win_amd64.whl --hash=sha256:c5235f3cd40b6f7987fd6280433828b4d154b6d1ad0c79d9b83e0b3ef70c1596
+cumesh @ https://github.com/weldereffects/welder/releases/download/geogen-wheels-1/cumesh-0.0.1-cp312-cp312-win_amd64.whl --hash=sha256:e83737fabd7651706d7a6e8ac42d948016aa396bcee1d48ad46854216c69cff1
+o_voxel @ https://github.com/weldereffects/welder/releases/download/geogen-wheels-1/o_voxel-0.0.1-cp312-cp312-win_amd64.whl --hash=sha256:8023d5a93e99a8862eff38af033b59f8922aca9cbf21176e73ab9efca7b4ede6

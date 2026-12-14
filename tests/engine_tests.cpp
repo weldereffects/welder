@@ -1666,6 +1666,40 @@ int main(int argc, char** argv) {
         ml::setHome("");
     });
 
+#ifndef _WIN32
+    test("ML: a worker that dies as it starts says why (#81)", [&] {
+        namespace fs = std::filesystem;
+        auto root = tmp / "ml_start_dies";
+        fs::remove_all(root);
+        fs::create_directories(root / "bin" / "ml");
+        fs::create_directories(root / "home");
+        std::ofstream(root / "bin" / "ml" / "strata_ml_worker.py") << "# stand-in\n";
+        std::ofstream(root / "home" / "worker.log") << "an older run\n";
+        const fs::path py = root / "fake-python";
+        std::ofstream(py) << "#!/bin/sh\necho 'ImportError: DLL load failed while importing _multiarray_umath' >&2\nexit 3\n";
+        fs::permissions(py, fs::perms::owner_all);
+        setenv("STRATA_ML_PYTHON", py.c_str(), 1);
+        ml::setHome((root / "home").string());
+        ml::setAppDir((root / "bin").string());
+        std::string err;
+        CHECK(ml::launchWorker(&err));
+        std::string why;
+        for (int i = 0; i < 100 && why.empty(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            why = ml::workerStartProblem();
+        }
+        CHECK(why.find("stopped as it started") != std::string::npos);
+        CHECK(why.find("DLL load failed") != std::string::npos);  // what Python printed, from this run only
+        CHECK(why.find("Visual C++ Redistributable") != std::string::npos);
+        CHECK(why.find("an older run") == std::string::npos);
+        // Start works again at once (it used to wait a minute and look like it did nothing)
+        CHECK(ml::launchWorker(&err));
+        unsetenv("STRATA_ML_PYTHON");
+        ml::setAppDir("");
+        ml::setHome("");
+    });
+#endif
+
     test("ML: offline mode is a file in the ML home", [&] {
         auto h = tmp / "mloffline";
         std::filesystem::remove_all(h);
@@ -4442,6 +4476,40 @@ int main(int argc, char** argv) {
         CHECK_NEAR(px(img, 0, 0, "R"), 0.5, 1e-4);   // a flat picture stays flat, at the edge too
         CHECK_NEAR(px(img, 63, 20, "G"), 0.5, 1e-4);
         CHECK_NEAR(px(img, 30, 20, "B"), 0.5, 1e-4);
+    });
+
+    test("blur: frame edges extend by default, black on request (#200)", [] {
+        for (double size : {6.0, 60.0}) {  // full resolution and the reduced-resolution path
+            auto c = comp(json::array({
+                {{"name", "K"}, {"type", "Constant"}, {"params", {{"color", {0.5, 0.5, 0.5, 1}}}}},
+                {{"name", "B"}, {"type", "Blur"}, {"inputs", {"K"}}, {"params", {{"size", {size, size}}}}},
+                {{"name", "D"}, {"type", "Blur"}, {"inputs", {"K"}}, {"params", {{"size", {size, size}}, {"edges", "black"}}}},
+            }));
+            auto img = render(*c, "B");
+            CHECK_NEAR(px(img, 0, 0, "R"), 0.5, 1e-3);  // a flat picture stays flat, at the edge too
+            CHECK_NEAR(px(img, 63, 20, "A"), 1.0, 1e-3);
+            auto blk = render(*c, "D");
+            CHECK(px(blk, 0, 0, "R") < 0.4);  // the old look: the border falls off to black
+        }
+    });
+
+    test("color correct: channels, alpha on its own (#199)", [] {
+        auto c = comp(json::array({
+            {{"name", "K"}, {"type", "Constant"}, {"params", {{"color", {0.25, 0.25, 0.25, 0.5}}}}},
+            {{"name", "C"}, {"type", "ColorCorrect"}, {"inputs", {"K"}}, {"params", {{"gain", {2, 2, 2, 2}}}}},
+            {{"name", "A"}, {"type", "ColorCorrect"}, {"inputs", {"K"}}, {"params", {{"gain", {2, 2, 2, 2}}, {"channels", "alpha"}}}},
+            {{"name", "R"}, {"type", "ColorCorrect"}, {"inputs", {"K"}}, {"params", {{"gain", {2, 2, 2, 2}}, {"channels", {"R"}}}}},
+        }));
+        auto img = render(*c, "C");  // the default: colour only, as before
+        CHECK_NEAR(px(img, 5, 5, "R"), 0.5, 1e-4);
+        CHECK_NEAR(px(img, 5, 5, "A"), 0.5, 1e-4);
+        img = render(*c, "A");
+        CHECK_NEAR(px(img, 5, 5, "R"), 0.25, 1e-4);
+        CHECK_NEAR(px(img, 5, 5, "A"), 1.0, 1e-4);
+        img = render(*c, "R");
+        CHECK_NEAR(px(img, 5, 5, "R"), 0.5, 1e-4);
+        CHECK_NEAR(px(img, 5, 5, "G"), 0.25, 1e-4);
+        CHECK_NEAR(px(img, 5, 5, "A"), 0.5, 1e-4);
     });
 
     test("lookup curves: cusp and flat points (#166)", [] {
