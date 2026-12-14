@@ -963,7 +963,18 @@ static bool pidAlive(long long pid) {
     CloseHandle(h);
     return alive;
 #else
-    return ::kill((pid_t)pid, 0) == 0 || errno == EPERM;
+    if (::kill((pid_t)pid, 0) != 0 && errno != EPERM) return false;
+#ifdef __linux__
+    // a process that has ended but nobody reaped yet (a zombie: in a container whose first process doesn't
+    // reap orphans, the worker's would stay one) still answers kill(0)
+    std::ifstream st("/proc/" + std::to_string(pid) + "/stat");
+    std::string line;
+    if (std::getline(st, line)) {
+        const auto rp = line.rfind(')');
+        if (rp != std::string::npos && rp + 2 < line.size() && (line[rp + 2] == 'Z' || line[rp + 2] == 'X')) return false;
+    }
+#endif
+    return true;
 #endif
 }
 
