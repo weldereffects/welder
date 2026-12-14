@@ -3,6 +3,7 @@
 //
 // All of them take input 0 = image, input 1 = optional mask, and support
 // `channels` (which channels to affect) and `mix`.
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <optional>
@@ -363,6 +364,9 @@ class ColorCorrectNode : public PixelOp {
     bool gpuOp(RenderArgs& a, const Image& out, GpuOp& g) override {
         g.r = out.ch("R"), g.g = out.ch("G"), g.b = out.ch("B");
         if (g.r < 0 || g.g < 0 || g.b < 0) return false;
+        // the GPU kernel writes R, G and B together: any other pick of channels stays on the CPU
+        ChannelSet sel = parseChannels(params, "channels", "rgb", out.channels);
+        if (sel.size() != 3 || channelIndex(sel, "R") < 0 || channelIndex(sel, "G") < 0 || channelIndex(sel, "B") < 0) return false;
         const Range rs[4] = {range("", a.frame), range("shadows", a.frame), range("midtones", a.frame), range("highlights", a.frame)};
         g.name = "ColorCorrect";
         g.op = 10;
@@ -408,12 +412,34 @@ class ColorCorrectNode : public PixelOp {
         float t = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
         return t * t * (3 - 2 * t);
     }
-    void apply(RenderArgs& a, Image& out, const std::vector<int>&, const std::vector<int>&) override {
+    // One channel on its own (alpha, #199): contrast, gamma, gain and offset from the colour
+    // knobs' fourth value; saturation means nothing for a single channel.
+    static float applyRange1(const Range& R, float v) {
+        if (R.con[3] != 1) v = 0.18f * std::pow(std::max(v, 0.0f) / 0.18f, (float)R.con[3]) + std::min(v, 0.0f);
+        if (R.gam[3] != 1 && v > 0 && R.gam[3] > 0) v = std::pow(v, (float)(1.0 / R.gam[3]));
+        return v * (float)R.gain[3] + (float)R.off[3];
+    }
+    void apply(RenderArgs& a, Image& out, const std::vector<int>& idx, const std::vector<int>&) override {
         Range M = range("", a.frame), S = range("shadows", a.frame), Mi = range("midtones", a.frame),
               H = range("highlights", a.frame);
+        const bool idM = M.identity(), idS = S.identity(), idMi = Mi.identity(), idH = H.identity();
+        auto picked = [&](int c) { return c >= 0 && std::find(idx.begin(), idx.end(), c) != idx.end(); };
+        // the alpha on its own, its shadows / midtones / highlights by its own value
+        const int A = out.ch("A");
+        if (picked(A))
+            for (int y = out.bounds.y1; y < out.bounds.y2; ++y)
+                for (int x = out.bounds.x1; x < out.bounds.x2; ++x) {
+                    float* p = out.px(x, y);
+                    const float l = p[A];
+                    const float ws = 1.0f - smooth(0.0f, 0.09f, l), wh = smooth(0.5f, 1.0f, l), wm = std::max(0.0f, 1.0f - ws - wh);
+                    const float base = applyRange1(M, l);
+                    p[A] = ws * applyRange1(S, base) + wm * applyRange1(Mi, base) + wh * applyRange1(H, base);
+                }
         int r = out.ch("R"), g = out.ch("G"), b = out.ch("B");
         if (r < 0 || g < 0 || b < 0) return;
-        const bool idM = M.identity(), idS = S.identity(), idMi = Mi.identity(), idH = H.identity();
+        // the colour is corrected as a whole (saturation needs all three); only the picked ones are kept
+        const bool pr = picked(r), pg = picked(g), pb = picked(b);
+        if (!pr && !pg && !pb) return;
         for (int y = out.bounds.y1; y < out.bounds.y2; ++y)
             for (int x = out.bounds.x1; x < out.bounds.x2; ++x) {
                 float* p = out.px(x, y);
@@ -428,9 +454,9 @@ class ColorCorrectNode : public PixelOp {
                 if (!idS) applyRange(S, s);
                 if (!idMi) applyRange(Mi, m);
                 if (!idH) applyRange(H, h);
-                p[r] = ws * s[0] + wm * m[0] + wh * h[0];
-                p[g] = ws * s[1] + wm * m[1] + wh * h[1];
-                p[b] = ws * s[2] + wm * m[2] + wh * h[2];
+                if (pr) p[r] = ws * s[0] + wm * m[0] + wh * h[0];
+                if (pg) p[g] = ws * s[1] + wm * m[1] + wh * h[1];
+                if (pb) p[b] = ws * s[2] + wm * m[2] + wh * h[2];
             }
     }
 };
