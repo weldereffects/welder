@@ -1663,6 +1663,40 @@ int main(int argc, char** argv) {
         ml::setHome("");
     });
 
+#ifndef _WIN32
+    test("ML: a worker that dies as it starts says why (#81)", [&] {
+        namespace fs = std::filesystem;
+        auto root = tmp / "ml_start_dies";
+        fs::remove_all(root);
+        fs::create_directories(root / "bin" / "ml");
+        fs::create_directories(root / "home");
+        std::ofstream(root / "bin" / "ml" / "strata_ml_worker.py") << "# stand-in\n";
+        std::ofstream(root / "home" / "worker.log") << "an older run\n";
+        const fs::path py = root / "fake-python";
+        std::ofstream(py) << "#!/bin/sh\necho 'ImportError: DLL load failed while importing _multiarray_umath' >&2\nexit 3\n";
+        fs::permissions(py, fs::perms::owner_all);
+        setenv("STRATA_ML_PYTHON", py.c_str(), 1);
+        ml::setHome((root / "home").string());
+        ml::setAppDir((root / "bin").string());
+        std::string err;
+        CHECK(ml::launchWorker(&err));
+        std::string why;
+        for (int i = 0; i < 100 && why.empty(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            why = ml::workerStartProblem();
+        }
+        CHECK(why.find("stopped as it started") != std::string::npos);
+        CHECK(why.find("DLL load failed") != std::string::npos);  // what Python printed, from this run only
+        CHECK(why.find("Visual C++ Redistributable") != std::string::npos);
+        CHECK(why.find("an older run") == std::string::npos);
+        // Start works again at once (it used to wait a minute and look like it did nothing)
+        CHECK(ml::launchWorker(&err));
+        unsetenv("STRATA_ML_PYTHON");
+        ml::setAppDir("");
+        ml::setHome("");
+    });
+#endif
+
     test("ML: offline mode is a file in the ML home", [&] {
         auto h = tmp / "mloffline";
         std::filesystem::remove_all(h);

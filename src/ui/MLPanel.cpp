@@ -153,6 +153,20 @@ void workerSection(App& app, const std::string& needPkg) {
         ImGui::TextColored(kWarn, "not running");
         ImGui::SameLine();
         if (ImGui::SmallButton("start")) ensureWorker(app);
+        // the last start failed: say why (exit code and what Python printed) instead of nothing (#81)
+        static double checked = -1e9;
+        static std::string why;
+        if (ImGui::GetTime() - checked > 0.5) {
+            checked = ImGui::GetTime();
+            why = ml::workerStartProblem();
+        }
+        if (!why.empty()) {
+            label("");
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextColored(kBad, "%s", why.c_str());
+            ImGui::PopTextWrapPos();
+            if (ImGui::SmallButton("copy##workerwhy")) ImGui::SetClipboardText(why.c_str());
+        }
     }
     // GaussianSplat trains with gsplat's CUDA kernels from the second environment
     if (needPkg == "gsplat") {

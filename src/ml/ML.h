@@ -85,6 +85,9 @@ struct WorkerInfo {
 WorkerInfo workerInfo();
 // Start the worker in the background (no console window). False + reason if it can't.
 bool launchWorker(std::string* err);
+// Why the worker this Welder last started stopped before its first heartbeat: the exit code and the last
+// lines it printed (worker.log gets Python's own output too). "" while it's starting or once it runs.
+std::string workerStartProblem();
 // Stop the worker after its current job; with cancelRunning, cancel that job too (the Stop button, quitting).
 void stopWorker(bool cancelRunning = false);
 // Make sure a worker that can run job `key` is (or will soon be) running: launches one when none is
