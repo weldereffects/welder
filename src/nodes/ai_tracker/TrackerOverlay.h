@@ -41,6 +41,10 @@ bool startAITracking(App& app, Node* n, int dir);
 // Each UI frame: keys what the tracking job has tracked since the last call, reports when it ends.
 void aiTrackerPoll(App& app);
 bool aiTrackerTracking();
+// Auto-Detect Subjects (the ait_auto_detect button): RT-DETR on the current frame on its own thread;
+// aiTrackerPoll spawns a point on each subject it finds.
+bool startAutoDetect(App& app, Node* n);
+bool aiTrackerDetecting();
 
 // (UI tests) the screen position of an image position, as last drawn; whether Add Point is armed
 ImVec2 aiTrackerTestScreen(double x, double y);

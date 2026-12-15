@@ -310,27 +310,38 @@ def install_runtime(ctx, fetch):
     return name
 
 
+def _fetch(ctx, url, path, what, lo=0.0, hi=1.0):
+    import urllib.request
+
+    tmp = path + ".part"
+    with urllib.request.urlopen(url, timeout=60) as r, open(tmp, "wb") as f:
+        total = float(r.headers.get("Content-Length") or 0)
+        while True:
+            ctx.check()
+            b = r.read(1 << 20)
+            if not b:
+                break
+            f.write(b)
+            frac = f.tell() / total if total else 0.0
+            ctx.progress(lo + (hi - lo) * frac, f"{what}: {f.tell() / 1e6:.0f} MB")
+    os.replace(tmp, path)
+
+
+def ensure_runtime(ctx, lo=0.95, hi=1.0):
+    """ONNX Runtime for the other ONNX models the AITracker loads (Florence-2, RT-DETR: models.json
+    "onnxruntime": true), after their Hugging Face download."""
+    return install_runtime(ctx, lambda url, path, what: _fetch(ctx, url, path, what, lo, hi))
+
+
 def install(ctx, m, dest):
     """The ML panel's download: checkpoint -> ONNX (checked) in dest, plus ONNX Runtime."""
     import subprocess
-    import urllib.request
 
     size = int(m.get("input_size", 256))
     out = os.path.join(dest, f"tapnextpp_{size}.onnx")
 
     def fetch(url, path, what, lo=0.0, hi=1.0):
-        tmp = path + ".part"
-        with urllib.request.urlopen(url, timeout=60) as r, open(tmp, "wb") as f:
-            total = float(r.headers.get("Content-Length") or 0)
-            while True:
-                ctx.check()
-                b = r.read(1 << 20)
-                if not b:
-                    break
-                f.write(b)
-                frac = f.tell() / total if total else 0.0
-                ctx.progress(lo + (hi - lo) * frac, f"{what}: {f.tell() / 1e6:.0f} MB")
-        os.replace(tmp, path)
+        _fetch(ctx, url, path, what, lo, hi)
 
     install_runtime(ctx, lambda url, path, what: fetch(url, path, what, 0.0, 0.05))
     if os.path.exists(out):

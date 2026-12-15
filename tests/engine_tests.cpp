@@ -58,6 +58,8 @@
 #include "nodes/ai_tracker/AITrackerNode.h"
 #include "nodes/ai_tracker/TrackMath.h"
 #include "nodes/ai_tracker/TrackingWorker.h"
+#include "nodes/ai_tracker/models/FlorenceGrounder.h"
+#include "nodes/ai_tracker/models/RtDetrDetector.h"
 #include "nodes/SceneImport.h"
 #include "nodes/PointMesh.h"
 #include "nodes/MeshEdit.h"
@@ -5590,6 +5592,258 @@ int main(int argc, char** argv) {
             double u1, v1, u2, v2;
             CHECK(kc && cam->project(V3(0.3, 0.2, -0.4), 64, 48, u1, v1) && kc->project(V3(0.3, 0.2, -0.4), 64, 48, u2, v2));
             CHECK(std::fabs(u1 - u2) < 1e-3 && std::fabs(v1 - v2) < 1e-3);
+        }
+    });
+
+    test("AITracker: cut detection, AI Guide re-finds the target after a cut", [] {
+        using namespace aitrack;
+        // cut score: the same picture 0, a whole-frame change ~1, a small shift low
+        auto plate = [](int S, double shift, float base) {
+            std::vector<float> v((size_t)S * S * 3);
+            for (int y = 0; y < S; ++y)
+                for (int x = 0; x < S; ++x) {
+                    const double g = base + 0.4 * std::sin((x + shift) * 0.2) * std::cos(y * 0.15);
+                    for (int c = 0; c < 3; ++c) v[((size_t)y * S + x) * 3 + c] = (float)std::clamp(g, -1.0, 1.0);
+                }
+            return v;
+        };
+        const auto a = cutThumb(plate(64, 0, 0.3f), 64), a2 = cutThumb(plate(64, 1.5, 0.3f), 64), b = cutThumb(plate(64, 7, -0.5f), 64);
+        CHECK(a.size() == 32 * 32);
+        CHECK_NEAR(cutScore(a, a), 0, 1e-12);
+        CHECK(cutScore(a, a2) < 0.2);  // a camera move
+        CHECK(cutScore(a, b) > 0.6);   // another shot
+        CHECK(guideFrom("Find Start + Cuts") == Guide::FindStartAndCuts && guideFrom("Re-center at Cuts") == Guide::RecenterAtCuts &&
+              guideFrom("Off") == Guide::Off);
+
+        // the worker: a stand-in model (+2 model px a step since its last reset) and grounder (the
+        // target at (0.25, 0.25) of the frame, top-first); frames 6 on are another shot
+        struct Fake : PointModel {
+            std::vector<Vec2> q;
+            int n = 0, resets = 0;
+            int* resetCount = nullptr;
+            int inputSize() const override { return 16; }
+            void reset(const std::vector<Vec2>& qs) override {
+                q = qs, n = 0;
+                if (resetCount) ++*resetCount;
+            }
+            bool step(const std::vector<float>&, std::vector<Vec2>& xy, std::vector<double>& vis, std::string*) override {
+                xy.clear(), vis.clear();
+                for (auto p : q) xy.push_back({p.x + 2.0 * n, p.y}), vis.push_back(0.9);
+                ++n;
+                return true;
+            }
+            std::string device() const override { return "CPU"; }
+        };
+        struct FakeGrounder : TextGrounder {
+            int* calls;
+            int* alive;
+            bool find;
+            FakeGrounder(int* c, int* a, bool f) : calls(c), alive(a), find(f) { ++*alive; }
+            ~FakeGrounder() override { --*alive; }
+            int inputSize() const override { return 16; }
+            bool ground(const std::vector<float>& rgb, const std::string& phrase, std::vector<Grounding>& out, std::string*) override {
+                ++*calls;
+                CHECK(rgb.size() == 16 * 16 * 3 && phrase == "her nose");
+                CHECK(rgb[0] >= 0 && rgb[0] <= 1);  // [0, 1], not the model's [-1, 1]
+                out.clear();
+                if (find) out.push_back({"her nose", {0.2, 0.2, 0.3, 0.3}});
+                return true;
+            }
+        };
+        auto source = [](double frame, int S, FrameData& fd, std::string*) {
+            const float v = frame >= 6 ? -0.6f : 0.6f;
+            if (S > 0) fd.rgb.assign(size_t(S) * S * 3, v);
+            if (fd.extraSize > 0) fd.extra.assign(size_t(fd.extraSize) * fd.extraSize * 3, (v + 1) / 2);
+            return true;
+        };
+        struct Run {
+            std::vector<TrackSample> s;
+            TrackingWorker::Status st;
+            int calls = 0, alive = 0, resets = 0;
+        };
+        auto runJob = [&](Guide guide, bool find, bool cuts = true, int points = 2) {
+            Run r;
+            TrackJob job;
+            for (int i = 0; i < points; ++i) job.points.push_back(i), job.seedPx.push_back({960.0 + 100 * i, 540});
+            job.seed = 1, job.first = 1, job.last = 10, job.direction = 1;
+            job.detectCuts = cuts, job.guide = guide, job.target = "her nose";
+            TrackingWorker w;
+            int* rc = &r.resets;
+            w.setGrounderFactory([&r, find](const TrackJob&, std::string*) {
+                CHECK(r.alive == 0);  // never two at once: each one goes before the next
+                return std::unique_ptr<TextGrounder>(new FakeGrounder(&r.calls, &r.alive, find));
+            });
+            CHECK(w.start(job, source, [rc](const TrackJob&, std::string*) {
+                auto m = std::make_unique<Fake>();
+                m->resetCount = rc;
+                return std::unique_ptr<PointModel>(std::move(m));
+            }));
+            w.join();
+            r.st = w.status();
+            r.s = w.take();
+            return r;
+        };
+        auto at = [](const Run& r, int point, double f) -> const TrackSample* {
+            for (auto& s : r.s)
+                if (s.point == point && s.frame == f) return &s;
+            return nullptr;
+        };
+        const double step = 2 * 1920 / 256.0;
+        // Off: the cut is reported, nothing else changes
+        {
+            Run r = runJob(Guide::Off, true);
+            CHECK(r.st.error.empty() && r.calls == 0);
+            CHECK(r.st.cuts == std::vector<double>({6}));
+            CHECK(at(r, 0, 6) && at(r, 0, 6)->position);
+            CHECK_NEAR(at(r, 0, 6)->x, 960 + 5 * step, 1e-9);
+        }
+        // detection off: no cuts
+        CHECK(runJob(Guide::Off, true, false).st.cuts.empty());
+        // Re-center at Cuts: the seed as placed, the target found at the cut, the model reset there
+        {
+            Run r = runJob(Guide::RecenterAtCuts, true);
+            CHECK(r.st.error.empty() && r.calls == 1 && r.alive == 0 && r.st.found == 1 && r.st.missed == 0);
+            CHECK(r.resets == 2);  // the seed, the cut
+            CHECK(!at(r, 0, 1));   // the seed's own key stays
+            CHECK_NEAR(at(r, 0, 5)->x, 960 + 4 * step, 1e-9);
+            const TrackSample* c = at(r, 0, 6);
+            CHECK(c && c->found && c->position);
+            CHECK_NEAR(c->x, 0.25 * 1920, 1e-9);
+            CHECK_NEAR(c->y, 0.75 * 1080, 1e-9);  // top-first 0.25 -> y up
+            CHECK_NEAR(at(r, 0, 7)->x, 0.25 * 1920 + step, 1e-9);  // tracked on from the found point
+            CHECK(at(r, 1, 6) && !at(r, 1, 6)->position && at(r, 1, 6)->vis == 0);  // the other point: lost after the cut
+            CHECK(at(r, 1, 10) && !at(r, 1, 10)->position);
+            CHECK(r.s.size() == 2 * 9);
+        }
+        // Find Start + Cuts: also on the seed frame (keyed there), before the point model loads
+        {
+            Run r = runJob(Guide::FindStartAndCuts, true, true, 1);
+            CHECK(r.st.error.empty() && r.calls == 2 && r.alive == 0 && r.st.found == 2);
+            const TrackSample* s = at(r, 0, 1);
+            CHECK(s && s->found && s->position);
+            CHECK_NEAR(s->x, 480, 1e-9);
+            CHECK_NEAR(at(r, 0, 2)->x, 480 + step, 1e-9);
+            CHECK_NEAR(at(r, 0, 6)->x, 480, 1e-9);
+        }
+        // not found at the cut: hidden from there (the model isn't run on), found nowhere: an error
+        {
+            Run r = runJob(Guide::RecenterAtCuts, false);
+            CHECK(r.st.error.empty() && r.st.missed == 1);
+            CHECK(at(r, 0, 5)->position && !at(r, 0, 6)->position && !at(r, 0, 10)->position);
+            CHECK(at(r, 0, 8)->vis == 0);
+            CHECK(r.resets == 1);
+            Run g = runJob(Guide::FindStartAndCuts, false);
+            CHECK(!g.st.error.empty() && g.st.error.find("her nose") != std::string::npos && g.s.empty() && g.resets == 0);
+        }
+    });
+
+    test("AITracker: Florence-2 answer parsing, RT-DETR decoding, class filter", [] {
+        using namespace aitrack;
+        // RT-DETR: per query the best wanted class, sigmoid score, centre / size -> corners, surest first
+        const std::vector<std::string> labels = {"person", "bicycle", "cup"};
+        const float logits[3 * 3] = {4, -5, -5,  -5, -5, 1,  -1, -5, -5};  // person .98, cup .73, person .27
+        const float boxes[3 * 4] = {0.5f, 0.5f, 0.2f, 0.4f,  0.1f, 0.9f, 0.3f, 0.3f,  0.5f, 0.5f, 1, 1};
+        DetectOptions o;
+        auto d = decodeDetections(logits, boxes, 3, 3, labels, o);
+        CHECK(d.size() == 2);
+        CHECK(d[0].label == "person" && d[1].label == "cup");
+        CHECK_NEAR(d[0].score, 1 / (1 + std::exp(-4.0)), 1e-9);
+        CHECK_NEAR(d[0].box.x1, 0.4, 1e-6);
+        CHECK_NEAR(d[0].box.y2, 0.7, 1e-6);
+        CHECK_NEAR(d[1].box.x1, 0, 1e-9);  // clamped into the frame
+        CHECK_NEAR(d[0].box.center().x, 0.5, 1e-6);
+        o.classes = splitClasses(" People ; cups");
+        CHECK(o.classes == std::vector<std::string>({"people", "cups"}));
+        CHECK(decodeDetections(logits, boxes, 3, 3, labels, o).size() == 2);
+        o.classes = {"cup"};
+        d = decodeDetections(logits, boxes, 3, 3, labels, o);
+        CHECK(d.size() == 1 && d[0].label == "cup");
+        o.classes = {}, o.maxCount = 1;
+        CHECK(decodeDetections(logits, boxes, 3, 3, labels, o).size() == 1);
+        o.maxCount = 10, o.minScore = 0.2;
+        CHECK(decodeDetections(logits, boxes, 3, 3, labels, o).size() == 3);
+        CHECK(splitClasses("").empty());
+        // the pre-tokenizer (GPT-2's split)
+        CHECK(BpeTokenizer::pretokenize("Locate the phrases: her nose's tip  ok") ==
+              std::vector<std::string>({"Locate", " the", " phrases", ":", " her", " nose", "'s", " tip", " ", " ok"}));
+        CHECK(BpeTokenizer::pretokenize("left shoe2") == std::vector<std::string>({"left", " shoe", "2"}));
+        // the real tokenizer and answers, when the model is here (WELDER_FLORENCE_DIR)
+        const std::string dir = std::getenv("WELDER_FLORENCE_DIR") ? std::getenv("WELDER_FLORENCE_DIR") : "";
+        if (dir.empty()) return;
+        BpeTokenizer tok;
+        std::string err;
+        CHECK(tok.load(findModelFile(dir, "tokenizer.json"), &err));
+        const auto ids = tok.encode("Locate the phrases in the caption: her nose");
+        CHECK(ids == std::vector<long long>({0, 574, 22486, 5, 22810, 11, 5, 3747, 35, 69, 8658, 2}));
+        CHECK(tok.decode(ids, true) == "Locate the phrases in the caption: her nose");
+        const long long loc0 = tok.idOf("<loc_0>");
+        CHECK(loc0 == 50269);
+        // what the Python reference answered for "her nose" on the astronaut
+        auto g = parseGrounding({2, 0, 1843, 8658, 50678, 50467, 50733, 50531, 2}, loc0, tok);
+        CHECK(g.size() == 1 && g[0].phrase == "her nose");
+        CHECK_NEAR(g[0].box.x1, 409.5 / 1000, 1e-12);
+        CHECK_NEAR(g[0].box.y2, 262.5 / 1000, 1e-12);
+        // two phrases, the second box's corners swapped
+        g = parseGrounding({0, 1843, loc0 + 10, loc0 + 20, loc0 + 30, loc0 + 40, 8658, loc0 + 50, loc0 + 60, loc0 + 5, loc0 + 6, 2}, loc0, tok);
+        CHECK(g.size() == 2 && g[1].phrase == "nose");
+        CHECK_NEAR(g[1].box.x1, 5.5 / 1000, 1e-12);
+        CHECK(parseGrounding({0, 1843, 2}, loc0, tok).empty());
+    });
+
+    test("AITracker: Florence-2 / RT-DETR on real images, then released", [] {
+        using namespace aitrack;
+        // needs the models, ONNX Runtime and the pictures (tools/ai_tracker_model_test.sh sets these)
+        const char* fd = std::getenv("WELDER_FLORENCE_DIR");
+        const char* rd = std::getenv("WELDER_RTDETR_DIR");
+        const char* im = std::getenv("WELDER_AITRACK_IMAGES");  // astronaut.png, coffee.png
+        if (!fd || !rd || !im || !*fd || !*rd || !*im) return;
+        auto load = [&](const std::string& file, int S) {
+            ReadOptions ro;
+            ro.raw = true;  // as displayed (8-bit sRGB)
+            ExrFile f = readImage(std::string(im) + "/" + file, ro);
+            std::vector<float> out;
+            const Image& img = *f.image;
+            resampleUnit(img.data.data(), img.bounds.width(), img.bounds.height(), img.nch(), S, out);
+            return out;
+        };
+        const int live = onnx::Session::liveCount();
+        std::string err;
+        {
+            auto g = FlorenceGrounder::open(fd, onnx::Device::Auto, &err);
+            CHECK(g != nullptr);
+            if (!g) {
+                std::printf("    florence: %s\n", err.c_str());
+                return;
+            }
+            std::vector<Grounding> got;
+            const auto t0 = std::chrono::steady_clock::now();
+            CHECK(g->ground(load("astronaut.png", FlorenceGrounder::kSize), "her nose", got, &err));
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            NormBox b;
+            CHECK(pickGrounding(got, b));
+            std::printf("    florence on %s: \"%s\" -> %.4f %.4f %.4f %.4f (%.0f ms)\n", g->device().c_str(), g->lastAnswer().c_str(), b.x1, b.y1,
+                        b.x2, b.y2, ms);
+            // the Python reference: <loc_409><loc_198><loc_464><loc_262> (its resize differs a little)
+            CHECK(std::abs(b.center().x - 0.437) < 0.02 && std::abs(b.center().y - 0.2305) < 0.02);
+            CHECK(onnx::Session::liveCount() == live + 4);
+            g->release();
+            CHECK(onnx::Session::liveCount() == live);  // all 4 sessions gone (their VRAM freed)
+            for (const auto& p : onnx::Backend::instance().openPaths()) CHECK(p.find("Florence") == std::string::npos && p.find(".onnx") == std::string::npos);
+        }
+        {
+            auto d = RtDetrDetector::open(rd, onnx::Device::Auto, &err);
+            CHECK(d != nullptr);
+            if (!d) return;
+            std::vector<Detection> got;
+            DetectOptions o;
+            CHECK(d->detect(load("coffee.png", RtDetrDetector::kSize), o, got, &err));
+            CHECK(!got.empty() && got[0].label == "cup" && got[0].score > 0.85);
+            for (auto& x : got) std::printf("    rt-detr on %s: %s %.3f\n", d->device().c_str(), x.label.c_str(), x.score);
+            o.classes = {"person"};
+            CHECK(d->detect(load("astronaut.png", RtDetrDetector::kSize), o, got, &err));
+            CHECK(got.size() == 1 && got[0].label == "person" && got[0].score > 0.85);
+            d.reset();  // the destructor releases
+            CHECK(onnx::Session::liveCount() == live);
         }
     });
 

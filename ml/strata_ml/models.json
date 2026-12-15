@@ -376,6 +376,36 @@
    "license_url": "https://github.com/google-deepmind/tapnet/blob/main/LICENSE",
    "install_note": "TAPNext++ isn't a Hugging Face download: Google publishes it as a PyTorch checkpoint, which Welder converts to ONNX on this machine. By hand (with the ML environment's python, from Welder's ml folder):\n  python -m strata_ml.tasks.tapnext_export --ckpt <checkpoint> --size 512 --out \"<this folder>/tapnextpp_512.onnx\"\nwith the checkpoint from https://storage.googleapis.com/gresearch/tapnextpp/tapnextpp_512.ckpt. The node also needs ONNX Runtime 1.32.0 (the native library, from its GitHub releases; the CUDA 12 build for NVIDIA cards) unpacked so <ML home>/onnxruntime/lib holds onnxruntime.dll (or libonnxruntime.so), or set WELDER_ONNXRUNTIME to its folder."
   },
+  "florence2-base-ft": {
+   "label": "Florence-2 base (AITracker: AI Target, finds a subject from words)",
+   "repo": "onnx-community/Florence-2-base-ft",
+   "files": [
+    "onnx/vision_encoder.onnx",
+    "onnx/embed_tokens.onnx",
+    "onnx/encoder_model.onnx",
+    "onnx/decoder_model.onnx",
+    "tokenizer.json",
+    "config.json"
+   ],
+   "size_gb": 1.09,
+   "gated": false,
+   "onnxruntime": true,
+   "license": "MIT (Microsoft)",
+   "license_url": "https://huggingface.co/microsoft/Florence-2-base-ft"
+  },
+  "rtdetr-r18": {
+   "label": "RT-DETR R18 (AITracker: Auto-Detect Subjects)",
+   "repo": "onnx-community/rtdetr_r18vd",
+   "files": [
+    "onnx/model.onnx",
+    "config.json"
+   ],
+   "size_gb": 0.09,
+   "gated": false,
+   "onnxruntime": true,
+   "license": "Apache 2.0",
+   "license_url": "https://huggingface.co/PekingU/rtdetr_r18vd"
+  },
   "owlv2-base": {
    "label": "OWLv2 base (TrackMask: find objects from text)",
    "repo": "google/owlv2-base-patch16-ensemble",

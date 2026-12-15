@@ -2075,14 +2075,35 @@ int main(int argc, char** argv) {
         // position (x, y) on the current frame, Track Forward, wait for it, Track Backward, wait, print the
         // point's keys (tools/ai_tracker_model_test.sh: the real tracking model).
         if (const char* tt = std::getenv("STRATA_TEST_AITRACKER_TRACK"); tt && *tt && !opt.screenshot.empty()) {
+            // "none": place no point (AI Guide Find Start + Cuts puts one on the AI Target); "detect":
+            // Auto-Detect Subjects first and track what it found
             double a[2] = {0, 0};
-            std::sscanf(tt, "%lf,%lf", &a[0], &a[1]);
+            const std::string tmode = tt;
+            const bool place = tmode != "none" && tmode != "detect";
+            if (place) std::sscanf(tt, "%lf,%lf", &a[0], &a[1]);
             ImGuiIO& tio = ImGui::GetIO();
             Node* an = activeAITracker(app);
             static int stage = 0, waitFrom = 0;
             static double seed = 0;
             aiTest = stage < 9;
-            if (an) {
+            if (an && !place) {
+                if (frameCount == 20) {
+                    seed = app.frame;
+                    if (tmode == "detect") aiTrackerButton(app, an, "ait_auto_detect");
+                }
+                if (frameCount == 30 && stage == 0) stage = -1;
+                if (stage == -1 && !aiTrackerDetecting()) stage = -2, waitFrom = frameCount;
+                if (stage == -2 && frameCount > waitFrom + 3) {
+                    std::printf("AITRACK placed %s\n", an->params.data.value("points", json::array()).dump().c_str());
+                    stage = startAITracking(app, an, 1) ? 1 : 9;
+                    if (stage == 9) {
+                        for (auto& m : app.log) std::printf("AITRACK log: %s\n", m.c_str());
+                        std::fflush(stdout);
+                    }
+                    waitFrom = frameCount;
+                }
+            }
+            if (an && place) {
                 if (frameCount == 20) {
                     seed = app.frame;
                     aiTrackerButton(app, an, "ait_add_point");
@@ -2094,7 +2115,9 @@ int main(int argc, char** argv) {
                 if (frameCount == 24) tio.AddMouseButtonEvent(0, true);
                 if (frameCount == 26) tio.AddMouseButtonEvent(0, false);
                 if (frameCount == 28) tio.AddMousePosEvent(5, 5);
-                if (frameCount == 30 && stage == 0) {
+            }
+            if (an) {
+                if (frameCount == 30 && stage == 0 && place) {
                     std::printf("AITRACK placed %s\n", an->params.data.value("points", json::array()).dump().c_str());
                     stage = startAITracking(app, an, 1) ? 1 : 9;
                     waitFrom = frameCount;
@@ -2104,7 +2127,7 @@ int main(int argc, char** argv) {
                 if (stage == 2 && frameCount > waitFrom + 3) {  // (the last results keyed)
                     app.frame = seed;
                     std::printf("AITRACK forward %s\n", an->params.data.value("points", json::array()).dump().c_str());
-                    stage = startAITracking(app, an, -1) ? 3 : 9;
+                    stage = startAITracking(app, an, -1) ? 3 : 4;  // (4: nothing behind the seed: print what's there)
                     waitFrom = frameCount;
                 }
                 if (stage == 3 && ended()) stage = 4, waitFrom = frameCount;
@@ -2680,7 +2703,7 @@ int main(int argc, char** argv) {
                 std::printf("%s %s (%dx%d)\n", ok ? "wrote" : "failed to write", opt.screenshot.c_str(), fbw, fbh);
                 break;
             }
-            if (frameCount > 2000 && !scanning && !holdTest && !aiTest && !aiTrackerTracking()) {
+            if (frameCount > 2000 && !scanning && !holdTest && !aiTest && !aiTrackerTracking() && !aiTrackerDetecting()) {
                 std::fprintf(stderr, "screenshot timed out\n");
                 break;
             }

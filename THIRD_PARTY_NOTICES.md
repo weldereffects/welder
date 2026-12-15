@@ -60,7 +60,8 @@ non-commercial use only, and LTX has its own licence terms. CorridorKey (Corrido
 included either, code or weights: the CorridorKey node downloads both from Corridor Digital's GitHub
 and Hugging Face pages, under the Corridor Key Licence 2.0. The AITracker's TAPNext++ weights
 (Apache-2.0) come from Google's storage and are converted to ONNX on your machine; ONNX Runtime
-(MIT) is downloaded from Microsoft's GitHub releases with them.
+(MIT) is downloaded from Microsoft's GitHub releases with them. Its AI Target model, Florence-2 base
+(MIT), and its Auto-Detect model, RT-DETR R18 (Apache-2.0), download from Hugging Face as ONNX files.
 GeoGen's compiled helpers (FlexGEMM, CuMesh, o-voxel; MIT) are downloaded by ML setup as wheels this
 repository's GitHub workflow builds; CuMesh is built without its BVH, which carries NVIDIA's
 non-commercial source licence. GeoGen never installs nvdiffrast or RMBG-2.0 (both non-commercial).

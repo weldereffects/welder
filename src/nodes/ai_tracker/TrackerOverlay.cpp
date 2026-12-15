@@ -3,17 +3,22 @@
 #include "TrackerOverlay.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
 #include <set>
+#include <thread>
 
 #include "AITrackerNode.h"
 #include "TrackMath.h"
 #include "TrackingWorker.h"
+#include "models/RtDetrDetector.h"
 #include "color/Color.h"
 #include "core/Engine.h"
 #include "ui/Panels.h"
@@ -59,6 +64,40 @@ struct TrackRun {
     double smoothSigma = 0;      // Smooth: run over the tracked keys when the job ends
 } gRun;
 std::unique_ptr<Engine> gTrackEngine;  // the worker's own engine (only the worker thread renders on it)
+
+// Auto-Detect Subjects: RT-DETR on one frame, on its own thread (loaded for that frame, then released).
+struct DetectRun {
+    std::thread thread;
+    std::atomic<bool> running{false};
+    bool reported = true;
+    std::string node, error, device;
+    double frame = 0, W = 0, H = 0;
+    std::vector<aitrack::Detection> found;
+    ~DetectRun() {
+        if (thread.joinable()) thread.join();
+    }
+} gDetect;
+
+// The comp's OCIO display / view (what the viewer shows): image models want display-referred pixels.
+// Raw counts as the default view.
+void displayOf(App& app, std::string& config, std::string& working, std::string& display, std::string& view) {
+    if (!app.comp) return;
+    config = color::configOf(app.comp.get());
+    working = color::workingOf(app.comp.get());
+    if (color::haveOCIO()) {
+        const auto& pr = app.comp->project;
+        display = pr.viewerDisplay.empty() ? color::defaultDisplay(config) : pr.viewerDisplay;
+        view = pr.viewerView.empty() || pr.viewerView == "Raw" ? color::defaultView(config, display) : pr.viewerView;
+    }
+}
+
+void ensureTrackEngine() {
+    if (!gTrackEngine) {
+        EngineOptions o;
+        o.cacheBytes = size_t(512) << 20;
+        gTrackEngine = std::make_unique<Engine>(o);
+    }
+}
 
 double r3(double v) { return std::round(v * 1000) / 1000; }
 
@@ -402,7 +441,41 @@ bool startAITracking(App& app, Node* n, int dir) {
     std::vector<int> which;
     for (int i = 0; i < (int)pts.size(); ++i)
         if (pts[i].value("enabled", true) && (gS.sel.empty() || gS.sel.count(i))) which.push_back(i);
+    const json& P = n->params.data;
     aitrack::TrackJob job;
+    job.guide = aitrack::guideFrom(P.value("ai_guide", std::string("Off")));
+    job.target = P.value("ai_target", std::string());
+    while (!job.target.empty() && std::isspace((unsigned char)job.target.back())) job.target.pop_back();
+    while (!job.target.empty() && std::isspace((unsigned char)job.target.front())) job.target.erase(job.target.begin());
+    const bool guided = job.guide != aitrack::Guide::Off && !job.target.empty();
+    if (job.guide != aitrack::Guide::Off && job.target.empty()) {
+        app.message(name + ": AI Guide is on but AI Target is empty - type what to follow (\"her nose\")");
+        return false;
+    }
+    if (guided) {
+        job.grounderDir = aitrack::florenceModelDir();
+        if (job.grounderDir.empty()) {
+            app.message(name + ": AI Guide needs Florence-2 (florence2-base-ft) - download it in the ML panel's model list");
+            return false;
+        }
+    }
+    // Find Start with no point to steer: a point to put on the target (placed on the seed frame by the
+    // job; made here at the frame's centre, the edit lands before the job's first keys)
+    bool made = false;
+    if (guided && job.guide == aitrack::Guide::FindStartAndCuts && which.empty() && pts.empty()) {
+        const Format f0 = nodeFormatUI(app, n, seed);
+        const double cx = r3(f0.width / 2.0), cy = r3(f0.height / 2.0);
+        const std::string label = job.target;
+        app.checkpoint();
+        editPoints(app, name, [seed, cx, cy, label](json& q) {
+            json p = aitrack::newPoint(q, seed, cx, cy);
+            p["name"] = label;
+            q.push_back(p);
+        });
+        made = true;
+        job.points = {0};
+        job.seedPx = {{cx, cy}};
+    }
     for (int i : which) {
         const aitrack::PointSample s = aitrack::sampleAt(pts[i], seed);
         if (!s.ok) continue;
@@ -423,13 +496,14 @@ bool startAITracking(App& app, Node* n, int dir) {
     job.direction = dir;
     const Format fmt = nodeFormatUI(app, n, seed);
     job.W = fmt.width, job.H = fmt.height;
-    const json& P = n->params.data;
     const int size = aitrack::qualitySize(P.value("quality", std::string("Fast 256")));
     job.pauseWhenHidden = P.value("when_hidden", std::string("Keep Tracking")) == "Pause";
     job.refine = P.value("neural_refine", true);
     job.trackScale = P.value("track_scale", false);
+    job.detectCuts = P.value("detect_cuts", true);
+    job.cutThreshold = P.value("cut_threshold", 0.35);
     for (int i : job.points) {
-        const aitrack::PointSample s = aitrack::sampleAt(pts[i], seed);
+        const aitrack::PointSample s = made ? aitrack::PointSample() : aitrack::sampleAt(pts[i], seed);
         job.seedRotate.push_back(s.rotScale ? s.rotate : 0.0);
         job.seedScale.push_back(s.rotScale ? s.scale : 1.0);
     }
@@ -442,17 +516,13 @@ bool startAITracking(App& app, Node* n, int dir) {
     // what the viewer shows: the comp's OCIO display and view (Raw counts as the default view: the
     // model needs display-referred pixels whatever the viewer is set to)
     std::string config, working, display, view;
-    if (app.comp) {
-        config = color::configOf(app.comp.get());
-        working = color::workingOf(app.comp.get());
-        if (color::haveOCIO()) {
-            const auto& pr = app.comp->project;
-            display = pr.viewerDisplay.empty() ? color::defaultDisplay(config) : pr.viewerDisplay;
-            view = pr.viewerView.empty() || pr.viewerView == "Raw" ? color::defaultView(config, display) : pr.viewerView;
-        }
+    displayOf(app, config, working, display, view);
+    if (gDetect.running) {
+        app.message(name + ": Auto-Detect is still running");
+        return false;
     }
     // the seed frame keeps (or gets) its own key: the points as they are there
-    app.checkpoint();
+    if (!made) app.checkpoint();
     {
         const std::vector<int> idx = job.points;
         const std::vector<aitrack::Vec2> at = job.seedPx;
@@ -469,11 +539,7 @@ bool startAITracking(App& app, Node* n, int dir) {
     }
     App* ap = &app;
     auto source = [ap, name, config, working, display, view](double frame, int S, aitrack::FrameData& fd, std::string* err) {
-        if (!gTrackEngine) {
-            EngineOptions o;
-            o.cacheBytes = size_t(512) << 20;
-            gTrackEngine = std::make_unique<Engine>(o);
-        }
+        ensureTrackEngine();
         std::shared_lock<std::shared_timed_mutex> lock(ap->compM);
         Node* t = ap->comp ? ap->comp->find(name) : nullptr;
         Node* src = t ? t->input(0) : nullptr;
@@ -482,7 +548,7 @@ bool startAITracking(App& app, Node* n, int dir) {
             return false;
         }
         return aitrack::renderModelFrame(*gTrackEngine, src, frame, S, config, working, display, view, fd.rgb, err,
-                                         fd.wantLuma ? &fd.luma : nullptr);
+                                         fd.wantLuma ? &fd.luma : nullptr, fd.extraSize, &fd.extra);
     };
     std::string err;
     if (!gRun.worker.start(job, source, {}, &err)) {
@@ -494,11 +560,130 @@ bool startAITracking(App& app, Node* n, int dir) {
     gRun.first = dir > 0 ? seed : job.first, gRun.last = dir < 0 ? seed : job.last;
     gRun.smoothSigma = aitrack::smoothSigma(P.value("smooth", 0.0));
     app.message(name + ": tracking " + std::to_string(job.points.size()) + (job.points.size() == 1 ? " point " : " points ") + label +
-                " from frame " + std::to_string((int)seed) + " (Esc cancels)");
+                " from frame " + std::to_string((int)seed) +
+                (guided ? std::string(job.guide == aitrack::Guide::FindStartAndCuts ? ", finding \"" : ", re-finding \"") + job.target +
+                              (job.guide == aitrack::Guide::FindStartAndCuts ? "\" first" : "\" after cuts")
+                        : std::string()) +
+                " (Esc cancels)");
     return true;
 }
 
+// Auto-Detect Subjects: render the frame, find the subjects, spawn a point on each (on the main thread).
+bool startAutoDetect(App& app, Node* n) {
+    const std::string name = n->name;
+    if (gDetect.running) {
+        app.message(name + ": Auto-Detect is already running");
+        return false;
+    }
+    if (gRun.worker.running()) {
+        app.message(name + ": wait for tracking to finish (or Esc) before Auto-Detect");
+        return false;
+    }
+    if (!n->input(0)) {
+        app.message(name + ": connect a plate to detect subjects on");
+        return false;
+    }
+    const std::string dir = aitrack::rtDetrModelDir();
+    if (dir.empty()) {
+        app.message(name + ": Auto-Detect needs RT-DETR (rtdetr-r18) - download it in the ML panel's model list");
+        return false;
+    }
+    if (gDetect.thread.joinable()) gDetect.thread.join();
+    const json& P = n->params.data;
+    aitrack::DetectOptions o;
+    o.minScore = std::clamp(P.value("detect_min_score", 0.5), 0.01, 1.0);
+    o.maxCount = std::clamp((int)std::lround(P.value("detect_max", 10.0)), 1, 100);
+    o.classes = aitrack::splitClasses(P.value("detect_classes", std::string()));
+    const double frame = app.frame;
+    const Format fmt = nodeFormatUI(app, n, frame);
+    std::string config, working, display, view;
+    displayOf(app, config, working, display, view);
+    gDetect.node = name, gDetect.frame = frame, gDetect.W = fmt.width, gDetect.H = fmt.height;
+    gDetect.error.clear(), gDetect.found.clear(), gDetect.device.clear();
+    gDetect.reported = false;
+    gDetect.running = true;
+    App* ap = &app;
+    gDetect.thread = std::thread([ap, name, dir, o, frame, config, working, display, view] {
+        std::string err;
+        std::vector<float> rgb, unused;
+        bool ok = false;
+        {
+            ensureTrackEngine();
+            std::shared_lock<std::shared_timed_mutex> lock(ap->compM);
+            Node* t = ap->comp ? ap->comp->find(name) : nullptr;
+            Node* src = t ? t->input(0) : nullptr;
+            if (!src) err = "the AITracker or its input went away";
+            else ok = aitrack::renderModelFrame(*gTrackEngine, src, frame, 0, config, working, display, view, unused, &err, nullptr,
+                                                aitrack::RtDetrDetector::kSize, &rgb);
+        }
+        std::vector<aitrack::Detection> found;
+        std::string device;
+        if (ok) {
+            // loaded for this frame only: released (VRAM freed) as soon as it has answered
+            auto det = aitrack::RtDetrDetector::open(dir, onnx::Device::Auto, &err);
+            if (!det) ok = false;
+            else {
+                ok = det->detect(rgb, o, found, &err);
+                device = det->device();
+                det->release();
+            }
+        }
+        gDetect.error = ok ? "" : (err.empty() ? "detection failed" : err);
+        gDetect.found = std::move(found);
+        gDetect.device = device;
+        gDetect.running = false;
+    });
+    app.message(name + ": finding subjects on frame " + std::to_string((int)frame) + "...");
+    return true;
+}
+
+bool aiTrackerDetecting() { return gDetect.running; }
+
 void aiTrackerPoll(App& app) {
+    if (!gDetect.reported && !gDetect.running) {
+        if (gDetect.thread.joinable()) gDetect.thread.join();
+        gDetect.reported = true;
+        const std::string name = gDetect.node;
+        if (!gDetect.error.empty()) app.message(name + ": Auto-Detect failed: " + gDetect.error);
+        else if (gDetect.found.empty()) app.message(name + ": Auto-Detect found no subjects (try a lower min score or other classes)");
+        else {
+            const auto found = gDetect.found;
+            const double f = gDetect.frame, W = gDetect.W, H = gDetect.H;
+            Node* tn = app.comp ? app.comp->find(name) : nullptr;
+            const int first = tn ? (int)aitrack::pointsOf(tn->params.data).size() : 0;
+            app.checkpoint();
+            editPoints(app, name, [found, f, W, H](json& q) {
+                std::map<std::string, int> count;
+                for (auto& p : q)
+                    if (p.is_object()) {
+                        const std::string nm = p.value("name", std::string());
+                        const auto sp = nm.rfind(' ');
+                        if (sp != std::string::npos) {
+                            const int k = std::atoi(nm.c_str() + sp + 1);
+                            int& c = count[nm.substr(0, sp)];
+                            c = std::max(c, k);
+                        }
+                    }
+                for (const auto& d : found) {
+                    const aitrack::Vec2 c = d.box.center();  // top-first [0, 1] -> keyframe space (y up)
+                    json p = aitrack::newPoint(q, f, r3(c.x * W), r3((1.0 - c.y) * H));
+                    p["name"] = d.label + " " + std::to_string(++count[d.label]);
+                    q.push_back(p);
+                }
+            });
+            gS.sel.clear();
+            for (int i = 0; i < (int)found.size(); ++i) gS.sel.insert(first + i);
+            std::string m = name + ": Auto-Detect added " + std::to_string(found.size()) + (found.size() == 1 ? " point:" : " points:");
+            for (size_t i = 0; i < found.size() && i < 6; ++i) {
+                char b[80];
+                std::snprintf(b, sizeof(b), "%s %s %d%%", i ? "," : "", found[i].label.c_str(), (int)std::lround(found[i].score * 100));
+                m += b;
+            }
+            if (found.size() > 6) m += ", ...";
+            if (!gDetect.device.empty()) m += " (on " + gDetect.device + ")";
+            app.message(m);
+        }
+    }
     if (gRun.reported && !gRun.worker.running()) return;
     std::vector<aitrack::TrackSample> got = gRun.worker.take();
     if (!got.empty()) {  // keyed into the same undo step the Track button opened
@@ -535,6 +720,15 @@ void aiTrackerPoll(App& app) {
             m += b;
             if (st.refineTried > 0) m += ", refined " + std::to_string(st.refined) + " of " + std::to_string(st.refineTried) + " point positions";
             if (gRun.smoothSigma > 0) m += ", smoothed";
+        }
+        if (!st.cuts.empty()) {
+            m += "; cuts at frame";
+            for (size_t i = 0; i < st.cuts.size() && i < 8; ++i) m += (i ? ", " : " ") + std::to_string((int)st.cuts[i]);
+            if (st.cuts.size() > 8) m += " ...";
+        }
+        if (st.found + st.missed > 0) {
+            m += "; AI Target found " + std::to_string(st.found) + " of " + std::to_string(st.found + st.missed) + " times";
+            if (!st.grounderDevice.empty()) m += " (on " + st.grounderDevice + ")";
         }
         if (!st.note.empty()) m += " - " + st.note;
         app.message(m);
@@ -582,6 +776,10 @@ bool aiTrackerButton(App& app, Node* n, const std::string& action) {
                 x->paramsChanged();
             }
         });
+        return true;
+    }
+    if (action == "ait_auto_detect") {
+        startAutoDetect(app, n);
         return true;
     }
     if (action == "ait_cancel") {
