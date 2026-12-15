@@ -1666,6 +1666,58 @@ int main(int argc, char** argv) {
         ml::setHome("");
     });
 
+    test("ML: a copied venv's uv launcher that points nowhere is swapped for Python's own (#81)", [&] {
+        namespace fs = std::filesystem;
+        auto u16 = [](const std::string& a) {
+            std::string r;
+            for (char c : a) r += c, r += '\0';
+            return r;
+        };
+        // a uv launcher: code, the resource names (UTF-16), then the path's bytes
+        const std::string gone = "C:\\Users\\someone\\AppData\\Local\\Welder\\ml\\python\\cpython-3.12-windows-x86_64-none\\python.exe";
+        const std::string launcher = std::string("MZ\x90\0code \x01\x02 more", 18) + u16("UV_TRAMPOLINE_KIND") + std::string(4, '\0') +
+                                     u16("UV_PYTHON_PATH") + std::string(6, '\0') + "\x02" + std::string(3, '\0') + gone + std::string(8, '\0');
+        CHECK(ml::uvLauncherTarget(launcher) == gone);
+        CHECK(ml::uvLauncherTarget("MZ plain python.exe C:\\x\\python.exe") == "");  // no uv resource: not one of uv's
+
+        auto h = tmp / "mlcopied_launcher";
+        fs::remove_all(h);
+#ifdef _WIN32
+        auto home = h / "python" / "cpython-3.12.16-windows-x86_64-none";
+        fs::create_directories(home);
+        std::ofstream(home / "python.exe") << "x";
+#else
+        auto home = h / "python" / "cpython-3.12.16-linux-x86_64-gnu" / "bin";
+        fs::create_directories(home);
+        std::ofstream(home / "python3.12") << "x";
+        fs::create_directories(h / "venv" / "bin");
+        std::ofstream(h / "venv" / "bin" / "python") << "x";
+#endif
+        fs::create_directories(home / "Lib" / "venv" / "scripts" / "nt");
+        std::ofstream(home / "Lib" / "venv" / "scripts" / "nt" / "python.exe", std::ios::binary) << "stock launcher";
+        std::ofstream(home / "Lib" / "venv" / "scripts" / "nt" / "pythonw.exe", std::ios::binary) << "stock windowed launcher";
+        fs::create_directories(h / "venv" / "Scripts");
+        std::ofstream(h / "venv" / "Scripts" / "python.exe", std::ios::binary) << launcher;
+        // pythonw.exe's target is here: left alone
+        const std::string here = (home / "pythonw.exe").string();
+        std::ofstream(home / "pythonw.exe") << "x";
+        const std::string okLauncher = u16("UV_PYTHON_PATH") + std::string(2, '\0') + here + std::string(4, '\0');
+        std::ofstream(h / "venv" / "Scripts" / "pythonw.exe", std::ios::binary) << okLauncher;
+        // the pyvenv.cfg is already right (home is here), as on the machine in #81
+        std::ofstream(h / "venv" / "pyvenv.cfg") << "home = " << home.string() << "\nimplementation = CPython\nuv = 0.13.9\n"
+                                                 << "version_info = 3.12\ninclude-system-site-packages = false\n";
+        ml::setHome(h.string());
+        CHECK(ml::repairEnvironments() == 1);
+        auto slurp = [](const fs::path& f) {
+            std::ifstream in(f, std::ios::binary);
+            return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        };
+        CHECK(slurp(h / "venv" / "Scripts" / "python.exe") == "stock launcher");
+        CHECK(slurp(h / "venv" / "Scripts" / "pythonw.exe") == okLauncher);
+        CHECK(!fs::exists(h / "venv" / "Scripts" / "python.exe.new"));
+        ml::setHome("");
+    });
+
 #ifndef _WIN32
     test("ML: a worker that dies as it starts says why (#81)", [&] {
         namespace fs = std::filesystem;

@@ -43,6 +43,8 @@ std::string pythonPath();                  // the venv's python ("" when setup h
 // An ML home copied from another machine or folder: point its environments at the Python in
 // <ml home>/python (Set up ML puts it there). Runs at most once a minute; returns how many it fixed.
 int repairEnvironments();
+// The Python a uv venv launcher (Windows Scripts\python.exe, given as its bytes) runs; "" when it isn't one.
+std::string uvLauncherTarget(const std::string& exe);
 // Offline mode (airgapped machines): the worker uses nothing from the network. <ml home>/offline, or
 // STRATA_ML_OFFLINE=1 (WELDER_ML_OFFLINE). The worker reads it when it starts.
 bool offline();
