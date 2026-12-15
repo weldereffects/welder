@@ -301,6 +301,38 @@ std::string packageDir() {
 }
 
 // ------------------------------------------------------------ copied ML homes
+std::string uvLauncherTarget(const std::string& exe) {
+    // the resource's name, as Windows stores it (UTF-16LE)
+    static const std::string marker = [] {
+        std::string m;
+        for (char c : std::string("UV_PYTHON_PATH")) m += c, m += '\0';
+        return m;
+    }();
+    if (exe.find(marker) == std::string::npos) return "";
+    // the resource's data is the path's UTF-8 bytes: an absolute (or relative) path ending in python.exe
+    auto lower = [](std::string t) {
+        for (auto& c : t) c = (char)std::tolower((unsigned char)c);
+        return t;
+    };
+    const size_t n = exe.size();
+    for (size_t i = 0; i + 10 < n; ++i) {
+        const unsigned char c = (unsigned char)exe[i];
+        const bool drive = std::isalpha(c) && exe[i + 1] == ':' && (exe[i + 2] == '\\' || exe[i + 2] == '/');
+        const bool unc = c == '\\' && exe[i + 1] == '\\';
+        if (!drive && !unc) continue;
+        if (i > 0 && (unsigned char)exe[i - 1] >= 0x20 && exe[i - 1] != '"') continue;  // inside other text
+        size_t j = i;
+        while (j < n && ((unsigned char)exe[j] >= 0x20 && exe[j] != 0x7f)) ++j;
+        const std::string run = exe.substr(i, j - i), low = lower(run);
+        for (const char* tail : {"\\python.exe", "/python.exe", "\\pythonw.exe", "/pythonw.exe"}) {
+            auto at = low.find(tail);
+            if (at != std::string::npos) return run.substr(0, at + std::strlen(tail));
+        }
+        i = j;
+    }
+    return "";
+}
+
 // Set up ML puts Python itself in <ml home>/python, so an ML home can be copied to another machine (an
 // offline one, say) or another folder. The environments' pyvenv.cfg (and on Linux their bin/python link)
 // still name where Python was on the first machine: point them at <ml home>/python's copy instead.
@@ -322,6 +354,44 @@ fs::path homePython(const fs::path& pyRoot, const std::string& mm) {
     if (c.empty()) return {};
     std::sort(c.begin(), c.end());
     return c.back();
+}
+
+// On Windows, uv makes a venv's Scripts\python.exe (and pythonw.exe) a small launcher with the Python it
+// runs written into it, and that path goes through uv's minor-version link (python\cpython-3.12-...), a
+// junction that copying an ML home loses. On the copy the launcher fails ("uv trampoline failed to spawn
+// Python child process ... os error 2") even after pyvenv.cfg is fixed (#81). Swap a broken one for
+// CPython's own venv launcher (<python>\Lib\venv\scripts\nt\python.exe), which reads pyvenv.cfg's home.
+bool fixVenvLaunchers(const fs::path& venv, const fs::path& home) {
+    std::error_code ec;
+    bool changed = false;
+    for (const char* name : {"python.exe", "pythonw.exe"}) {
+        const fs::path exe = venv / "Scripts" / name;
+        std::string bytes;
+        if (!fs::is_regular_file(exe, ec) || !readFile(S(exe), bytes)) continue;
+        std::string target = uvLauncherTarget(bytes);
+        if (target.empty()) continue;
+        fs::path t = P(target);
+        if (t.is_relative()) t = exe.parent_path() / t;
+        if (fs::exists(t, ec)) continue;
+        const fs::path stock = home / "Lib" / "venv" / "scripts" / "nt" / name;
+        if (!fs::is_regular_file(stock, ec)) {
+            std::fprintf(stderr, "[ml] %s points at %s, which isn't here, and %s has no venv launcher to use instead\n",
+                         S(exe).c_str(), target.c_str(), S(home).c_str());
+            continue;
+        }
+        const fs::path tmp = exe.parent_path() / (std::string(name) + ".new");
+        fs::copy_file(stock, tmp, fs::copy_options::overwrite_existing, ec);
+        if (ec) continue;
+        fs::rename(tmp, exe, ec);
+        if (ec) {
+            fs::remove(tmp, ec);
+            continue;
+        }
+        std::fprintf(stderr, "[ml] %s pointed at %s, which isn't here; it's now Python's own venv launcher\n", S(exe).c_str(),
+                     target.c_str());
+        changed = true;
+    }
+    return changed;
 }
 
 bool repairVenv(const fs::path& venv, const fs::path& pyRoot) {
@@ -355,7 +425,7 @@ bool repairVenv(const fs::path& venv, const fs::path& pyRoot) {
 #else
     const bool ok = fs::exists(P(oldHome) / ("python" + mm), ec) && fs::exists(venv / "bin" / "python", ec);
 #endif
-    if (ok) return false;
+    if (ok) return fixVenvLaunchers(venv, P(oldHome));
     const fs::path inst = homePython(pyRoot, mm);
     if (inst.empty()) return false;
 #ifdef _WIN32
@@ -379,6 +449,7 @@ bool repairVenv(const fs::path& venv, const fs::path& pyRoot) {
     fs::create_symlink(inst / "bin" / ("python" + mm), link, ec);
 #endif
     std::fprintf(stderr, "[ml] %s now uses %s (the ML home was copied)\n", S(venv).c_str(), newHome.c_str());
+    fixVenvLaunchers(venv, inst);
     return true;
 }
 
@@ -426,7 +497,7 @@ int repairEnvironments() {
     std::error_code ec;
     if (!fs::is_directory(h / "python", ec)) return 0;
     int n = 0;
-    for (const char* v : {"venv", "venv-splat", "venv-corridorkey"})
+    for (const char* v : {"venv", "venv-splat", "venv-corridorkey", "venv-geogen", "venv-directml"})
         if (fs::exists(h / v / "pyvenv.cfg", ec) && repairVenv(h / v, h / "python")) ++n;
     return n;
 }
