@@ -162,6 +162,9 @@ add_library(strata_core STATIC
   src/nodes/ai_tracker/TrackingWorker.cpp
   src/nodes/ai_tracker/Refine.cpp
   src/nodes/ai_tracker/models/TapNextTracker.cpp
+  src/nodes/ai_tracker/models/BpeTokenizer.cpp
+  src/nodes/ai_tracker/models/FlorenceGrounder.cpp
+  src/nodes/ai_tracker/models/RtDetrDetector.cpp
   third_party/ufbx/ufbx.c
   src/nodes/Scanline.cpp
   src/nodes/CamTrack.cpp

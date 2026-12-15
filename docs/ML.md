@@ -485,8 +485,36 @@ worker started by hand reads the model folders Welder uses from
   the Transform node's code (GPU with the CPU fallback, its filters and motion blur) from the
   reference frame: a Track Scale point's own motion; else 2+ points' similarity; else one
   point's translation. A ReferenceLink can follow an AITracker too.
+* **Cuts:** with **Detect Cuts** on, each frame the model sees is shrunk to a 32 x 32 grey
+  thumbnail and compared with the last one: the geometric mean of the mean pixel difference
+  (x4, capped at 1) and the histogram difference (16 bins). A camera move changes pixels but
+  hardly the histogram, so it stays low; a hard cut changes both. At or over **threshold**
+  (0.35) the frame is a cut; the cuts are listed when tracking ends.
+* **AI Target / AI Guide:** type what to follow ("her nose", "the left shoe"). Florence-2
+  base (Microsoft's vision-language model, ONNX export) runs its phrase-grounding task on the
+  frame (stretched to 768 x 768, as its own processor does) and gives a box; its centre is the
+  point. **Re-center at Cuts** starts from the points as placed and finds the target again
+  on each cut frame; **Find Start + Cuts** also finds it on the frame you track from (a point
+  named after the target is made when there is none). At a cut the tracker's memory is
+  cleared and it starts afresh from the found point (with Neural Refine's patch taken again
+  there); other points are keyed hidden after it. Not found at a cut: the point is keyed
+  hidden until a later cut finds it; not found on the start frame: tracking stops and says so.
+  The guide steers the first point tracked.
+* **Auto-Detect Subjects:** RT-DETR R18 (COCO's 80 classes) on the current frame adds a point
+  on the centre of each subject it finds, named by class ("person 1", "cup 1"), surest
+  first: **classes** (comma separated, empty: any), **min score**, **max points**. Then track
+  them as usual.
+* **Memory:** Florence-2 (about 1.1 GB) and RT-DETR (about 80 MB) are never kept loaded while
+  TAPNext++ runs through the frames: each is opened for the one frame that needs it (the start
+  frame, a cut, Auto-Detect's frame), run, and its sessions closed (on CUDA, their VRAM is
+  freed) before tracking carries on.
+* **Install:** **Download** Florence-2 base (`florence2-base-ft`, from
+  `onnx-community/Florence-2-base-ft`) and RT-DETR R18 (`rtdetr-r18`, from
+  `onnx-community/rtdetr_r18vd`) in the ML panel; they fetch ONNX Runtime too when it isn't
+  there yet.
 * **Overrides:** `WELDER_ONNXRUNTIME` (ONNX Runtime's folder), `WELDER_TAPNEXT_DIR` (a
-  folder with the `.onnx` files), `WELDER_ONNX_DEVICE` (`cpu` / `cuda`).
+  folder with the `.onnx` files), `WELDER_FLORENCE_DIR` / `WELDER_RTDETR_DIR` (the two models'
+  folders), `WELDER_ONNX_DEVICE` (`cpu` / `cuda`).
 
 ### TrackMask
 * **Inputs:** src, and an optional mask (an object can take its mask from it on a frame). Open its
@@ -624,6 +652,8 @@ worker started by hand reads the model folders Welder uses from
 | SAM 2.1 checkpoints (`facebook/sam2.1-hiera-*`) and code (bundled in `ml/strata_ml/vendor/sam2pkg`) | Apache 2.0 |
 | gsplat | Apache 2.0 |
 | TAPNext++ (code bundled in `ml/strata_ml/vendor/tapnext`, checkpoints from Google) | Apache 2.0 |
+| Florence-2 base (`onnx-community/Florence-2-base-ft`, Microsoft's weights) | MIT |
+| RT-DETR R18 (`onnx-community/rtdetr_r18vd`, from `PekingU/rtdetr_r18vd`) | Apache 2.0 |
 | ONNX Runtime (downloaded from its GitHub releases) | MIT |
 | CorridorKey 2.0 (code and weights, `nikopueringer/CorridorKey2.0`) | Corridor Key Licence 2.0 (CC BY-NC-SA 4.0 plus additional terms): free to use for any lawful purpose including commercial projects, and what you make with it is yours. You may not resell or repackage it, or sell inference with it as a paid API; companies with more than US $20M annual revenue need a seat per user. Credit it as "CorridorKey". Its foundation models: C-RADIOv4-SO400M (NVIDIA Open Model License), MoGe-2 (MIT), RVM (CC-BY 4.0) |
 

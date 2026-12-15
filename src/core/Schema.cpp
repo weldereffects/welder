@@ -2593,7 +2593,7 @@ std::vector<NodeDef> build() {
                  "under its own licence (CorridorKey is free to use on commercial work; not for resale). Needs a GPU: an NVIDIA RTX 30-series "
                  "or newer works best; AMD Radeon (DirectML on Windows, ROCm on Linux) and Intel Arc run it too. Runs on the ML worker."});
     // AITracker (nodes/ai_tracker): the points live in "points" (keyed x / y / vis curves), drawn and
-    // edited in the viewer (ui TrackerOverlay). Phase 1: the knobs are stored; the model comes later.
+    // edited in the viewer (ui TrackerOverlay). Tracking, AI Target (Florence-2) and Auto-Detect (RT-DETR) run there too.
     KnobDef aitRef = F("reference_frame", "reference frame", 1, -100000, 100000,
                        "MatchMove / Stabilize: the frame where the image is left as it is");
     aitRef.def = "$first";
@@ -2614,9 +2614,18 @@ std::vector<NodeDef> build() {
                   Tip(B("track_scale", "Track Scale", false), "Also track 4 points in a tight square round each point and solve its rotation and scale every frame (keyed as the point's rotate / scale; Output uses them)"),
                   F("smooth", "Smooth", 0, 0, 1, "After tracking, smooth the tracked keys (a local fit over up to 6 frames each way; the seed frame's keys stay): 0 keeps every wobble, 1 is the steadiest"),
                   Div("AI Targeting"),
-                  Tip(S("ai_target", "AI Target", ""), "What to follow, in words (\"the left headlight\"); empty: the points as placed. Not used yet"),
+                  Tip(S("ai_target", "AI Target", ""), "What to follow, in words (\"her nose\", \"the left shoe\"), found by Florence-2 (installed from the ML panel). AI Guide says when; it steers the first point tracked"),
                   Tip(C("ai_guide", "AI Guide", "Off", {"Off", "Re-center at Cuts", "Find Start + Cuts"}),
-                      "Let the AI Target put points back on the subject after a cut, and also find it on the first frame. Not used yet"),
+                      "Off: the points as placed. Re-center at Cuts: start from the points as placed, find the AI Target again after each hard cut. "
+                      "Find Start + Cuts: also find it on the frame you track from (a point is made for it if there is none). After a cut the "
+                      "tracker starts afresh from the target; other points are keyed hidden. Florence-2 is loaded for those frames only"),
+                  Tip(B("detect_cuts", "Detect Cuts", true), "Flag hard cuts while tracking (a big jump in the picture and its histogram from one frame to the next). They are listed when tracking ends; with AI Guide on, the target is found again there"),
+                  Same(Width(Tip(F("cut_threshold", "threshold", 0.35, 0.05, 1), "How different two frames must be to count as a cut: lower catches softer cuts, higher ignores whip pans and flashes"), 120)),
+                  Div("Auto-Detect"),
+                  Btn("ait_auto_detect", "Auto-Detect Subjects", "Find the subjects on this frame (RT-DETR, installed from the ML panel; loaded for this frame only) and add a point on the centre of each"),
+                  Tip(S("detect_classes", "classes", ""), "Only these kinds, comma separated (\"person, car, dog\"; the 80 COCO classes). Empty: any"),
+                  Tip(F("detect_min_score", "min score", 0.5, 0.05, 1), "How sure the detector must be to add a point"),
+                  Tip(I("detect_max", "max points", 10, 1, 50), "At most this many points (the surest first)"),
                   Div("Output"),
                   Tip(C("output", "Output", "None", {"None", "MatchMove", "Stabilize"}),
                       "What the node does to the image. None passes it through untouched; MatchMove moves it as the points move from the reference frame; Stabilize holds the points where they are on the reference frame. One point: position; a Track Scale point, or 2+ points: position, rotation and scale"),
@@ -2632,7 +2641,9 @@ std::vector<NodeDef> build() {
                  "frame (one undo step; Esc cancels and keeps what's done). The keys are ordinary curves in the Curve Editor. "
                  "Handles are green when seen, amber when partly hidden, red when hidden. Neural Refine polishes each point on "
                  "the full-resolution plate, Track Scale adds rotation and scale, Smooth smooths what was tracked. Output: None "
-                 "passes the plate through untouched; MatchMove / Stabilize transform it (as Transform does) from the points."});
+                 "passes the plate through untouched; MatchMove / Stabilize transform it (as Transform does) from the points. "
+                 "AI Target + AI Guide find a subject from words (Florence-2) on the start frame and after hard cuts; "
+                 "Auto-Detect Subjects puts a point on each subject it finds (RT-DETR). Both are loaded only for those frames."});
     d.push_back({"TrackMask", "AI",
                  frames({InfoRow("trackmask", ""),
                          Btn("trackmask_clear_frame", "Clear this frame", "Remove the active object's clicks and box on this frame"),

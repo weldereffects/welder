@@ -221,6 +221,9 @@ def download(ctx, params):
     if returncode != 0:
         ctx.log(err_text)
         raise RuntimeError(_explain(err_text, m, has_token=bool(token)))
+    if m.get("onnxruntime"):  # loaded by the editor through ONNX Runtime (AITracker): fetch it too
+        from .tasks.tapnext_export import ensure_runtime
+        ensure_runtime(ctx)
     with open(os.path.join(dest, ".complete"), "w", encoding="utf-8") as f:
         json.dump({"repo": m["repo"], "time": time.time()}, f)
     try:

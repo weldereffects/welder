@@ -1,4 +1,5 @@
 // ONNX Runtime, loaded at run time (see OnnxBackend.h).
+#include <atomic>
 #include "OnnxBackend.h"
 
 #include <algorithm>
@@ -225,6 +226,24 @@ std::string Session::metadata(const std::string& key) const {
     for (auto& [k, v] : meta)
         if (k == key) return v;
     return "";
+}
+
+namespace {
+std::atomic<int> gLiveSessions{0};
+}
+
+Session::Session() { ++gLiveSessions; }
+Session::~Session() {
+    session.reset();
+    --gLiveSessions;
+}
+int Session::liveCount() { return gLiveSessions.load(); }
+
+std::vector<std::string> Backend::openPaths() {
+    std::lock_guard<std::mutex> l(m_);
+    std::vector<std::string> r;
+    for (auto& s : open_) r.push_back(s->path);
+    return r;
 }
 
 Backend& Backend::instance() {

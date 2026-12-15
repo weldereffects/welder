@@ -43,6 +43,13 @@ const RuntimeInfo& runtime();
 
 // An open model.
 struct Session {
+    Session();
+    ~Session();
+    Session(const Session&) = delete;
+    Session& operator=(const Session&) = delete;
+    // Sessions alive anywhere (open in the backend or still held by a job). Their weights stay in
+    // memory (VRAM on CUDA) until this drops; tests use it to check a model was really let go.
+    static int liveCount();
     std::unique_ptr<Ort::Session> session;
     std::string path;
     std::string provider;  // "CUDA" or "CPU"
@@ -62,6 +69,7 @@ public:
     void release(const std::string& path);
     void releaseAll();
     bool isOpen(const std::string& path);
+    std::vector<std::string> openPaths();
 
 private:
     Backend() = default;
