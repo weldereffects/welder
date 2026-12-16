@@ -38,8 +38,11 @@ struct RuntimeInfo {
     std::vector<std::string> searched;
 };
 
-// Loads the library (once; thread-safe) and initialises the C++ API. Later calls return the same.
+// Loads the library (thread-safe) and initialises the C++ API. Once it has loaded, later calls return the
+// same; until then each call (at most every 2 s) looks again, so a library installed meanwhile is found.
 const RuntimeInfo& runtime();
+// Where the library would be loaded from, without loading it ("" = none found): the ML section's check.
+std::string findRuntimeLibrary();
 
 // An open model.
 struct Session {

@@ -333,6 +333,13 @@ def ensure_runtime(ctx, lo=0.95, hi=1.0):
     return install_runtime(ctx, lambda url, path, what: _fetch(ctx, url, path, what, lo, hi))
 
 
+def install_runtime_task(ctx, params):
+    """The AITracker ML section's ONNX Runtime Download: the native library alone (when the models are
+    already in place, installed by hand or copied from another machine)."""
+    name = ensure_runtime(ctx, 0.0, 1.0)
+    return {"message": f"ONNX Runtime ready ({name})"}
+
+
 def install(ctx, m, dest):
     """The ML panel's download: checkpoint -> ONNX (checked) in dest, plus ONNX Runtime."""
     import subprocess

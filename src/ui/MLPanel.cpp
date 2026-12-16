@@ -11,6 +11,8 @@
 #include "imgui.h"
 #include "ml/ML.h"
 #include "nodes/MLNodes.h"
+#include "nodes/ai_tracker/OnnxBackend.h"
+#include "nodes/ai_tracker/models/TapNextTracker.h"
 
 namespace strata::ui {
 
@@ -351,7 +353,80 @@ void modelRow(App& app, const std::string& id) {
     ImGui::PopID();
 }
 
+// ONNX Runtime's row (the AITracker loads its models through it, in Welder itself): ready, or Download
+// (it also comes with each AITracker model's Download).
+void onnxRuntimeRow(App& app) {
+    ImGui::PushID("onnxruntime");
+    static std::string lib;
+    static double t = -1;
+    if (nowS() - t > 1.5) {  // a folder scan: a few times a second at most
+        lib = onnx::findRuntimeLibrary();
+        t = nowS();
+    }
+    const std::string key = "download-onnxruntime";
+    auto name = [] {
+        ImGui::SameLine();
+        ImGui::TextUnformatted("ONNX Runtime 1.32 (runs these models; CUDA build on NVIDIA)");
+    };
+    if (!lib.empty()) {
+        ImGui::TextColored(kGood, "ready    ");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", lib.c_str());
+        name();
+    } else {
+        ml::JobStatus st = jobStatusCached(key);
+        if (st.state == "running" || st.state == "queued") {
+            ImGui::ProgressBar((float)st.progress, ImVec2(160 * theme().uiScale, 0),
+                               st.state == "queued" ? "queued" : st.message.c_str());
+            ImGui::SameLine();
+            if (ImGui::SmallButton("cancel")) ml::cancelJob(key);
+            name();
+        } else {
+            const bool off = ml::offline();
+            ImGui::BeginDisabled(off);
+            if (ImGui::SmallButton("Download (0.3 GB)")) {
+                ml::submitSimple("onnxruntime", json::object(), key);
+                ensureWorker(app);
+            }
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip(off ? "Offline mode is on: unpack ONNX Runtime 1.32.0 (the CUDA 12 build for NVIDIA cards)\n"
+                                        "so %s holds its library, or set WELDER_ONNXRUNTIME to its folder."
+                                      : "ONNX Runtime 1.32.0 from its GitHub releases (the CUDA 12 build when PyTorch\n"
+                                        "has CUDA) into %s. Each AITracker model's Download brings it too.",
+                                  (ml::home() + "/onnxruntime/lib").c_str());
+            name();
+            if (st.state == "error") {
+                ImGui::PushTextWrapPos(0);
+                ImGui::TextColored(kBad, "%s", st.message.c_str());
+                ImGui::PopTextWrapPos();
+            }
+        }
+    }
+    ImGui::PopID();
+}
+
 }  // namespace
+
+void drawAITrackerML(App& app, Node* n) {
+    ImGui::PushID("aitrackerml");
+    ImGui::SeparatorText("ML");
+    if (ml::packageDir().empty()) {
+        ImGui::TextColored(kBad, "The ml folder is missing next to Welder: the model downloads need it.");
+        ImGui::PopID();
+        return;
+    }
+    // the worker downloads (and, for TAPNext++, converts) the models; tracking itself runs in Welder
+    workerSection(app, "");
+    ImGui::Spacing();
+    ImGui::TextDisabled("models");
+    const int size = n->params.str("quality", "Fast 256").find("512") != std::string::npos ? 512 : 256;
+    modelRow(app, aitrack::tapNextModelId(size));  // the one Quality picks first, then the other
+    modelRow(app, aitrack::tapNextModelId(size == 512 ? 256 : 512));
+    modelRow(app, "florence2-base-ft");
+    modelRow(app, "rtdetr-r18");
+    onnxRuntimeRow(app);
+    ImGui::PopID();
+}
 
 void drawMLWorker(App& app, const std::string& needPkg) { workerSection(app, needPkg); }
 void drawMLModelRow(App& app, const std::string& id) { modelRow(app, id); }

@@ -3931,6 +3931,7 @@ static void nodePanelBody(App& app, UiState& ui, Node* n, bool* keepOpen) {
             drawMLPanel(app, ui, n);
             shown.insert("ml");
         }
+        if (n->type == "AITracker") drawAITrackerML(app, n);  // not an ML-worker node, but its models download there
         if (n->type == "DepthDefocus") {
             ImGui::Separator();
             modeButton("pick focus", "focus", "Click what should be sharp in the viewer: sets the focus plane from its depth.");
