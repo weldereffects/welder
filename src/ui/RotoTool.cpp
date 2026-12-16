@@ -1273,7 +1273,7 @@ const roto::EdgeMap& viewerEdges(App& app) {
         e = roto::EdgeMap();
         serial = ~0ull;
     } else if (res.serial != serial) {
-        e = roto::edgeMap(*res.image, res.scale);
+        e = roto::edgeMap(pixels(res), res.scale);
         serial = res.serial;
     }
     return e;

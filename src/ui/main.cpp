@@ -2473,7 +2473,7 @@ int main(int argc, char** argv) {
                     static float oldV = -1;
                     if (!queuedEdit && glfwGetTime() - t0 > secs / 3) {
                         queuedEdit = 1;
-                        if (r.image) oldV = r.image->at((r.image->bounds.x1 + r.image->bounds.x2) / 2, (r.image->bounds.y1 + r.image->bounds.y2) / 2, 0);
+                        if (r.image) oldV = pixelAt(r, (r.image->bounds.x1 + r.image->bounds.x2) / 2, (r.image->bounds.y1 + r.image->bounds.y2) / 2, 0);
                         const int fc = frameCount;
                         app.edit([fc](Comp& c) {
                             if (Node* g = c.find("Grade1")) g->params.data["multiply"] = 2.0;
@@ -2484,7 +2484,7 @@ int main(int argc, char** argv) {
                     if (editedAt >= 0 && lastSerial == 0) lastSerial = r.serial;  // (what was on screen at the edit isn't a frame after it)
                     if (editedAt >= 0 && frameCount > editedAt + 3 && r.image && r.serial != lastSerial) {
                         lastSerial = r.serial;
-                        const float v = r.image->at((r.image->bounds.x1 + r.image->bounds.x2) / 2, (r.image->bounds.y1 + r.image->bounds.y2) / 2, 0);
+                        const float v = pixelAt(r, (r.image->bounds.x1 + r.image->bounds.x2) / 2, (r.image->bounds.y1 + r.image->bounds.y2) / 2, 0);
                         ++after;
                         if (std::fabs(v - oldV) < std::fabs(v - 2 * oldV)) ++stale;  // nearer the old value than the doubled one
                         else ++fresh;
