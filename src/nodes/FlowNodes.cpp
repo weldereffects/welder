@@ -880,11 +880,40 @@ public:
         if (stMapOut() && input(1)) return input(1)->format(e, f);
         return FlowMapNode::format(e, f);
     }
+    // "ST map layers": the effect output also carries both maps as layers in the stream - stmap.u / .v
+    // (as the "ST map" output) and stabilise.u / .v (as "stabilise ST map") - for an STMap downstream to
+    // pick from its uv channels menu: stabilise, paint, then put back, off one SurfaceLock (#210).
+    bool layersOut() const { return !stMapOut() && params.flag("stmap_layers", false); }
     ChannelSet channels(Engine& e, double f) override {
         if (stMapOut()) return rgbaChannels();
-        return FlowMapNode::channels(e, f);
+        ChannelSet c = FlowMapNode::channels(e, f);
+        if (layersOut()) c = unionChannels(c, {"stmap.u", "stmap.v", "stabilise.u", "stabilise.v"});
+        return c;
     }
     int identityInput(double) override { return -1; }
+    // One ST map into channels (rc, gc, ac) of `out` over R: forward, or its inverse (stab).
+    void writeStMap(Image& out, const Box& R, const Box& D, const PosMap& Pm, double W, double H, bool stab, int rc, int gc, int ac) {
+        const PosMap* P = &Pm;
+        for (int y = R.y1; y < R.y2; ++y)
+            for (int x = R.x1; x < R.x2; ++x) {
+                float ox, oy;
+                P->at(D, x + 0.5, y + 0.5, ox, oy);
+                if (stab) {
+                    double qx = x + 0.5 - ox, qy = y + 0.5 - oy;
+                    for (int it = 0; it < 6; ++it) {
+                        P->at(D, qx, qy, ox, oy);
+                        qx = x + 0.5 - ox;
+                        qy = y + 0.5 - oy;
+                    }
+                    ox = (float)(qx - (x + 0.5));
+                    oy = (float)(qy - (y + 0.5));
+                }
+                float* o = out.px(x, y);
+                if (rc >= 0) o[rc] = (float)((x + 0.5 + ox) / W);
+                if (gc >= 0) o[gc] = (float)((y + 0.5 + oy) / H);
+                if (ac >= 0) o[ac] = 1.0f;
+            }
+    }
     void render(RenderArgs& a, Image& out) override {
         std::fill(out.data.begin(), out.data.end(), 0.0f);
         const bool st = stMapOut();
@@ -933,6 +962,12 @@ public:
                 pos[k++] = 1;
             }
         gather(a, out, R, inputTime(0, a.frame), pos, 1);
+        if (layersOut()) {  // (after the effect: its sampling writes every channel)
+            const Format fm = input(1)->format(e, a.frame);
+            const double W = std::max(1, fm.width), H = std::max(1, fm.height);
+            writeStMap(out, R, D, *P, W, H, false, out.ch("stmap.u"), out.ch("stmap.v"), -1);
+            writeStMap(out, R, D, *P, W, H, true, out.ch("stabilise.u"), out.ch("stabilise.v"), -1);
+        }
     }
 
 private:

@@ -8,7 +8,10 @@
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <optional>
 #include <vector>
+
+#include "nodes/Track.h"
 
 #include "Comp.h"
 #include "Node.h"
@@ -433,7 +436,43 @@ int componentIndex(const std::string& knob, const std::string& comp, size_t size
 
 double eval(const AstP& a, const Ctx& c);
 
+// A Tracker's track by name, as a knob: Tracker1.track_1.x / .y is the track's point (its pattern
+// centre plus offset) at the frame - held at the first / last tracked frame outside its range. No Empty
+// nodes needed to link to tracks (#210). Names match ignoring case, spaces and underscores.
+std::optional<double> trackValue(const Node* n, const std::string& knob, const std::string& comp, double frame) {
+    if (n->type != "Tracker") return std::nullopt;
+    const json& d = n->params.data;
+    if (d.contains(knob) || !d.contains("tracks") || !d["tracks"].is_array()) return std::nullopt;
+    auto norm = [](const std::string& s) {
+        std::string o;
+        for (char ch : s)
+            if (std::isalnum((unsigned char)ch)) o += (char)std::tolower((unsigned char)ch);
+        return o;
+    };
+    const std::string want = norm(knob);
+    const json& tracks = d["tracks"];
+    for (size_t i = 0; i < tracks.size(); ++i) {
+        const json& t = tracks[i];
+        if (norm(t.value("name", "track " + std::to_string(i + 1))) != want) continue;
+        const int ci = comp.empty() || comp == "x" || comp == "0" ? 0 : comp == "y" || comp == "1" ? 1 : -1;
+        if (ci < 0) throw ExprError("no component '" + comp + "' in " + n->name + "." + knob + " (x or y)");
+        double f = frame;
+        auto k = track::sampleAt(t, f);
+        if (!k) {  // outside the tracked range: the nearest end
+            const auto fr = track::trackedFrames(json::array({t}));
+            if (fr.empty()) throw ExprError(n->name + "." + knob + " has no tracked frames");
+            f = frame < fr.front() ? fr.front() : fr.back();
+            k = track::sampleAt(t, f);
+            if (!k) throw ExprError(n->name + "." + knob + " has no tracked frames");
+        }
+        const auto [ox, oy] = track::offsetAt(t, f);
+        return ci == 0 ? k->x + ox : k->y + oy;
+    }
+    return std::nullopt;
+}
+
 double knobValue(const Node* n, const std::string& knob, const std::string& comp, double frame) {
+    if (auto tv = trackValue(n, knob, comp, frame)) return *tv;
     const json& d = n->params.data;
     const json* v = nullptr;
     if (d.contains(knob) && !d[knob].is_null()) v = &d[knob];

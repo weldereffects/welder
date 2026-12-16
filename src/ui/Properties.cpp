@@ -1853,6 +1853,27 @@ void knobBody(Ctx& c, const KnobDef& k) {
                 }
             if (!cur.empty() && std::find(opts.begin(), opts.end(), cur) == opts.end()) opts.push_back(cur);
         }
+        if (c.node->type == "STMap" && k.name == "uv") {
+            // R, G and each pair of channels the stmap input carries (a SurfaceLock's stmap / stabilise layers, #210)
+            opts = {"R,G"};
+            if (Node* in = c.node->input(1)) {
+                const auto chs = c.app.channelsOf(in->name);
+                auto has = [&](const std::string& n) { return std::find(chs.begin(), chs.end(), n) != chs.end(); };
+                std::vector<std::string> layers;
+                for (const auto& ch : chs)
+                    if (auto dot = ch.rfind('.'); dot != std::string::npos) {
+                        const std::string l = ch.substr(0, dot);
+                        if (std::find(layers.begin(), layers.end(), l) == layers.end()) layers.push_back(l);
+                    }
+                for (const auto& l : layers)
+                    for (auto [u, v] : {std::pair<const char*, const char*>{"u", "v"}, {"x", "y"}, {"s", "t"}, {"red", "green"}, {"R", "G"}})
+                        if (has(l + "." + u) && has(l + "." + v)) {
+                            opts.push_back(l + "." + u + "," + l + "." + v);
+                            break;
+                        }
+            }
+            if (!cur.empty() && std::find(opts.begin(), opts.end(), cur) == opts.end()) opts.push_back(cur);
+        }
         if (kit::beginCombo("##c", cur.c_str(), k.width > 0 ? k.width * theme().uiScale : std::min(avail, 220.0f * theme().uiScale))) {
             for (auto& o : opts)
                 if (ImGui::Selectable(o.c_str(), o == cur)) {

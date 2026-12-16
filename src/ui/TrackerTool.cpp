@@ -15,6 +15,7 @@
 //   Shift+C / Shift+V              key track between the keyframes around this frame / all
 //   Delete / Backspace             delete the selected tracks;  Esc: stop tracking
 #include <algorithm>
+#include <cctype>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -1406,6 +1407,21 @@ void drawTrackerPanel(App& app, UiState& ui, Node* n) {
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("A 2D null on each selected track's point that follows it (baked keys), to link other nodes to");
+    {  // no Empty needed: any knob can read a track straight from the Tracker (live, follows re-tracking)
+        std::string tn = "track_1";
+        const json tr = n->params.data.value("tracks", json::array());
+        const int first = st.sel.empty() ? 0 : *st.sel.begin();
+        if (first >= 0 && first < (int)tr.size()) {
+            tn = tr[first].value("name", "track " + std::to_string(first + 1));
+            for (char& ch : tn)
+                if (!std::isalnum((unsigned char)ch)) ch = '_';
+        }
+        ImGui::TextDisabled("or link straight to a track: %s.%s.x / .y", n->name.c_str(), tn.c_str());
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Any knob's expression can read a track's point from this Tracker, live (it follows when you\n"
+                              "track again): e.g. a Transform's translate x = %s.%s.x. Outside the tracked frames it holds\n"
+                              "the first / last position.", n->name.c_str(), tn.c_str());
+    }
 
     // ---- export
     ImGui::Spacing();

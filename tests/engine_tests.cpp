@@ -766,6 +766,28 @@ int main(int argc, char** argv) {
         CHECK_NEAR(px(im, 5, 5, "B"), 0.6, 1e-5);
         CHECK_NEAR((c->find("E")->params.vec<2>("position", 3, {0, 0})[0]), 30, 1e-9);
     });
+    test("expressions read a Tracker's tracks by name: Tracker1.track_1.x (#210)", [] {
+        json tr = {{"name", "track 1"}, {"enabled", true},
+                   {"keys", {{1, 10, 20, 1, 1}, {5, 50, 60, 1, 1}}}};
+        json tr2 = {{"name", "Corner_TL"}, {"keys", {{3, 100, 200, 1, 1}}}};
+        auto c = comp(json::array({
+            {{"name", "C"}, {"type", "Constant"}},
+            {{"name", "Tracker1"}, {"type", "Tracker"}, {"inputs", {"C"}}, {"params", {{"tracks", {tr, tr2}}}}},
+            {{"name", "T"}, {"type", "Transform"}, {"inputs", {"C"}},
+             {"params", {{"translate", {json{{"expr", "Tracker1.track_1.x"}}, json{{"expr", "Tracker1.track1.y + Tracker1.corner_tl.x"}}}}}}},
+        }), 64, 64);
+        Node* t = c->find("T");
+        auto at = [&](double f) { return t->params.vec<2>("translate", f, {0, 0}); };
+        CHECK_NEAR(at(1)[0], 10, 1e-9);
+        CHECK_NEAR(at(3)[0], 30, 1e-9);  // between the keys
+        CHECK_NEAR(at(3)[1], 40 + 100, 1e-9);
+        CHECK_NEAR(at(9)[0], 50, 1e-9);  // past the last tracked frame: held
+        CHECK_NEAR(at(0)[0], 10, 1e-9);  // before the first
+        std::string err;
+        expr::eval("Tracker1.nosuch.x", 1, t, nullptr, 0, &err);
+        CHECK(!err.empty());
+    });
+
     test("camera solve: linked tracks, custom tracks after the solve, guides for orientation and focal", [] {
         using namespace strata;
         using cam3d::V3;
@@ -11024,6 +11046,31 @@ Connections:  {
                 }
             std::printf("  STMap(ST map) vs locked effect %.2f (vs the unmoved pattern %.2f)\n", ev, ev0);
             CHECK(ev < ev0 * 0.1);
+        }
+        // ST map layers (#210): the effect output carries both maps; an STMap picks a layer pair
+        {
+            json m2 = m;
+            m2.push_back({{"name", "LockL"}, {"type", "SurfaceLock"}, {"inputs", {"Pat", "VG"}}, {"params", {{"reference", 5}, {"stmap_layers", true}}}});
+            m2.push_back({{"name", "StabL"}, {"type", "STMap"}, {"inputs", {"M", "LockL"}}, {"params", {{"uv", "stabilise.u,stabilise.v"}}}});
+            m2.push_back({{"name", "BackL"}, {"type", "STMap"}, {"inputs", {"StabL", "LockL"}}, {"params", {{"uv", "stmap.u,stmap.v"}}}});
+            auto c2 = comp(m2, W, H);
+            c2->firstFrame = 1;
+            c2->lastFrame = 10;
+            auto ll = render(*c2, "LockL", 8), st = render(*c2, "LockST", 8), sb = render(*c2, "LockStab", 8);
+            auto sl = render(*c2, "StabL", 8), s1 = render(*c2, "Stab", 8), bl = render(*c2, "BackL", 8), b1 = render(*c2, "Back", 8);
+            double worst = 0;
+            for (int y = 0; y < H; y += 3)
+                for (int x = 0; x < W; x += 3) {
+                    worst = std::max(worst, std::fabs((double)px(ll, x, y, "R") - px(l8, x, y, "R")));  // the effect as before
+                    worst = std::max(worst, std::fabs((double)px(ll, x, y, "stmap.u") - px(st, x, y, "R")));
+                    worst = std::max(worst, std::fabs((double)px(ll, x, y, "stmap.v") - px(st, x, y, "G")));
+                    worst = std::max(worst, std::fabs((double)px(ll, x, y, "stabilise.u") - px(sb, x, y, "R")));
+                    worst = std::max(worst, std::fabs((double)px(ll, x, y, "stabilise.v") - px(sb, x, y, "G")));
+                    worst = std::max(worst, std::fabs((double)px(sl, x, y, "R") - px(s1, x, y, "R")));
+                    worst = std::max(worst, std::fabs((double)px(bl, x, y, "R") - px(b1, x, y, "R")));
+                }
+            std::printf("  ST map layers vs the separate outputs: worst %g\n", worst);
+            CHECK(worst < 1e-5);
         }
         // stabilise ST map (#106): the inverse; the plate held still on the reference frame, and back again
         {

@@ -678,6 +678,11 @@ std::vector<NodeDef> build() {
                       "stabilise ST map: the inverse (where each pixel of the reference frame is now). Through STMap it holds the plate "
                       "still on the reference frame: paint, roto or comp there, then an STMap with the \"ST map\" output puts the work "
                       "back on the moving plate."),
+                  When(Tip(B("stmap_layers", "ST map layers", false),
+                           "Also put both ST maps in the stream as layers: stmap.u / .v (as the \"ST map\" output) and\n"
+                           "stabilise.u / .v (as \"stabilise ST map\"). An STMap downstream picks one in its uv channels menu:\n"
+                           "stabilise the plate, paint or clone on it, then put the work back, all from this one SurfaceLock."),
+                       "output=effect"),
                   Div("vectors"), C("flow_channels", "vectors from", "auto", {"auto", "forward.u / .v", "RG flowmap"}),
                   F("speed", "speed", 1, -10, 10, "Multiplies the vectors"), F("rg_speed", "RG flowmap speed (px / frame)", 4, 0, 200),
                   B("flip_g", "flip green (RG flowmap)", false),
@@ -2427,7 +2432,10 @@ std::vector<NodeDef> build() {
                  "Removes (undistort) or adds back (redistort) lens distortion. Connect a solved CameraTracker to 'lens' "
                  "to use its lens. Output 'stmap' writes the mapping as an ST map for other programs."});
     d.push_back({"STMap", "Transform",
-                 {S("uv", "uv channels", "R,G"), C("filter", "filter", "cubic", {"impulse", "bilinear", "cubic"})},
+                 {Tip(C("uv", "uv channels", "R,G", {}),
+                      "The stmap input's channels holding u and v: R, G, or a layer pair it carries (a SurfaceLock's\n"
+                      "stmap.u, stmap.v or stabilise.u, stabilise.v, ...)"),
+                  C("filter", "filter", "cubic", {"impulse", "bilinear", "cubic"})},
                  "Moves src's pixels by an ST map: each pixel takes src at (u * width, v * height) of the stmap input."});
     d.push_back({"Crop", "Transform", {{"box", "box", Knob::Box, "$box", 0, 4096, {}, ""}, B("reformat", "reformat", false), F("softness", "softness", 0, 0, 100)}, ""});
     // ---------------------------------------------------------------- AI (ML worker)
