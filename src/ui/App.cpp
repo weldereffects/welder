@@ -30,50 +30,17 @@
 #include <fstream>
 #include <thread>
 #include "core/Platform.h"
+#include "core/SafeWrite.h"
 #include "gpu/Gpu.h"
 
 namespace fs = std::filesystem;
 
 namespace strata::ui {
 
-// Write a file so that a crash (or a full disk) part-way through never leaves it half written:
-// into a temporary file next to it, then swapped in. If the swap can't be done (a file locked
-// on a network share), the file is written in place as before.
-bool writeFileAtomic(const std::string& path, const std::string& text, std::string* err) {
-    const std::string tmp = path + ".saving";
-    {
-        std::ofstream f(tmp, std::ios::binary);
-        if (f) {
-            f << text;
-            f.flush();
-        }
-        if (!f) {
-            std::error_code ec;
-            fs::remove(tmp, ec);
-            std::ofstream g(path, std::ios::binary);  // (a folder that can't take a new file)
-            g << text;
-            g.flush();
-            if (!g && err) *err = "cannot write " + path;
-            return (bool)g;
-        }
-    }
-    std::error_code ec;
-    fs::rename(tmp, path, ec);
-    if (ec) {  // (on some systems a rename won't replace a file)
-        std::error_code ec2;
-        fs::remove(path, ec2);
-        fs::rename(tmp, path, ec);
-    }
-    if (ec) {
-        std::error_code ec2;
-        fs::remove(tmp, ec2);
-        std::ofstream g(path, std::ios::binary);
-        g << text;
-        g.flush();
-        if (!g && err) *err = "cannot write " + path + ": " + ec.message();
-        return (bool)g;
-    }
-    return true;
+// Write a file so that a failure part-way (a crash, a full disk, a locked share) never touches the
+// copy already on disk: see core/SafeWrite.h.
+bool writeFileAtomic(const std::string& path, const std::string& text, std::string* err, bool backup) {
+    return safeWriteFile(path, text, err, backup);
 }
 
 App::App() {
@@ -3644,10 +3611,18 @@ App::PerfSnapshot App::perfSnapshot() {
 }
 
 bool App::save(const std::string& path, std::string* err) {
-    json j = comp->toJson();
-    if (!writeFileAtomic(path, j.dump(2) + "\n", err)) {
+    // Save As into another folder: relative file paths are written as seen from there, so the comp
+    // finds the same files when it's reopened (and the session switches to resolving them from there).
+    const fs::path dir = fs::path(absolutePath(path)).parent_path();
+    json j = comp->toJsonFor(dir);
+    if (!writeFileAtomic(path, j.dump(2) + "\n", err, true)) {
         if (err && err->empty()) *err = "cannot write " + path;
         return false;
+    }
+    if (comp->rebaser(dir) || comp->baseDir != dir) {
+        const bool othersQueued = !pending_.empty();  // (edits not in this save keep it modified)
+        edit([dir](Comp& c) { c.moveTo(dir); });     // (applied when no render is reading the comp)
+        if (!othersQueued) cleanAfterApply_ = true;
     }
     const std::string before = compPath;
     compPath = absolutePath(path);

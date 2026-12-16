@@ -180,7 +180,15 @@ void setCinema(GLFWwindow* win, ui::UiState& ui, bool on) {
         if (!m) return;
         glfwSetWindowAttrib(win, GLFW_DECORATED, GLFW_FALSE);
         glfwSetWindowPos(win, mx, my);
+#if defined(_WIN32)
+        // One pixel taller than the monitor. A borderless OpenGL window that exactly covers it gets
+        // promoted by Windows and the GPU driver to exclusive-style full screen (#210: flicker and
+        // glitches on Windows 11 with an RTX 4070, other windows fighting for the screen); a window
+        // that overhangs by a pixel stays a normal composited window, and the extra row is off screen.
+        glfwSetWindowSize(win, m->width, m->height + 1);
+#else
         glfwSetWindowSize(win, m->width, m->height);
+#endif
         gCinema.maximizedPanel = ui.maximized;
         gCinema.overlays = ui.viewer.overlays;
         ui.maximized = "Viewer";

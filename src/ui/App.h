@@ -37,7 +37,7 @@
 namespace strata::ui {
 
 // Writes a file via a temporary next to it, so a crash mid-write never leaves it half written.
-bool writeFileAtomic(const std::string& path, const std::string& text, std::string* err);
+bool writeFileAtomic(const std::string& path, const std::string& text, std::string* err, bool backup = false);
 
 struct ViewResult {
     ImagePtr image;   // null if nothing to show; bounds are pixels at `scale`
