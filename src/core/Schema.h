@@ -77,4 +77,14 @@ const std::vector<std::string>& categories();  // toolbar order
 unsigned int categoryColor(const std::string& category);  // ImU32 (ABGR)
 std::string categoryOf(const std::string& type);
 
+// The node menus' sections: a long category's nodes in labelled groups, in menu order.
+// A category with no sections comes back as one unnamed group of its nodes; a node the
+// table doesn't name lands in a trailing "More" group, so a new node is never lost.
+struct MenuSection {
+    std::string title;
+    std::vector<std::string> types;
+};
+std::vector<MenuSection> menuSections(const std::string& category);
+std::string menuSectionOf(const std::string& type);  // "" for an unsectioned category
+
 }  // namespace strata::ui

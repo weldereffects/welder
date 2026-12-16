@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "core/Comp.h"
+#include "core/Schema.h"
 #include "core/Audio.h"
 #include "core/Studio.h"
 #include "core/DiskCache.h"
@@ -227,6 +228,31 @@ int main(int argc, char** argv) {
     NodeRegistry::instance().add("TestTexture", [] { return std::make_unique<synth::TestTexture>(); });
     auto tmp = std::filesystem::temp_directory_path() / "welder_tests";
     std::filesystem::create_directories(tmp);
+
+    test("node menus: every node of a sectioned category is in exactly one section", [] {
+        using namespace strata::ui;
+        for (auto& cat : categories()) {
+            const auto secs = menuSections(cat);
+            std::vector<std::string> seen;
+            for (auto& s : secs) {
+                CHECK(s.title != "More");  // a node missing from the section table (core/Schema.cpp)
+                if (s.title == "More")
+                    for (auto& t : s.types) std::fprintf(stderr, "  %s: %s has no menu section\n", cat.c_str(), t.c_str());
+                for (auto& t : s.types) {
+                    CHECK(std::find(seen.begin(), seen.end(), t) == seen.end());
+                    CHECK(categoryOf(t) == cat);
+                    seen.push_back(t);
+                }
+            }
+            size_t n = 0;
+            for (auto& d : nodeDefs()) n += d.category == cat;
+            CHECK(seen.size() == n);
+        }
+        CHECK(menuSectionOf("GridWarp") == "Warp & Distort");
+        CHECK(menuSectionOf("Glow") == "Glow & Light");
+        CHECK(menuSectionOf("Shuffle").empty());  // Channel is short: no sections
+        CHECK(menuSections("Channel").size() == 1 && menuSections("Channel")[0].title.empty());
+    });
 
     test("update check: versions compare and GitHub's release list is read (issue #85)", [] {
         using update::compareVersions;

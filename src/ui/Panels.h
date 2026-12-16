@@ -624,6 +624,9 @@ void editPythonButtons(App& app, Node* n);
 // I / O: set the in / out point at the current frame, or take it off when it is already there.
 void toggleInOut(App& app, bool in);
 void createNode(App& app, UiState& ui, const std::string& type, const json& params = json::object(), bool branch = false);
+// One category's nodes as menu items (inside an open menu or popup): a long category is laid
+// out in columns of labelled sections (Schema menuSections). Returns the type picked, or "".
+std::string nodeCategoryMenuItems(const std::string& category);
 // Node-graph actions (driven by hotkeys and menus)
 void graphDelete(App& app);
 void graphFrame(App& app, UiState& ui);
