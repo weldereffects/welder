@@ -745,7 +745,8 @@ void drawCamTrackerPanel(App& app, UiState& ui, Node* n);
 void drawMLPanel(App& app, UiState& ui, Node* n);  // ML nodes: worker, models, run
 // The ML worker's row (state, Set up ML, HF token); `needPkg`: a Python package the node needs.
 void drawMLWorker(App& app, const std::string& needPkg);
-void drawMLModelRow(App& app, const std::string& id);  // a model's ready / Download / install by hand row
+void drawMLModelRow(App& app, const std::string& id);
+void drawAITrackerML(App& app, Node* n);  // the AITracker's ML section: worker, model Downloads, ONNX Runtime  // a model's ready / Download / install by hand row
 // ImageGen's panel (ImageGenPanel.cpp): Generate bar, contact sheet, source chip, mode, LoRA stack,
 // size presets. `knob` draws one of the node's schema knobs by name with the panel's own widgets.
 void drawImageGenPanel(App& app, UiState& ui, Node* n, const std::function<void(const char*)>& knob);

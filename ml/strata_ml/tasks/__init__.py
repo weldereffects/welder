@@ -26,9 +26,16 @@ def _gpu_routed(task, module, fn):
 
     def run(ctx, params):
         from ..subtask import accelerated_python, run_in
+        from ..subtask import SubprocessCrashed
         py = accelerated_python(ctx.home, task)
         if py:
-            return run_in(py, ctx, task, params)
+            try:
+                return run_in(py, ctx, task, params)
+            except SubprocessCrashed as e:
+                # the GPU driver / DirectML took the process down (#210, Radeon 8060S): errors it raises are
+                # handled inside (CPU fallback), a crash can't be, so run it here, on this worker's CPU
+                ctx.log(f"{e}: running {task} on the CPU instead (slower)")
+                ctx.progress(0.0, "the GPU process crashed: running on the CPU (slower)", force=True)
         return here(ctx, params)
     run.__name__ = here.__name__
     return run
@@ -52,6 +59,7 @@ def registry():
         "imagegen": _lazy("imagegen", "run"),
         "corridorkey": _lazy("corridorkey", "run"),
         "geogen": _lazy("geogen", "run"),
+        "onnxruntime": _lazy("tapnext_export", "install_runtime_task"),
     }
 
 

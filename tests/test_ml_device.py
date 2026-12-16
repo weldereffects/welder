@@ -336,6 +336,33 @@ class Routing(unittest.TestCase):
         self.assertEqual(got, [(self.py, "segment", {"a": 1})])
         self.assertTrue({"segment", "textfind", "matte_refine"} <= set(core_tasks()))  # what the child runs
 
+    def test_crashed_gpu_process_runs_on_the_cpu(self):
+        """#210: DirectML took the segment process down with no error of its own; run it on this worker instead."""
+        from strata_ml import subtask
+        from strata_ml.tasks import segment, registry
+        logs, here = [], []
+
+        def crash(py, ctx, task, params):
+            raise subtask.SubprocessCrashed("the segment process stopped (exit code 0xC0000005 (access violation))")
+        old_run_in, old_run = subtask.run_in, segment.run
+        subtask.run_in = crash
+        segment.run = lambda ctx, params: here.append(params) or {"cpu": True}
+        try:
+            with Env(STRATA_ML_DEVICE=None, WELDER_ML_DEVICE=None, STRATA_ML_SUBTASK=None, STRATA_ML_DIRECTML_PYTHON=None):
+                device._CURRENT[:] = [device.Device("cpu")]
+                ctx = types.SimpleNamespace(home=self.home, log=logs.append, progress=lambda *a, **k: None)
+                self.assertEqual(registry()["segment"](ctx, {"a": 1}), {"cpu": True})
+        finally:
+            subtask.run_in, segment.run = old_run_in, old_run
+        self.assertEqual(here, [{"a": 1}])
+        self.assertTrue(any("access violation" in ln and "CPU" in ln for ln in logs), logs)
+
+    def test_exit_description(self):
+        from strata_ml.subtask import exit_description
+        self.assertEqual(exit_description(3221225477), "exit code 0xC0000005 (access violation)")
+        self.assertEqual(exit_description(-1073741819), "exit code 0xC0000005 (access violation)")
+        self.assertEqual(exit_description(1), "exit code 1")
+
 
 @unittest.skipUnless(HAVE_TORCH, "needs PyTorch and Hydra")
 class Sam2Rope(unittest.TestCase):

@@ -21,8 +21,11 @@ rem which GPU to install PyTorch for
 set "GPUKIND=%~2"
 if "%GPUKIND%"=="" set "GPUKIND=%WELDER_ML_GPU%"
 set "GPUNAMES="
-rem (the display adapters Windows lists, read with one PowerShell command: no script file, no policy change)
-for /f "usebackq delims=" %%A in (`powershell -NoProfile -NonInteractive -Command "(Get-CimInstance Win32_VideoController | ForEach-Object Name) -join '; '"`) do set "GPUNAMES=%%A"
+rem (the display adapters Windows lists, read with one PowerShell command: no script file, no policy change).
+rem PowerShell by its full path, so a PATH without its folder doesn't quietly turn into a CPU install
+set "PSEXE=%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe"
+if not exist "%PSEXE%" set "PSEXE=powershell"
+for /f "usebackq delims=" %%A in (`%PSEXE% -NoProfile -NonInteractive -Command "(Get-CimInstance Win32_VideoController | ForEach-Object Name) -join '; '"`) do set "GPUNAMES=%%A"
 rem NVIDIA first (CUDA runs everything), then a discrete Radeon, then Intel Arc, then any Radeon; older Intel
 rem graphics are slower than the CPU
 set "FOUNDKIND=cpu"
@@ -30,6 +33,13 @@ echo(%GPUNAMES%| findstr /i "Radeon" >nul && set "FOUNDKIND=amd"
 echo(%GPUNAMES%| findstr /i /c:"Arc" >nul && set "FOUNDKIND=intel"
 echo(%GPUNAMES%| findstr /i /r "Radeon.*R[X] Radeon.*Pro Radeon.*VII" >nul && set "FOUNDKIND=amd"
 echo(%GPUNAMES%| findstr /i "NVIDIA" >nul && set "FOUNDKIND=nvidia"
+rem Couldn't list the adapters at all: keep what the last setup chose (gpu.txt), else NVIDIA when its driver's
+rem nvidia-smi is there, rather than swapping a working GPU install for the CPU build
+if not "%GPUNAMES%"=="" goto :gotnames
+set "GPUNAMES=(couldn't list the display adapters)"
+if exist "%SystemRoot%\System32\nvidia-smi.exe" set "FOUNDKIND=nvidia"
+if "%GPUKIND%"=="" if exist "%MLHOME%\gpu.txt" set /p GPUKIND=<"%MLHOME%\gpu.txt"
+:gotnames
 if "%GPUKIND%"=="" set "GPUKIND=%FOUNDKIND%"
 if /i not "%GPUKIND%"=="nvidia" if /i not "%GPUKIND%"=="intel" if /i not "%GPUKIND%"=="amd" if /i not "%GPUKIND%"=="cpu" set "GPUKIND=nvidia"
 
@@ -211,7 +221,7 @@ if errorlevel 1 (
 call uv pip install --python "%GPY%" --no-deps --require-hashes -r "%HERE%requirements-geogen-wheels-win.txt"
 if errorlevel 1 goto :ggfail
 echo Checking GeoGen's environment loads ...
-"%GPY%" -c "import sys; sys.path.insert(0, r'%HERE%.'); from strata_ml.winfix import fix_torch_openmp; fix_torch_openmp(); import torch, xformers, flex_gemm, cumesh, o_voxel; print('torch', torch.__version__, 'CUDA', torch.cuda.is_available())"
+"%GPY%" -c "import sys; sys.path.insert(0, r'%HERE%.'); from strata_ml.winfix import fix_torch_openmp; fix_torch_openmp(); from strata_ml.geogen_compat import stub_nvdiffrast; stub_nvdiffrast(); import torch, xformers, flex_gemm, cumesh, o_voxel; print('torch', torch.__version__, 'CUDA', torch.cuda.is_available())"
 if errorlevel 1 goto :ggfail
 goto :directml
 

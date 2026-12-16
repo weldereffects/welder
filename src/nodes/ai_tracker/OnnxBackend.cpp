@@ -3,6 +3,8 @@
 #include "OnnxBackend.h"
 
 #include <algorithm>
+#include <chrono>
+#include <mutex>
 #include <cstdlib>
 #include <filesystem>
 #include <system_error>
@@ -123,8 +125,8 @@ void preloadCudaLibraries() {
     });
 }
 
-RuntimeInfo loadRuntime() {
-    RuntimeInfo r;
+// Every place the library may be, in the order they're tried (r.searched lists the folders looked in).
+std::vector<fs::path> runtimeCandidates(RuntimeInfo& r) {
     std::vector<fs::path> cands;
     if (const char* e = std::getenv("WELDER_ONNXRUNTIME"); e && *e) {
         const fs::path p = ml::fsPath(e);
@@ -160,8 +162,14 @@ RuntimeInfo loadRuntime() {
         for (auto& l : libsIn(sp / "onnxruntime" / "capi")) cands.push_back(l);
         r.searched.push_back(ml::pathString(sp / "onnxruntime" / "capi"));
     }
+    return cands;
+}
+
+RuntimeInfo loadRuntime() {
+    RuntimeInfo r;
+    const std::vector<fs::path> cands = runtimeCandidates(r);
     if (cands.empty()) {
-        r.error = "ONNX Runtime isn't installed (download the AITracker's model in the ML section: it brings ONNX Runtime too)";
+        r.error = "ONNX Runtime isn't installed (download it in the AITracker's ML section)";
         return r;
     }
     preloadCudaLibraries();
@@ -218,8 +226,29 @@ Device deviceFromString(const std::string& s) {
 }
 
 const RuntimeInfo& runtime() {
-    static RuntimeInfo r = loadRuntime();
-    return r;
+    // Loaded once it loads. Until then it's tried again (at most every 2 s), so ONNX Runtime downloaded
+    // from the ML section works without restarting Welder. Each try is a new object that is never
+    // changed or freed, so a reference handed out earlier stays valid on any thread.
+    static std::mutex m;
+    static std::atomic<const RuntimeInfo*> cur{nullptr};
+    static double last = 0;
+    const RuntimeInfo* r = cur.load();
+    if (r && r->ok) return *r;
+    std::lock_guard<std::mutex> l(m);
+    r = cur.load();
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (!r || (!r->ok && now - last > 2.0)) {
+        last = now;
+        r = new RuntimeInfo(loadRuntime());
+        cur.store(r);
+    }
+    return *r;
+}
+
+std::string findRuntimeLibrary() {
+    RuntimeInfo scratch;
+    const std::vector<fs::path> c = runtimeCandidates(scratch);
+    return c.empty() ? std::string() : ml::pathString(c.front());
 }
 
 std::string Session::metadata(const std::string& key) const {

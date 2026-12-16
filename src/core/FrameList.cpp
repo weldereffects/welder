@@ -9,13 +9,17 @@ namespace strata {
 
 namespace {
 // A number at s[i] (optionally signed); advances i.
-bool number(const std::string& s, size_t& i, long& v) {
+// Frame numbers past a billion are refused: with `long` 32-bit on Windows, a range ending near its
+// limit made the loop below overflow and never end.
+constexpr long long kMaxFrame = 1000000000;
+bool number(const std::string& s, size_t& i, long long& v) {
     size_t j = i;
     if (j < s.size() && (s[j] == '-' || s[j] == '+')) ++j;
     size_t d = j;
     while (j < s.size() && std::isdigit((unsigned char)s[j])) ++j;
-    if (j == d) return false;
-    v = std::strtol(s.substr(i, j - i).c_str(), nullptr, 10);
+    if (j == d || j - d > 10) return false;
+    v = std::strtoll(s.substr(i, j - i).c_str(), nullptr, 10);
+    if (v > kMaxFrame || v < -kMaxFrame) return false;
     i = j;
     return true;
 }
@@ -36,7 +40,7 @@ bool parseFrameList(const std::string& text, std::vector<double>& out, std::stri
     while (i < s.size()) {
         while (i < s.size() && s[i] == ' ') ++i;
         if (i >= s.size()) break;
-        long a = 0, b = 0, step = 1;
+        long long a = 0, b = 0, step = 1;
         if (!number(s, i, a)) return fail("expected a frame number at \"" + s.substr(i) + "\"");
         b = a;
         if (i < s.size() && s[i] == '-') {
@@ -50,7 +54,7 @@ bool parseFrameList(const std::string& text, std::vector<double>& out, std::stri
         if (i < s.size() && s[i] != ' ') return fail("unexpected '" + std::string(1, s[i]) + "'");
         if (b < a) std::swap(a, b);
         if ((b - a) / step > 1000000) return fail("too many frames");
-        for (long f = a; f <= b; f += step) out.push_back((double)f);
+        for (long long f = a; f <= b; f += step) out.push_back((double)f);
     }
     std::sort(out.begin(), out.end());
     out.erase(std::unique(out.begin(), out.end()), out.end());

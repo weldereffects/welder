@@ -1,5 +1,6 @@
 #include <map>
 #include "Comp.h"
+#include "Schema.h"
 
 #include <algorithm>
 #include <cctype>
@@ -438,6 +439,68 @@ std::string absolutePath(const std::string& p) {
     std::error_code ec;
     auto a = std::filesystem::absolute(p, ec);
     return ec ? p : a.string();
+}
+
+// Rewrites a relative file path (as seen from baseDir) so it finds the same file from `dir`:
+// relative again where it can be (same drive), absolute otherwise. Null when nothing moves.
+std::function<void(std::string&)> Comp::rebaser(const std::filesystem::path& dir) const {
+    namespace fs = std::filesystem;
+    auto norm = [](const fs::path& p) { return p.empty() ? p : p.lexically_normal(); };
+    auto baseFor = [&](const fs::path& d) {  // what resolvePath joins relative paths to, for baseDir d
+        fs::path b = d;
+        if (!project.projectDir.empty()) {
+            fs::path pd(project.projectDir);
+            b = isAbsolutePath(project.projectDir) || d.empty() ? pd : d / pd;
+        }
+        return norm(fs::path(absolutePath(b.empty() ? std::string(".") : b.string())));
+    };
+    const fs::path oldBase = baseFor(baseDir), newBase = baseFor(dir);
+    if (oldBase == newBase) return nullptr;
+    return [=](std::string& v) {
+        if (v.empty() || isAbsolutePath(v)) return;
+        const fs::path target = norm(oldBase / fs::path(v));
+        const fs::path rel = target.lexically_relative(newBase);
+        v = (!rel.empty() && target.root_name() == newBase.root_name()) ? rel.generic_string() : target.string();
+    };
+}
+
+namespace {
+// Applies `fix` to every file-knob string in a node's params (expressions are left alone).
+void rebaseParams(const std::string& type, json& params, const std::function<void(std::string&)>& fix) {
+    const ui::NodeDef* d = ui::nodeDef(type);
+    if (!d || !params.is_object()) return;
+    for (const auto& k : d->knobs) {
+        if (k.type != ui::Knob::File || !params.contains(k.name) || !params[k.name].is_string()) continue;
+        std::string v = params[k.name].get<std::string>();
+        fix(v);
+        params[k.name] = v;
+    }
+}
+}  // namespace
+
+json Comp::toJsonFor(const std::filesystem::path& dir) const {
+    json j = toJson();
+    auto fix = rebaser(dir);
+    if (!fix) return j;
+    if (j.contains("nodes"))
+        for (auto& jn : j["nodes"])
+            if (jn.contains("type") && jn.contains("params")) rebaseParams(jn["type"].get<std::string>(), jn["params"], fix);
+    if (j.contains("project") && j["project"].contains("audio"))
+        for (auto& a : j["project"]["audio"])
+            if (a.contains("path") && a["path"].is_string()) {
+                std::string v = a["path"].get<std::string>();
+                fix(v);
+                a["path"] = v;
+            }
+    return j;
+}
+
+void Comp::moveTo(const std::filesystem::path& dir) {
+    if (auto fix = rebaser(dir)) {
+        for (auto& n : nodes) rebaseParams(n->type, n->params.data, fix);
+        for (auto& a : project.audio) fix(a.path);
+    }
+    baseDir = dir;
 }
 
 std::string Comp::resolvePath(const std::string& p) const {

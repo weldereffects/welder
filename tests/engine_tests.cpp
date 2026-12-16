@@ -16,6 +16,8 @@
 
 #include "core/Comp.h"
 #include "core/Schema.h"
+#include "core/FrameList.h"
+#include "core/SafeWrite.h"
 #include "core/Audio.h"
 #include "core/Studio.h"
 #include "core/DiskCache.h"
@@ -252,6 +254,81 @@ int main(int argc, char** argv) {
         CHECK(menuSectionOf("Glow") == "Glow & Light");
         CHECK(menuSectionOf("Shuffle").empty());  // Channel is short: no sections
         CHECK(menuSections("Channel").size() == 1 && menuSections("Channel")[0].title.empty());
+    });
+
+    test("saving never loses the file already on disk; a .bak keeps the last good save", [tmp] {
+        namespace fs = std::filesystem;
+        const fs::path d = tmp / "safe_write";
+        fs::remove_all(d);
+        fs::create_directories(d);
+        auto slurp = [](const fs::path& p) {
+            std::ifstream f(p, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(f), {});
+        };
+        const std::string comp = (d / "shot.weld").string();
+        std::string err;
+        CHECK(safeWriteFile(comp, "first", &err, true));
+        CHECK(slurp(comp) == "first" && !fs::exists(comp + ".bak"));
+        CHECK(safeWriteFile(comp, "second", &err, true));
+        CHECK(slurp(comp) == "second" && slurp(comp + ".bak") == "first");
+        CHECK(safeWriteFile(comp, "third", &err));  // (no backup asked: .bak stays as it was)
+        CHECK(slurp(comp + ".bak") == "first");
+        // no temporary files are left behind
+        int n = 0;
+        for (auto& e : fs::directory_iterator(d)) n += e.path().string().find(".saving") != std::string::npos;
+        CHECK(n == 0);
+        // a folder that doesn't exist: an error, nothing created
+        err.clear();
+        CHECK(!safeWriteFile((d / "missing" / "x.weld").string(), "x", &err));
+        CHECK(!err.empty() && !fs::exists(d / "missing"));
+        // the target can't be replaced (it's a folder): false, and the folder is left alone
+        fs::create_directories(d / "busy.weld" / "inside");
+        err.clear();
+        CHECK(!safeWriteFile((d / "busy.weld").string(), "x", &err));
+        CHECK(!err.empty() && fs::is_directory(d / "busy.weld" / "inside"));
+    });
+
+    test("Save As to another folder: relative file paths still find the same files", [tmp] {
+        namespace fs = std::filesystem;
+        const fs::path root = fs::path(absolutePath((tmp / "rebase").string()));
+        Comp c;
+        c.baseDir = root / "shots" / "sh010" / "comp";
+        Node* r = c.addNode("Read", "Read");
+        r->params.data["file"] = "../plates/sh010.####.exr";
+        Node* r2 = c.addNode("Read", "Read");
+        r2->params.data["file"] = (root / "abs" / "x.exr").string();
+        Node* r3 = c.addNode("Read", "Read");
+        r3->params.data["file"] = json{{"expr", "\"a.exr\""}};
+        const std::string before = c.resolvePath(r->params.str("file"));
+
+        // the saved JSON is rewritten for the new folder; the comp itself isn't touched
+        const fs::path dest = root / "shots" / "sh020" / "comp";
+        json j = c.toJsonFor(dest);
+        std::string savedFile;
+        for (auto& jn : j["nodes"])
+            if (jn["name"] == r->name) savedFile = jn["params"]["file"];
+        CHECK(savedFile == "../../sh010/plates/sh010.####.exr");
+        CHECK(r->params.str("file") == "../plates/sh010.####.exr");
+        auto reopened = Comp::fromJson(j, dest);
+        CHECK(fs::path(reopened->resolvePath(savedFile)).lexically_normal() == fs::path(before).lexically_normal());
+
+        c.moveTo(dest);
+        CHECK(c.baseDir == dest);
+        CHECK(fs::path(c.resolvePath(r->params.str("file"))).lexically_normal() == fs::path(before).lexically_normal());
+        CHECK(r2->params.str("file") == (root / "abs" / "x.exr").string());  // absolute: unchanged
+        CHECK(r3->params.data["file"].is_object());                          // expression: unchanged
+        // same folder again: nothing changes
+        CHECK(!c.rebaser(dest));
+    });
+
+    test("frame lists: huge frame numbers are refused instead of looping forever", [] {
+        std::vector<double> f;
+        CHECK(parseFrameList("1-5x2, 10", f) && f.size() == 4);
+        CHECK(!parseFrameList("2147483647", f));
+        CHECK(!parseFrameList("1-2147483647", f));
+        CHECK(!parseFrameList("-9999999999999999999-5", f));
+        CHECK(!parseFrameList("1-10x99999999999", f));
+        CHECK(parseFrameList("999999999-1000000000", f) && f.size() == 2);
     });
 
     test("update check: versions compare and GitHub's release list is read (issue #85)", [] {

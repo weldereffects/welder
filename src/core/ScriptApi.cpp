@@ -1,5 +1,6 @@
 #include "ScriptApi.h"
 #include "Deep.h"
+#include "SafeWrite.h"
 
 #include <algorithm>
 #include <chrono>
@@ -44,22 +45,12 @@ void ScriptHost::saveComp(const std::string& path) {
     Comp* c = comp();
     if (!c) throw ScriptError("RuntimeError", "no comp is open");
     const std::string abs = absolutePath(path);
-    const std::string tmp = abs + ".saving";
-    {
-        std::ofstream f(tmp, std::ios::binary);
-        f << c->toJson().dump(2) << "\n";
-        f.flush();
-        if (!f) throw ScriptError("OSError", "cannot write " + abs);
-    }
-    std::error_code ec;
-    fs::rename(tmp, abs, ec);
-    if (ec) {
-        fs::remove(abs, ec);
-        fs::rename(tmp, abs, ec);
-        if (ec) throw ScriptError("OSError", "cannot write " + abs + ": " + ec.message());
-    }
+    // relative file paths are written as seen from the comp's new folder, which it then resolves from
+    const fs::path dir = fs::path(abs).parent_path();
+    std::string err;
+    if (!safeWriteFile(abs, c->toJsonFor(dir).dump(2) + "\n", &err, true)) throw ScriptError("OSError", err);
+    c->moveTo(dir);
     c->scriptPath = abs;
-    c->baseDir = fs::path(abs).parent_path();
 }
 
 json ScriptHost::openComp(const std::string& path) {

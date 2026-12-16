@@ -3,6 +3,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -58,11 +59,17 @@ public:
     std::filesystem::path baseDir;  // relative file paths resolve against this
     std::vector<std::unique_ptr<Node>> nodes;
     std::vector<std::string> warnings;
+    std::function<void(std::string&)> rebaser(const std::filesystem::path& dir) const;
     std::string scriptPath;  // the .weld file it was loaded from / saved to ("" = unsaved); not saved in it
 
     static std::unique_ptr<Comp> loadFile(const std::filesystem::path& p);
     static std::unique_ptr<Comp> fromJson(const json& j, const std::filesystem::path& baseDir);
     json toJson() const;
+    // The comp is being saved into `dir` (Save As to another folder): relative file paths are
+    // rewritten so they still find the same files from there, and baseDir becomes `dir`.
+    void moveTo(const std::filesystem::path& dir);
+    // toJson() as it would be saved into `dir` (the comp itself is left alone).
+    json toJsonFor(const std::filesystem::path& dir) const;
 
     Node* find(const std::string& name) const;
 
