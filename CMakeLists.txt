@@ -103,6 +103,7 @@ add_library(strata_core STATIC
   src/core/Mcp.cpp
   src/core/Paths.cpp
   src/core/Studio.cpp
+  src/core/SafeWrite.cpp
   src/core/Brand.cpp
   src/core/Update.cpp
   src/core/DevMode.cpp
