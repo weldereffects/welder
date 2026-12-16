@@ -118,6 +118,7 @@ add_library(strata_core STATIC
   src/nodes/Cryptomatte.cpp
   src/nodes/NodeUtils.cpp
   src/nodes/IONodes.cpp
+  src/nodes/GpuBench.cpp
   src/nodes/Roto.cpp
   src/nodes/PowerRoto.cpp
   src/nodes/SplineWarp.cpp

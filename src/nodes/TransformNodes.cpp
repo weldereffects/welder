@@ -303,7 +303,12 @@ public:
             return;
         }
         // motion blur: the average of the transforms across the shutter
-        if (renderBlurGpu(a, ch.src, Ms, out)) return;
+        // (routed as a whole: on a 4090 it was 4.5x faster on the GPU, on a slow GPU 4x slower)
+        gpu::Routed rt("warp_mb", (uint64_t)filter().kind, (size_t)out.bounds.area() * (size_t)std::max(1, out.nch()) * Ms.size());
+        if (rt.gpu() && renderBlurGpu(a, ch.src, Ms, out)) {
+            rt.done(true);
+            return;
+        }
         std::fill(out.data.begin(), out.data.end(), 0.0f);
         Image tmp(out.bounds, out.channels);
         const float w = 1.0f / Ms.size();
@@ -311,6 +316,7 @@ public:
             renderOne(a, ch.src, M, tmp);
             for (size_t i = 0; i < out.data.size(); ++i) out.data[i] += tmp.data[i] * w;
         }
+        rt.done(false);
     }
     // Motion blur in one GPU submission: the source fetched once (the union of what each sample
     // needs), every sample a dispatch. False: the caller renders the samples one by one.

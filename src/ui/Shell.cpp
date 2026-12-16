@@ -6,6 +6,9 @@
 #include <filesystem>
 #include <chrono>
 #include <optional>
+#include <atomic>
+#include <mutex>
+#include <thread>
 #include <functional>
 #include <future>
 #include <set>
@@ -26,6 +29,7 @@
 #include "core/FrameList.h"
 #include "ml/ML.h"
 #include "nodes/BlenderNode.h"
+#include "nodes/GpuBench.h"
 #include "nodes/NodeUtils.h"
 #include "core/NkExport.h"
 #include "core/Schema.h"
@@ -521,6 +525,7 @@ void drawMenuBar(App& app, UiState& ui) {
             ui.showPerf = !ui.showPerf;
             app.setProfiling(ui.showPerf);
         }
+        if (ImGui::MenuItem("GPU Benchmark", nullptr, gpuBenchWindowOpen())) gpuBenchWindowOpen() = !gpuBenchWindowOpen();
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Workspace")) {
@@ -2210,6 +2215,154 @@ static void drawMatchProject(App& app, UiState& ui) {
     ImGui::EndPopup();
 }
 
+// Viewer > GPU Benchmark: `welder gpu-bench` without a terminal. It runs on its own
+// thread with its own engine and a synthetic plate (the comp isn't touched); rows appear as they finish.
+namespace {
+struct GpuBenchRun {
+    std::thread th;
+    std::atomic<bool> running{false}, stop{false};
+    std::mutex m;
+    std::string now;  // the node being timed
+    int index = 0, count = 0;
+    std::vector<GpuBenchRow> rows;
+    std::optional<GpuBenchResult> result;
+    int size = 1;  // 0 HD, 1 4K DCI, 2 4.6K
+    bool show = false;  // its window
+    ~GpuBenchRun() {
+        stop = true;
+        if (th.joinable()) th.join();
+    }
+    void start() {
+        if (running) return;
+        if (th.joinable()) th.join();
+        static const int dims[3][2] = {{1920, 1080}, {4096, 2160}, {4608, 3164}};
+        GpuBenchOptions o;
+        o.width = dims[size][0];
+        o.height = dims[size][1];
+        o.engine.cacheBytes = (size_t)platform::renderCacheMB() << 20;
+        {
+            std::lock_guard<std::mutex> l(m);
+            rows.clear();
+            result.reset();
+            now.clear();
+            index = 0;
+        }
+        stop = false;
+        running = true;
+        th = std::thread([this, o]() mutable {
+            o.progress = [this](int i, int n, const std::string& label) {
+                std::lock_guard<std::mutex> l(m);
+                index = i, count = n, now = label;
+                return !stop.load();
+            };
+            o.onRow = [this](const GpuBenchRow& r) {
+                std::lock_guard<std::mutex> l(m);
+                rows.push_back(r);
+            };
+            GpuBenchResult r;
+            try {
+                r = runGpuBench(o);
+            } catch (const std::exception& e) {
+                r.header = std::string("GPU benchmark failed: ") + e.what();
+            }
+            {
+                std::lock_guard<std::mutex> l(m);
+                result = std::move(r);
+            }
+            running = false;
+        });
+    }
+};
+GpuBenchRun& gpuBench() {
+    static GpuBenchRun r;
+    return r;
+}
+
+void drawGpuBench() {
+    GpuBenchRun& B = gpuBench();
+    const bool running = B.running;
+    ImGui::BeginDisabled(running);
+    ImGui::SetNextItemWidth(130);
+    const char* sizes[] = {"1920 x 1080", "4096 x 2160", "4608 x 3164"};
+    ImGui::Combo("##benchsize", &B.size, sizes, 3);
+    ImGui::SameLine();
+    if (ImGui::Button("Run GPU benchmark")) B.start();
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("Times everyday nodes (Grade, Merge, Transform, Blur ...) on a synthetic plate: on the CPU,\n"
+                          "forced onto the GPU, and as Welder chooses. About a minute at 4K; the viewer keeps\n"
+                          "working but renders more slowly meanwhile, and its timings are best with playback stopped.");
+    std::lock_guard<std::mutex> l(B.m);
+    if (running) {
+        ImGui::SameLine();
+        if (ImGui::Button("Stop")) B.stop = true;
+        ImGui::TextDisabled("%s (%d of %d)...", B.now.empty() ? "starting" : B.now.c_str(), B.index + 1, std::max(1, B.count));
+    }
+    const std::vector<GpuBenchRow>& rows = B.result ? B.result->rows : B.rows;
+    const bool hadGpu = B.result ? B.result->hadGpu : gpu::available();
+    if (B.result && B.result->rows.empty() && !B.result->cancelled) ImGui::TextWrapped("%s", B.result->header.c_str());
+    if (!rows.empty() && ImGui::BeginTable("##gpubench", 5, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_RowBg)) {
+        ImGui::TableSetupColumn("node", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("CPU ms", ImGuiTableColumnFlags_WidthFixed, 60);
+        ImGui::TableSetupColumn("GPU ms", ImGuiTableColumnFlags_WidthFixed, 60);
+        ImGui::TableSetupColumn("auto ms", ImGuiTableColumnFlags_WidthFixed, 60);
+        ImGui::TableSetupColumn("GPU x", ImGuiTableColumnFlags_WidthFixed, 50);
+        ImGui::TableHeadersRow();
+        for (auto& r : rows) {
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(r.label.c_str());
+            ImGui::TableNextColumn();
+            ImGui::Text("%.1f", r.cpuMs);
+            ImGui::TableNextColumn();
+            if (hadGpu) ImGui::Text("%.1f", r.gpuMs); else ImGui::TextDisabled("-");
+            ImGui::TableNextColumn();
+            // auto should match the faster side: shown amber when it's 15% behind it
+            const double bestMs = hadGpu ? std::min(r.cpuMs, r.gpuMs) : r.cpuMs;
+            if (!hadGpu) ImGui::TextDisabled("-");
+            else if (r.autoMs > bestMs * 1.15) ImGui::TextColored(ImVec4(0.94f, 0.6f, 0.24f, 1), "%.1f", r.autoMs);
+            else ImGui::Text("%.1f", r.autoMs);
+            ImGui::TableNextColumn();
+            if (!hadGpu || r.gpuMs <= 0) ImGui::TextDisabled("-");
+            else {
+                const double x = r.cpuMs / r.gpuMs;
+                ImGui::TextColored(x >= 1 ? ImVec4(0.47f, 0.78f, 0.47f, 1) : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled), "%.1fx", x);
+            }
+        }
+        ImGui::EndTable();
+    }
+    if (B.result && !B.result->rows.empty()) {
+        if (B.result->cancelled) ImGui::TextDisabled("(stopped)");
+        if (ImGui::Button("Copy results")) ImGui::SetClipboardText(B.result->text().c_str());
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("The table and the router's lines as text (the same as `welder gpu-bench`)");
+    }
+}
+}  // namespace
+
+bool& gpuBenchWindowOpen() { return gpuBench().show; }
+
+// Viewer > GPU Benchmark (also from the Performance window)
+static void drawGpuBenchWindow(UiState& ui) {
+    if (!gpuBench().show) return;
+    ImGui::SetNextWindowSize(ImVec2(560, 430), ImGuiCond_FirstUseEver);
+    bool open = true;
+    if (ImGui::Begin(ui.win("GPU Benchmark").c_str(), &open)) {
+        ImGui::TextWrapped("Times everyday nodes on a synthetic plate: on the CPU, forced onto the GPU, and as Welder "
+                           "chooses (auto). Auto should match the faster of the two; amber means it doesn't.");
+        ImGui::Spacing();
+        drawGpuBench();
+    }
+    ImGui::End();
+    if (!open) gpuBench().show = false;
+}
+
+void startGpuBench(int size) {
+    gpuBench().show = true;
+    gpuBench().size = std::clamp(size, 0, 2);
+    gpuBench().start();
+}
+bool gpuBenchRunning() { return gpuBench().running; }
+
 // Viewer > Performance: where the time goes, on this machine. The editor's own frames (the work
 // on the UI thread: anything slow here is felt as lag), the viewer's last full render and its
 // slowest nodes, and the caches. "Copy report" puts it all on the clipboard as text.
@@ -2323,6 +2476,9 @@ static void drawPerformance(App& app, UiState& ui) {
     line("reuse", b);
 
     ImGui::Spacing();
+    if (ImGui::Button("GPU benchmark...")) gpuBenchWindowOpen() = true;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Time everyday nodes on the CPU and the GPU, and check Welder picks the faster one");
+    ImGui::SameLine();
     if (ImGui::Button("Copy report")) ImGui::SetClipboardText(("Welder performance\n" + report).c_str());
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("The numbers above as text, to paste into a message or bug report");
     ImGui::End();
@@ -2462,6 +2618,7 @@ void drawDialogs(App& app, UiState& ui) {
     drawMatchProject(app, ui);
     drawMetadata(app, ui);
     drawPerformance(app, ui);
+    drawGpuBenchWindow(ui);
     drawScriptEditor(app, ui);
     drawPreferences(app, ui);
     drawUpdateDialog(app, ui);
