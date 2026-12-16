@@ -52,6 +52,7 @@ def registry():
         "imagegen": _lazy("imagegen", "run"),
         "corridorkey": _lazy("corridorkey", "run"),
         "geogen": _lazy("geogen", "run"),
+        "onnxruntime": _lazy("tapnext_export", "install_runtime_task"),
     }
 
 
