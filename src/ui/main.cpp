@@ -1589,6 +1589,7 @@ int main(int argc, char** argv) {
                         else if (kk == "enter") held = ImGuiKey_Enter;
                         else if (kk == "delete") held = ImGuiKey_Delete;
                         else if (kk == "space") held = ImGuiKey_Space;
+                        else if (kk == "tab") held = ImGuiKey_Tab;
                         else if (kk == "left") held = ImGuiKey_LeftArrow;
                         else if (kk == "right") held = ImGuiKey_RightArrow;
                         else if (kk == "home") held = ImGuiKey_Home;

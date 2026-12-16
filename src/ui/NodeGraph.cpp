@@ -582,6 +582,58 @@ std::set<std::string> withContents(const Comp& c, std::set<std::string> names, b
 
 // ------------------------------------------------------------------ actions
 
+// ---- the node menus' category lists (right-click, the Nodes toolbar)
+std::string nodeCategoryMenuItems(const std::string& category) {
+    const auto secs = menuSections(category);
+    std::string picked;
+    if (secs.size() == 1 && secs[0].title.empty()) {  // a short category: a plain list, as before
+        for (auto& t : secs[0].types)
+            if (ImGui::MenuItem(t.c_str())) picked = t;
+        return picked;
+    }
+    // Sections fill up to three columns, a section never split, columns about even.
+    int rows = 0;
+    for (auto& s : secs) rows += (int)s.types.size() + 1;
+    const int ncols = std::clamp((rows + 15) / 16, 1, 3);
+    const int target = (rows + ncols - 1) / ncols;
+    std::vector<std::vector<const MenuSection*>> cols(1);
+    int inCol = 0;
+    for (auto& s : secs) {
+        const int h = (int)s.types.size() + 1;
+        if (inCol > 0 && inCol + h > target + 2 && (int)cols.size() < ncols) {
+            cols.emplace_back();
+            inCol = 0;
+        }
+        cols.back().push_back(&s);
+        inCol += h;
+    }
+    const ImU32 hdr = themeAccent();
+    if (ImGui::BeginTable("##sections", (int)cols.size(), ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings,
+                          ImVec2(0, 0))) {
+        ImGui::TableNextRow();
+        for (size_t c = 0; c < cols.size(); ++c) {
+            ImGui::TableSetColumnIndex((int)c);
+            ImGui::PushID((int)c);
+            bool first = true;
+            for (const MenuSection* s : cols[c]) {
+                if (!first) ImGui::Dummy(ImVec2(0, ImGui::GetStyle().ItemSpacing.y));
+                first = false;
+                ImGui::PushStyleColor(ImGuiCol_Text, hdr);
+                ImGui::TextUnformatted(s->title.c_str());
+                ImGui::PopStyleColor();
+                for (auto& t : s->types) {
+                    ImGui::Indent(4.0f * theme().uiScale);
+                    if (ImGui::MenuItem(t.c_str())) picked = t;
+                    ImGui::Unindent(4.0f * theme().uiScale);
+                }
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    return picked;
+}
+
 void createNode(App& app, UiState& ui, const std::string& type, const json& params, bool branch) {
     if (type == "Read" && !params.contains("file")) {
         // As is standard: the browser first; each file opened (or Next) becomes a Read.
@@ -3325,8 +3377,7 @@ void drawNodeGraph(App& app, UiState& ui) {
         for (auto& cat : categories()) {
             if (cat == "OFX") continue;
             if (ImGui::BeginMenu(cat.c_str())) {
-                for (auto& d : nodeDefs())
-                    if (d.category == cat && ImGui::MenuItem(d.type.c_str())) createNode(app, ui, d.type);
+                if (std::string t = nodeCategoryMenuItems(cat); !t.empty()) createNode(app, ui, t);
                 ImGui::EndMenu();
             }
         }
@@ -3394,7 +3445,7 @@ void drawNodeGraph(App& app, UiState& ui) {
     // ---- Tab search
     if (ImGui::BeginPopup("tab_search")) {
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-        ImGui::SetNextItemWidth(220.0f * theme().uiScale);
+        ImGui::SetNextItemWidth(260.0f * theme().uiScale);
         bool enter = ImGui::InputTextWithHint("##q", "node name...", g.search, sizeof(g.search),
                                               ImGuiInputTextFlags_EnterReturnsTrue);
         std::string q = lower(g.search);
@@ -3403,6 +3454,14 @@ void drawNodeGraph(App& app, UiState& ui) {
         for (auto& d : nodeDefs())
             if (d.type != "OFX" && (q.empty() || lower(d.type).find(q) != std::string::npos))
                 items.push_back({d.type, d.type, json::object()});
+        // a section's name finds its nodes too ("warp", "glow", "retime"), after the name matches
+        if (q.size() >= 3)
+            for (auto& d : nodeDefs()) {
+                const std::string sec = menuSectionOf(d.type);
+                if (d.type == "OFX" || sec.empty() || lower(sec).find(q) == std::string::npos) continue;
+                if (std::none_of(items.begin(), items.end(), [&](const Item& it) { return it.type == d.type; }))
+                    items.push_back({d.type, d.type, json::object()});
+            }
         // What other apps call the job: the nodes that do it here
         static const std::vector<std::pair<std::string, std::vector<std::string>>> kJobs = {
             {"smart vector", {"SurfaceLock", "MotionVectors"}}, {"smartvector", {"SurfaceLock", "MotionVectors"}},
@@ -3428,9 +3487,30 @@ void drawNodeGraph(App& app, UiState& ui) {
         if (ImGui::IsKeyPressed(ImGuiKey_UpArrow)) g.searchSel = std::max(g.searchSel - 1, 0);
         g.searchSel = std::clamp(g.searchSel, 0, std::max(0, (int)items.size() - 1));
         int shown = 0;
+        const float rowW = 260.0f * theme().uiScale;
         for (int i = 0; i < (int)items.size() && shown < 14; ++i, ++shown) {
             bool selItem = i == g.searchSel;
-            if (ImGui::Selectable(items[i].label.c_str(), selItem) || (enter && selItem)) {
+            // where it lives in the menus, dim on the right: "Filter / Blur"
+            std::string where;
+            if (items[i].type != "@gizmo" && items[i].type != "OFX") {
+                where = categoryOf(items[i].type);
+                if (std::string sec = menuSectionOf(items[i].type); !sec.empty()) where += "  /  " + sec;
+            }
+            ImGui::PushID(i);
+            const float x0 = ImGui::GetCursorPosX();
+            const bool hit = ImGui::Selectable(items[i].label.c_str(), selItem, ImGuiSelectableFlags_AllowOverlap, ImVec2(rowW, 0));
+            if (!where.empty()) {
+                const float lw = ImGui::CalcTextSize(items[i].label.c_str()).x;
+                if (lw + ImGui::CalcTextSize(where.c_str()).x + 16.0f * theme().uiScale >= rowW)
+                    where = menuSectionOf(items[i].type);  // too long: the section alone
+                const float tw = ImGui::CalcTextSize(where.c_str()).x;
+                if (!where.empty() && lw + tw + 16.0f * theme().uiScale < rowW) {
+                    ImGui::SameLine(x0 + rowW - tw);
+                    ImGui::TextDisabled("%s", where.c_str());
+                }
+            }
+            ImGui::PopID();
+            if (hit || (enter && selItem)) {
                 if (items[i].type == "@gizmo") createGizmo(app, ui, g.gizmos[items[i].params["index"].get<size_t>()]);
                 else createNode(app, ui, items[i].type, items[i].params);
                 ImGui::CloseCurrentPopup();

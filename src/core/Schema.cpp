@@ -2,6 +2,7 @@
 #include "nodes/NoiseLib.h"
 #include "Studio.h"
 
+#include <algorithm>
 #include <map>
 
 #include "nodes/Rife.h"
@@ -2833,6 +2834,99 @@ const std::vector<std::string>& categories() {
 
 std::string categoryOf(const std::string& type) {
     if (auto* d = nodeDef(type)) return d->category;
+    return "";
+}
+
+namespace {
+struct SectionDef {
+    const char* category;
+    const char* title;
+    std::vector<const char*> types;
+};
+const std::vector<SectionDef>& sectionDefs() {
+    static const std::vector<SectionDef> s = {
+        {"Draw", "Shapes & Text", {"Text", "Rectangle", "Grid", "Markup"}},
+        {"Draw", "Roto & Paint", {"Roto", "PowerRoto", "RotoPaint", "MarkerRemoval"}},
+        {"Draw", "Lights", {"Flare", "LensFlare", "Sparkles", "Glint"}},
+        {"Draw", "Texture", {"Grain", "ScannedGrain", "Dither", "Rain", "FlowField"}},
+
+        {"Time", "Hold & Range", {"FrameHold", "TimeOffset", "FrameRange", "TimeClip", "AppendClip"}},
+        {"Time", "Retime", {"Retime", "TimeWarp", "FlowRetime", "RIFE", "Add32Pulldown", "Remove32Pulldown"}},
+        {"Time", "Blend & Clean", {"FrameBlend", "TimeBlur", "NoTimeBlur", "TemporalMedian", "TimeEcho", "Deflicker"}},
+        {"Time", "Motion", {"MotionVectors", "TemporalTracer", "Feedback", "PixelMosh"}},
+        {"Time", "Metadata", {"AddTimeCode", "SetMetadata", "CopyMetadata"}},
+
+        {"Color", "Basic", {"Grade", "ColorCorrect", "Exposure", "Saturation", "Gamma", "Multiply", "Add", "Invert", "Clamp", "Expression"}},
+        {"Color", "Hue & Tone", {"HueShift", "HueCorrect", "HSVTool", "GradientMap", "MultiTone", "Posterize", "ColorLookup", "ColorMatrix", "CrossTalk"}},
+        {"Color", "Contrast & Range", {"SoftClip", "Toe", "RollOffContrast", "HighlightSuppress", "DeHaze", "HistEQ"}},
+        {"Color", "Matching", {"MatchGrade", "ColorTransfer", "MatchMin"}},
+        {"Color", "Colour Management", {"OCIOColorSpace", "OCIODisplay", "OCIOLookTransform", "OCIOFileTransform", "OCIOCDLTransform", "OCIOLogConvert", "Log2Lin", "PLogLin"}},
+        {"Color", "Analysis", {"Histogram", "ClipTest", "CMSTestPattern"}},
+
+        {"Filter", "Blur", {"Blur", "Soften", "DirBlur", "ChromaBlur", "EdgeBlur", "Bilateral", "Median"}},
+        {"Filter", "Motion & Depth", {"MotionBlur", "VectorBlur", "Defocus", "DepthDefocus", "ZSlice"}},
+        {"Filter", "Sharpen & Detail", {"Sharpen", "Laplacian", "Bandpass", "Convolve", "Matrix"}},
+        {"Filter", "Glow & Light", {"Glow", "ExpoGlow", "Halation", "Diffusion", "GodRays", "VolumeRays", "BumpLight"}},
+        {"Filter", "Grain & Noise", {"CADGrain", "Denoise", "DegrainSimple", "DegrainBlue"}},
+        {"Filter", "Edges", {"Dilate", "Erode", "ErodeFine", "EdgeExtend", "DropShadow"}},
+        {"Filter", "Repair", {"Inpaint", "NaNKiller", "Welder"}},
+
+        {"Merge", "Merge", {"Merge", "Blend", "AddMix", "KeyMix", "MergeExpression", "DepthMix", "LightWrap"}},
+        {"Merge", "Switch & Dissolve", {"Switch", "Dissolve", "TimeDissolve", "MorphDissolve"}},
+        {"Merge", "Alpha & Bounds", {"Premult", "Unpremult", "CopyBBox", "CopyRectangle"}},
+        {"Merge", "Contact Sheets", {"ContactSheet", "LayerContactSheet"}},
+
+        {"Transform", "Basic", {"Transform", "TransformMasked", "Position", "Mirror", "FourPoint", "CardTransform", "Empty"}},
+        {"Transform", "Format & Bounds", {"Crop", "Reformat", "MatchSize", "SmartUpscale", "AdjustBBox", "BlackOutside", "MirrorBorder", "Tile"}},
+        {"Transform", "Warp & Distort", {"GridWarp", "SplineWarp", "SplineFlow", "IDistort", "Displace", "STMap", "FlowMap", "SurfaceLock", "Twirl", "Polar", "Kaleidoscope", "SphericalTransform"}},
+        {"Transform", "Tracking", {"Tracker", "PlanarTracker", "WarpStabilize", "ReferenceLink"}},
+        {"Transform", "Lens & Camera", {"LensDistortion", "ChromaticAberration", "CameraShake", "MotionBlur2D"}},
+
+        {"Stylize", "Distort", {"Distort", "DistortRGB", "ChromaWarp", "Glass", "HeatWave", "LensDroplets", "Puddle", "PrismLens"}},
+        {"Stylize", "Surface", {"Emboss", "EdgeDetect", "Vignette", "Dust"}},
+        {"Stylize", "Light & Film", {"FilmBurn", "LightLeak", "Zap", "Flux"}},
+        {"Stylize", "Pattern & Loop", {"InfiniteZoom", "Repeat", "Plasma", "ChromaSpiral", "Folded"}},
+        {"Stylize", "Psychic", {"FlowBreath", "FractalFold", "SpectralPhase"}},
+
+        {"MoGraph", "Glitch & Warp", {"GlitchBlocks", "Tear", "RGBSplit", "PixelSort", "BitCrush", "SignalLoss", "Stutter", "SliceShift", "WaveWarp", "Bulge"}},
+        {"MoGraph", "Screens", {"CRT", "VHS", "Hologram", "LCDScreen"}},
+        {"MoGraph", "Transitions", {"WipeTransition", "WarpTransition", "GlitchTransition", "PixelTransition", "ZoomTransition", "PushTransition", "WhipTransition", "FilmBurnTransition", "LightLeakDissolve"}},
+        {"MoGraph", "Generators", {"Shape", "Bars", "BoxGrid", "Scatter", "Radar", "Waveform", "FlowLines", "PatternGrid", "NoisePattern", "CodeRain"}},
+
+        {"3D", "Scene & Camera", {"Scene", "Scene3D", "Camera", "Axis", "CameraTracker", "VanishingCamera"}},
+        {"3D", "Geometry", {"Card", "Plane3D", "Cube", "Sphere", "Cylinder", "ReadGeo", "TransformGeo", "EditMesh", "PointsToMesh"}},
+        {"3D", "Render", {"SceneRender", "Project3D", "BlenderRender"}},
+        {"3D", "Splats", {"ReadSplat", "SplatRender"}},
+    };
+    return s;
+}
+}  // namespace
+
+std::vector<MenuSection> menuSections(const std::string& category) {
+    std::vector<MenuSection> out;
+    std::vector<std::string> listed;
+    for (auto& sd : sectionDefs()) {
+        if (category != sd.category) continue;
+        MenuSection m{sd.title, {}};
+        for (const char* t : sd.types)
+            if (auto* d = nodeDef(t); d && d->category == category) {  // (a node since removed or moved is skipped)
+                m.types.push_back(t);
+                listed.push_back(t);
+            }
+        if (!m.types.empty()) out.push_back(std::move(m));
+    }
+    MenuSection rest{out.empty() ? "" : "More", {}};
+    for (auto& d : nodeDefs())
+        if (d.category == category && std::find(listed.begin(), listed.end(), d.type) == listed.end())
+            rest.types.push_back(d.type);
+    if (!rest.types.empty()) out.push_back(std::move(rest));
+    return out;
+}
+
+std::string menuSectionOf(const std::string& type) {
+    for (auto& sd : sectionDefs())
+        for (const char* t : sd.types)
+            if (type == t) return sd.title;
     return "";
 }
 
