@@ -1270,6 +1270,20 @@ public:
         return req;
     }
 
+    void clearCaches() override {
+        {
+            std::lock_guard<std::mutex> l(tilesM_);
+            tiles_.clear();
+            tileBytes_ = 0;
+        }
+        {
+            std::lock_guard<std::mutex> l(fgM_);
+            fg_.clear();
+        }
+        std::lock_guard<std::mutex> l(listM_);
+        lists_.clear();
+    }
+
     void render(RenderArgs& a, Image& out) override {
         const double sc = a.engine.scale();
         const Box& R = a.region;
@@ -1487,9 +1501,9 @@ private:
             }
         tileBytes_ += copy->bytes();
         tiles_.push_front({base, items, ctx, region, count, copy});
-        // about 2 GB: a 4K frame with many channels (an EXR's layers) is well over 512 MB, and once its
-        // tiles no longer fit every stroke redrew every stroke under it
-        while (tileBytes_ > (size_t(2048) << 20) && tiles_.size() > 1) {
+        // about 1 GB: a few frames of 4K RGBA (a 4.6K frame is about 230 MB). Once a frame's tiles no
+        // longer fit, every stroke redraws every stroke under it. (Clear Buffers drops them.)
+        while (tileBytes_ > (size_t(1024) << 20) && tiles_.size() > 1) {
             tileBytes_ -= tiles_.back().img->bytes();
             tiles_.pop_back();
         }

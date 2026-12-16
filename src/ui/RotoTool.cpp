@@ -1809,6 +1809,8 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
     if (!r.pendingStrokes.empty()) {
         const ViewResult& res = app.result();
         const bool landed = res.serial != r.pendingSerial && !app.rendering() && !app.editsPending();
+        if (landed && std::getenv("STRATA_DEBUG_PAINT"))  // how long a let-go stroke took to land in the viewer
+            std::fprintf(stderr, "PAINT landed after %.0f ms (render %.0f ms)\n", (ImGui::GetTime() - r.pendingT) * 1000.0, res.ms);
         if (landed || ImGui::GetTime() - r.pendingT > 60.0) r.pendingStrokes.clear();
         else
             for (const json& s : r.pendingStrokes) drawStrokePreview(dl, xf, ui, s);

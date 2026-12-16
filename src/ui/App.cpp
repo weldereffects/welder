@@ -1343,8 +1343,15 @@ void App::workerLoop() {
             busy_ = false;
             passIsPreview_ = false;
             if (cancelled) break;
-            if (sc == target && r.error.empty() && r.image && std::fabs(f - std::round(f)) < 1e-9)
-                storeFrame(r, eg, sc, region, compare);
+            // Into the playback cache: packing a 4K+ frame to half floats takes a good part of the time
+            // the render did (#166: after a paint stroke, ~140 ms at 4.6K before the viewer saw it). While
+            // stopped it waits until the viewer has the result; playing, it goes first, as playback
+            // reads frames from there.
+            const bool toStore = sc == target && r.error.empty() && r.image && std::fabs(f - std::round(f)) < 1e-9;
+            const bool storeLater = toStore && !playing;
+            ViewResult kept;
+            if (storeLater) kept = r;  // (shared images: a cheap copy)
+            else if (toStore) storeFrame(r, eg, sc, region, compare);
             // playing, and an edit landed while this frame rendered: it's the old version - don't show it
             // (the edit asks for a new frame). While dragging a knob, though, the last result is the feedback.
             if (playing && eg != editGen_) {
@@ -1369,9 +1376,11 @@ void App::workerLoop() {
             }
             if (overtaken) {
                 superseded = true;
+                if (storeLater) storeFrame(kept, eg, sc, region, compare);
                 break;
             }
             if (onResult) onResult();
+            if (storeLater) storeFrame(kept, eg, sc, region, compare);
         }
         busy_ = false;
         updateSlow();
@@ -1409,7 +1418,19 @@ void App::storeFrame(const ViewResult& r, uint64_t gen, double scale, const Box&
     frameCache_[key] = std::move(cf);
     frameLru_.push_back(key);
     frameBytes_ += bytes;
-    const size_t budget = cacheBudgetMB << 20;
+    size_t budget = cacheBudgetMB << 20;
+    // Never into the page file: the setting is a ceiling, and the read-ahead engines' tiles, the
+    // viewer's, the nodes' own and other programs share the same RAM. With 48 of 64 GB set, the
+    // machine ran out and everything crawled (#210). Keep about 3 GB of RAM free (checked as
+    // frames come in: cheap), giving up older frames for it.
+    {
+        const double freeGB = platform::availableRamGB(), keepGB = 3.0;
+        if (freeGB < keepGB) {
+            const size_t over = (size_t)((keepGB - freeGB) * (1 << 30));
+            budget = std::min(budget, frameBytes_ > over ? frameBytes_ - over : size_t(0));
+            budget = std::max(budget, bytes);  // (the frame just shown stays)
+        }
+    }
     if (std::getenv("STRATA_DEBUG_AHEAD"))
         std::fprintf(stderr, "store %s %d sc %g region %d,%d-%d,%d img %dx%d: %zu MB, total %zu MB of %zu MB\n", key.first.c_str(), key.second, scale, region.x1, region.y1, region.x2, region.y2, r.image ? r.image->bounds.width() : 0, r.image ? r.image->bounds.height() : 0, bytes >> 20,
                      frameBytes_ >> 20, budget >> 20);
@@ -1780,6 +1801,13 @@ void App::clearCaches() {
     engine_->clearAssembled();
     clearFrameCache();
     engine_->clearMemo();
+    // the other engines' tiles (playback read-ahead, the other viewers, thumbnails) and what nodes
+    // keep for themselves: Clear Buffers left those, so the memory it gave back was a fraction (#210)
+    for (auto& e : aheadEngines_) e->cache().clear();
+    for (Engine* e : {auxEngine_.get(), texEngine_.get()})
+        if (e) e->cache().clear();
+    if (comp)
+        for (auto& n : comp->nodes) n->clearCaches();
     message("cleared cached images");
     requestView();
 }

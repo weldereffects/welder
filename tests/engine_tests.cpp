@@ -4569,6 +4569,14 @@ int main(int argc, char** argv) {
             for (int x = 0; x < 96; ++x)
                 for (const char* ch : {"R", "G", "B", "A"}) worst = std::max(worst, std::fabs((double)px(inc, x, y, ch) - px(fresh, x, y, ch)));
         CHECK(worst < 1e-5);
+        // Clear Buffers drops what the node keeps; the next render is the same (#210)
+        rp->clearCaches();
+        auto again = render(*c, "RP", 1, 16);
+        worst = 0;
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 96; ++x)
+                for (const char* ch : {"R", "G", "B", "A"}) worst = std::max(worst, std::fabs((double)px(again, x, y, ch) - px(fresh, x, y, ch)));
+        CHECK(worst < 1e-5);
     });
 
     if (std::getenv("STRATA_BENCH_PAINT")) test("bench: a new stroke over many on a 4K plate", [] {
@@ -4583,7 +4591,7 @@ int main(int argc, char** argv) {
         auto c = comp(json::array({
             {{"name", "P"}, {"type", "TestPattern"}},
             {{"name", "RP"}, {"type", "RotoPaint"}, {"inputs", {"P"}}, {"params", {{"shapes", shapes}}}},
-        }), 3840, 2160);
+        }), std::getenv("STRATA_BENCH_46K") ? 4608 : 3840, std::getenv("STRATA_BENCH_46K") ? 3164 : 2160);
         auto t0 = std::chrono::steady_clock::now();
         auto ms = [&] { const double v = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); t0 = std::chrono::steady_clock::now(); return v; };
         Engine eng;  // (one engine, as the app: the plate stays cached)

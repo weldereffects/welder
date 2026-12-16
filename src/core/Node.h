@@ -95,6 +95,8 @@ public:
     // Called after `params` were edited in place (e.g. from the UI), so nodes
     // that cache derived state can refresh it.
     virtual void paramsChanged() {}
+    // Drop images the node keeps for itself between renders (Clear Buffers / F12).
+    virtual void clearCaches() {}
 
     // A stand-in for a node type this build doesn't know (it passes input 0 through).
     virtual bool isPlaceholder() const { return false; }

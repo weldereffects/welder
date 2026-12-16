@@ -1649,6 +1649,8 @@ int main(int argc, char** argv) {
                         std::sscanf(arg.c_str(), "%f,%f,%31s", &bs, &be, rg);
                         ui.roto.brushSize = bs, ui.roto.brushEffect = be;
                         if (*rg) ui.roto.brushRange = rg;
+                    } else if (what == "fullres") {  // the viewer's Full res toggle (1 on)
+                        ui.viewer.fullRes = arg == "1";
                     } else if (what == "brushopacity") {  // the paint toolbar's brush opacity
                         ui.roto.brushOpacity = (float)std::atof(arg.c_str());
                     } else if (what == "cloneoffset") {  // the clone's source offset (image pixels), as if Ctrl+clicked
