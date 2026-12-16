@@ -264,6 +264,8 @@ def run_core(ctx, p):
         sys.path.insert(0, VENDOR)
     ctx.progress(0.01, "loading TRELLIS.2", force=True)
     root, cfg_name = pipeline_config(ctx, low_vram)
+    from ..geogen_compat import stub_nvdiffrast
+    stub_nvdiffrast()  # (o_voxel imports it for an exporter Welder doesn't use; see geogen_compat)
     from trellis2.pipelines import Trellis2ImageTo3DPipeline
     pipe = Trellis2ImageTo3DPipeline.from_pretrained(root, cfg_name)
     pipe.to(torch.device(DEVICE))

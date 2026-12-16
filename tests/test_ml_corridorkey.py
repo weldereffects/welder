@@ -297,6 +297,28 @@ class CorridorKeyTask(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE, "needs numpy and OpenCV")
+class CorridorKeyCleanup(unittest.TestCase):
+    def test_locked_temp_file_doesnt_hide_the_error(self):
+        """#210: on Windows its finally's safe_remove hit WinError 32 on a still-mapped temp file, which replaced
+        the real error. Welder's wrapper lets that one go (the job folder is deleted afterwards anyway)."""
+        from strata_ml.tasks.corridorkey import tolerant_remove
+        logs, removed = [], []
+
+        def remove(path):
+            if path.endswith("rvm_feat.f16"):
+                raise PermissionError(32, "The process cannot access the file because it is being used by another process")
+            removed.append(path)
+        rm = tolerant_remove(remove, logs.append)
+        with self.assertRaisesRegex(ValueError, "the real error"):
+            try:
+                raise ValueError("the real error")
+            finally:
+                rm("tmp/plate_rvm_feat.f16")
+                rm("tmp/plate_baton.f16")
+        self.assertEqual(removed, ["tmp/plate_baton.f16"])
+        self.assertTrue(logs and "plate_rvm_feat.f16" in logs[0])
+
+
 class CorridorKeyDownload(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp(prefix="strata_ckdl_")
