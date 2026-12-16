@@ -71,10 +71,12 @@ set "UVURL=https://files.pythonhosted.org/packages/dd/ef/ceeabf3631117f7354787d9
 call uv --version >nul 2>nul
 if not errorlevel 1 goto :haveuv
 if exist "%MLHOME%\uv\uv.exe" goto :uvpath
-if exist "%USERPROFILE%\.local\bin\uv.exe" (
-  set "PATH=%USERPROFILE%\.local\bin;%PATH%"
-  goto :haveuv
-)
+rem (no %PATH% inside a ( ) block: a PATH entry in quotes with a bracket in it, such as
+rem "C:\Program Files (x86)\...", ends the block early - "...was unexpected at this time" - #210)
+if not exist "%USERPROFILE%\.local\bin\uv.exe" goto :fetchuv
+set "PATH=%USERPROFILE%\.local\bin;%PATH%"
+goto :haveuv
+:fetchuv
 echo Fetching uv %UVVER%, a fast Python package installer (https://astral.sh/uv) ...
 if not exist "%MLHOME%\uv" mkdir "%MLHOME%\uv"
 set "UVWHL=%MLHOME%\uv\uv-%UVVER%.whl"

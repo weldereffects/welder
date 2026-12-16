@@ -2426,9 +2426,14 @@ void drawNodeGraph(App& app, UiState& ui) {
     auto edgeAt = [&](ImVec2 sp) -> EdgeHit {
         EdgeHit best;
         float bestD = 1e9f;
+        // the node whose body is under the mouse: another node's edge there is hidden by it (a node made on
+        // top of another: a click on it started a pipe from the one underneath instead of moving it, #210)
+        Node* over = nodeAt(G(sp));
+        if (over && isBackdrop(over)) over = nullptr;
         for (auto& up : comp.nodes) {
             Node* n = up.get();
             if (!vis(n) || isAnnotation(n) || n->type == "Dot") continue;
+            if (over && n != over) continue;
             const ImVec2 p0 = S(pos(n)), sz = size(n);
             const float w = sz.x * g.zoom, h = sz.y * g.zoom;
             if (h < 14.0f) continue;
