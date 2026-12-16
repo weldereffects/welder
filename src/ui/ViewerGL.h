@@ -21,9 +21,11 @@ struct DisplayParams {
     int matte = 0;       // 1: alpha drawn as a red overlay (M)
     int raw = 0;         // 1: the RGB is data (a matte): no display transform, like the alpha channel always
     int paint = 0;       // a stroke's preview, blended over the picture by the vertex alpha: 1 paint (paintRGB),
-                         // 2 dodge, 3 burn, 4 blur, 5 sharpen (paintFx: effect, tone range 0-3, radius in texels)
+                         // 2 dodge, 3 burn, 4 blur, 5 sharpen (paintFx: effect, tone range 0-3, radius in texels),
+                         // 6 clone (the picture at paintXfU/V . (uv, 1): where the clone takes it from)
     float paintRGB[3] = {0, 0, 0};
     float paintFx[3] = {1, 0, 1};
+    float paintXfU[3] = {1, 0, 0}, paintXfV[3] = {0, 1, 0};  // clone: destination uv -> source uv
     // OCIO display transform (working space -> display / view); null: plain sRGB encode
     std::shared_ptr<const color::GpuShader> ocio;
 };
