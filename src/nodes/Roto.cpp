@@ -1270,6 +1270,20 @@ public:
         return req;
     }
 
+    void clearCaches() override {
+        {
+            std::lock_guard<std::mutex> l(tilesM_);
+            tiles_.clear();
+            tileBytes_ = 0;
+        }
+        {
+            std::lock_guard<std::mutex> l(fgM_);
+            fg_.clear();
+        }
+        std::lock_guard<std::mutex> l(listM_);
+        lists_.clear();
+    }
+
     void render(RenderArgs& a, Image& out) override {
         const double sc = a.engine.scale();
         const Box& R = a.region;
@@ -1298,14 +1312,22 @@ public:
             // the new strokes painted on it (#166). Redrawing every stroke for every tile after each
             // stroke made the pause after a stroke longer the more there were.
             const auto fl = frameList(a.engine, a.frame);
-            uint64_t base = hashCombine(hashCombine(a.engine.hash(input(0), a.frame), input(1) ? a.engine.hash(input(1), a.frame) : 0x51),
-                                        hashBytes(&R, sizeof R, hashBytes(&a.frame, sizeof a.frame, hashBytes(&sc, sizeof sc))));
-            for (const auto& ch : out.channels) base = hashString(ch, base);
+            const uint64_t ctx = tileContext(a.engine, a.frame, out.channels);
+            const uint64_t base = hashBytes(&R, sizeof R, ctx);
             const size_t n = fl->shown.size();
             size_t from = 0;
-            if (ImagePtr prev = fl->keepTiles ? tileBefore(base, *fl, from) : nullptr) out.copyFrom(*prev);
+            ImagePtr prev = fl->keepTiles ? tileBefore(base, *fl, from) : nullptr;
+            if (prev) out.copyFrom(*prev);
+            // nothing new reaches this tile (the usual case for most tiles after a stroke): the kept
+            // picture is still right, so keep it for the new items as it is, without another copy
+            bool touched = !prev;
+            for (size_t i = from; i < n && !touched; ++i)
+                touched = fl->shown[i] && (!fl->strokes[i] || !fl->strokes[i]->box.intersect(R).empty());
             composite(a, out, bg.get(), bg1.get(), a.frame, (size_t)-1, from);
-            if (fl->keepTiles) keepTile(base, fl->underEnd, n, out);
+            if (fl->keepTiles) {
+                if (touched) keepTile(base, ctx, R, fl->underEnd, n, out);
+                else keepTile(base, ctx, R, fl->underEnd, n, prev);
+            }
         } else {
             // Motion blur: average whole composites over the shutter.
             Image base(out.bounds, out.channels);
@@ -1430,9 +1452,26 @@ private:
     // drawn on them (the hash of the items, and how many). See render().
     struct KeptTile {
         uint64_t base = 0, items = 0;
+        uint64_t ctx = 0;  // base without the region: the inputs, frame, scale and channels
+        Box region;
         size_t count = 0;
         ImagePtr img;
     };
+    // What a tile's picture depends on besides its region and the items (see render()).
+    uint64_t tileContext(Engine& e, double frame, const ChannelSet& channels) const {
+        const double sc = e.scale();
+        uint64_t h = hashCombine(hashCombine(e.hash(input(0), frame), input(1) ? e.hash(input(1), frame) : 0x51),
+                                 hashBytes(&frame, sizeof frame, hashBytes(&sc, sizeof sc)));
+        for (const auto& ch : channels) h = hashString(ch, h);
+        return h;
+    }
+    // A kept tile of this context holding exactly the first `count` items (hash `items`) over `cell`.
+    ImagePtr keptCell(uint64_t ctx, const Box& cell, uint64_t items, size_t count) const {
+        std::lock_guard<std::mutex> l(tilesM_);
+        for (const auto& t : tiles_)
+            if (t.ctx == ctx && t.count == count && t.items == items && t.region.intersect(cell) == cell) return t.img;
+        return nullptr;
+    }
     mutable std::mutex tilesM_;
     mutable std::list<KeptTile> tiles_;
     mutable size_t tileBytes_ = 0;
@@ -1449,8 +1488,10 @@ private:
         }
         return nullptr;
     }
-    void keepTile(uint64_t base, uint64_t items, size_t count, const Image& img) const {
-        auto copy = std::make_shared<Image>(img);
+    void keepTile(uint64_t base, uint64_t ctx, const Box& region, uint64_t items, size_t count, const Image& img) const {
+        keepTile(base, ctx, region, items, count, std::make_shared<Image>(img));
+    }
+    void keepTile(uint64_t base, uint64_t ctx, const Box& region, uint64_t items, size_t count, ImagePtr copy) const {
         std::lock_guard<std::mutex> l(tilesM_);
         for (auto it = tiles_.begin(); it != tiles_.end(); ++it)
             if (it->base == base) {  // one per tile: the newest
@@ -1459,8 +1500,10 @@ private:
                 break;
             }
         tileBytes_ += copy->bytes();
-        tiles_.push_front({base, items, count, copy});
-        while (tileBytes_ > (size_t(512) << 20) && tiles_.size() > 1) {
+        tiles_.push_front({base, items, ctx, region, count, copy});
+        // about 1 GB: a few frames of 4K RGBA (a 4.6K frame is about 230 MB). Once a frame's tiles no
+        // longer fit, every stroke redraws every stroke under it. (Clear Buffers drops them.)
+        while (tileBytes_ > (size_t(1024) << 20) && tiles_.size() > 1) {
             tileBytes_ -= tiles_.back().img->bytes();
             tiles_.pop_back();
         }
@@ -1485,6 +1528,64 @@ private:
             bytes += b, ++n, ++it;
         }
         return fg_.front().second;
+    }
+
+    // The painted picture under item `idx`: the input `in` at `time`, with every item before `idx`
+    // drawn over it, covering at least `need` (and `whole`, the stroke's full reach, the first time).
+    // Worked out once per stroke and shared by its tiles: clones from the painted picture, and blur,
+    // sharpen and smear, which reach past the tile they are drawn in (#166: next to a tile edge they
+    // used to see the input there, not the paint on it). The finished tiles of the last render are
+    // reused where they hold exactly the items under this one (the usual case: the newest stroke), so
+    // only the part of the stroke outside them is drawn again. *keyOut: what the result depends on.
+    ImagePtr underPicture(RenderArgs& a, const ChannelSet& channels, size_t idx, Node* in, double time, const Box& need,
+                          const Box& whole0, uint64_t* keyOut = nullptr) const {
+        const auto flSrc = frameList(a.engine, time);
+        Node* in1 = paint_ ? input(1) : nullptr;
+        uint64_t key = idx < flSrc->under.size() ? flSrc->under[idx] : hashCombine(0xf9, idx);
+        key = hashCombine(hashCombine(key, in ? a.engine.hash(in, time) : 0x37), in1 ? a.engine.hash(in1, time) : 0x51);
+        for (const auto& ch : channels) key = hashString(ch, key);
+        key = hashCombine(key, idx);
+        if (keyOut) *keyOut = key;
+        auto slot = fgSlot(key);
+        std::lock_guard<std::mutex> l(slot->m);
+        if (slot->img && slot->img->bounds.intersect(need) == need) return slot->img;
+        Box whole = whole0.unite(need);
+        if (slot->img) whole = whole.unite(slot->img->bounds);
+        auto under = std::make_shared<Image>(whole, channels);
+        if (slot->img) under->copyFrom(*slot->img);  // (what was worked out before stays)
+        // the kept tiles are the input with the items over it (and nothing cleared): only usable as
+        // they are when the node doesn't start from empty channels, and the input is the tiles' own
+        const bool tilesOk = flSrc->keepTiles && in == input(0) && !params.flag("replace", false) && idx < flSrc->under.size() &&
+                             idx >= flSrc->lastNonStroke;
+        const uint64_t ctx = tilesOk ? tileContext(a.engine, time, channels) : 0;
+        const int T = std::max(16, a.engine.tileSize());
+        auto fdiv = [](int v, int d) { return v >= 0 ? v / d : -((-v + d - 1) / d); };
+        std::vector<float> zero(channels.size(), 0.0f);
+        // tile by tile on the engine's grid: a kept tile, else drawn here
+        for (int ty = fdiv(whole.y1, T); ty <= fdiv(whole.y2 - 1, T); ++ty)
+            for (int tx = fdiv(whole.x1, T); tx <= fdiv(whole.x2 - 1, T); ++tx) {
+                const Box cell = Box(tx * T, ty * T, (tx + 1) * T, (ty + 1) * T).intersect(whole);
+                if (cell.empty()) continue;
+                if (slot->img && slot->img->bounds.intersect(cell) == cell) continue;
+                if (tilesOk)
+                    if (ImagePtr k = keptCell(ctx, cell, flSrc->under[idx], idx)) {
+                        Image part(cell, channels);
+                        part.copyFrom(*k);
+                        under->copyFrom(part);
+                        continue;
+                    }
+                RenderArgs a2{a.engine, time, cell};
+                const int pad = bgPad(time, a.engine.scale());  // (as render() fetches it)
+                ImagePtr b0 = in ? a.fetch(in, pad > 0 ? cell.pad(pad, pad) : cell, time) : nullptr;
+                ImagePtr b1 = in1 ? a.fetch(in1, cell, time) : nullptr;
+                Image part(cell, channels);
+                part.fill(zero.data());
+                if (b0) part.copyFrom(*b0);
+                composite(a2, part, b0.get(), b1.get(), time, idx);
+                under->copyFrom(part);
+            }
+        slot->img = under;
+        return under;
     }
 
     std::shared_ptr<const FrameList> frameList(Engine& e, double frame) const {
@@ -1775,6 +1876,32 @@ private:
         return (float)((at(x0, y0) * (1 - tx) + at(x0 + 1, y0) * tx) * (1 - ty) + (at(x0, y0 + 1) * (1 - tx) + at(x0 + 1, y0 + 1) * tx) * ty);
     }
 
+    // Smear: each dab takes the picture from where the last one was (in place, dab by dab).
+    static void smearDabs(Image& img, const Box& R, const std::vector<roto::StrokePt>& pts, double sc, const roto::Brush& brush,
+                          double size, double opacity, double effect, const std::vector<int>& outIdx, int iA) {
+        const auto dabs = roto::strokeDabs(pts, sc, brush);
+        const double rad0 = std::max(0.5, size * sc / 2), hard = std::clamp(brush.hardness, 0.0, 0.999);
+        for (size_t j = 1; j < dabs.size(); ++j) {
+            const auto& p = dabs[j];
+            const double dx = p.x - dabs[j - 1].x, dy = p.y - dabs[j - 1].y;
+            const double rad = rad0 * (brush.pSize ? std::clamp(p.pressure, 0.05, 2.0) : 1.0);
+            const int x1 = std::max(R.x1, (int)std::floor(p.x - rad)), x2 = std::min(R.x2, (int)std::ceil(p.x + rad) + 1);
+            const int y1 = std::max(R.y1, (int)std::floor(p.y - rad)), y2 = std::min(R.y2, (int)std::ceil(p.y + rad) + 1);
+            for (int y = y1; y < y2; ++y)
+                for (int x = x1; x < x2; ++x) {
+                    const double dd = std::hypot(x + 0.5 - p.x, y + 0.5 - p.y) / rad;
+                    if (dd >= 1) continue;
+                    const float w = (float)((dd <= hard ? 1.0 : roto::smoothFalloff((1 - dd) / (1 - hard))) * opacity * std::clamp(effect, 0.0, 1.0));
+                    float* px = img.px(x, y);
+                    const double sx = x + 0.5 - dx, sy = y + 0.5 - dy;
+                    for (int k : outIdx) {
+                        const float src = k == iA ? 1.0f : sampleBilinear(img, k, sx, sy);
+                        px[k] = src * w + px[k] * (1 - w);
+                    }
+                }
+        }
+    }
+
     void paintStroke(RenderArgs& a, Image& img, const Image* bg, const Image* bg1, const json& s, const StrokeDraw& draw, double opacity,
                      const float col[4], const std::vector<int>& outIdx, size_t idx) const {
         const double sc = a.engine.scale();
@@ -1807,7 +1934,33 @@ private:
             return bc >= 0 && bg->bounds.contains(x, y) ? bg->at(x, y, bc) : 0.0f;
         };
 
-        if (tool == "smear") {  // drag the picture along the stroke, dab by dab
+        if (tool == "smear" && !replaced) {
+            // drag the painted picture along the stroke, dab by dab, over the whole stroke at once and
+            // shared by its tiles (#166: tile by tile, each tile's smear started again at its edge, and
+            // pulled in the input from past it, so a long smear broke up into blocks)
+            uint64_t key = 0;
+            ImagePtr base = underPicture(a, img.channels, idx, input(0), a.frame, draw.box, draw.box, &key);
+            auto slot = fgSlot(hashCombine(key, 0x5ea7));
+            ImagePtr done;
+            {
+                std::lock_guard<std::mutex> l(slot->m);
+                if (!slot->img || slot->img->bounds.intersect(draw.box) != draw.box) {
+                    auto sm = std::make_shared<Image>(draw.box, img.channels);
+                    sm->copyFrom(*base);
+                    smearDabs(*sm, draw.box, pts, sc, brush, size, opacity, effect, outIdx, iA);
+                    slot->img = sm;
+                }
+                done = slot->img;
+            }
+            for (int y = R.y1; y < R.y2; ++y) {
+                float* p = img.row(y) + (size_t)rx0 * nch;
+                const float* q = done->px(R.x1, y);
+                for (int x = 0; x < W; ++x, p += nch, q += nch)
+                    for (int k : outIdx) p[k] = q[k];
+            }
+            return;
+        }
+        if (tool == "smear") {  // with "replace" (no alpha out): the input dragged, tile by tile
             const auto dabs = roto::strokeDabs(pts, sc, brush);
             const double rad0 = std::max(0.5, size * sc / 2), hard = std::clamp(brush.hardness, 0.0, 0.999);
             for (size_t j = 1; j < dabs.size(); ++j) {
@@ -1865,35 +2018,14 @@ private:
                 const Box need((int)std::floor(bx1) - 2, (int)std::floor(by1) - 2, (int)std::ceil(bx2) + 2, (int)std::ceil(by2) + 2);
                 if (cs.fg) {  // the painted picture over the source region: the input, then the items under this one
                     // worked out once for the stroke's whole source area and shared by its tiles (and kept)
-                    const auto flSrc = frameList(a.engine, cs.time);
-                    Node* in1 = paint_ ? input(1) : nullptr;
-                    uint64_t key = idx < flSrc->under.size() ? flSrc->under[idx] : hashCombine(0xf9, idx);
-                    key = hashCombine(hashCombine(key, a.engine.hash(cs.in, cs.time)), in1 ? a.engine.hash(in1, cs.time) : 0x51);
-                    for (const auto& ch : img.channels) key = hashString(ch, key);
-                    key = hashCombine(key, idx);
-                    auto slot = fgSlot(key);
-                    std::lock_guard<std::mutex> l(slot->m);
-                    if (!slot->img || slot->img->bounds.intersect(need) != need) {
-                        double wx1 = 1e30, wy1 = 1e30, wx2 = -1e30, wy2 = -1e30;
-                        const Box& D = draw.box;
-                        for (auto [qx, qy] : {std::pair<double, double>{D.x1, D.y1}, {D.x2, D.y1}, {D.x1, D.y2}, {D.x2, D.y2}}) {
-                            const double sx = m00 * qx + m01 * qy + mtx, sy = m10 * qx + m11 * qy + mty;
-                            wx1 = std::min(wx1, sx), wy1 = std::min(wy1, sy), wx2 = std::max(wx2, sx), wy2 = std::max(wy2, sy);
-                        }
-                        Box whole((int)std::floor(wx1) - 2, (int)std::floor(wy1) - 2, (int)std::ceil(wx2) + 2, (int)std::ceil(wy2) + 2);
-                        whole = whole.unite(need);
-                        if (slot->img) whole = whole.unite(slot->img->bounds);
-                        RenderArgs a2{a.engine, cs.time, whole};
-                        ImagePtr b0 = a.fetch(cs.in, whole, cs.time);
-                        ImagePtr b1 = in1 ? a.fetch(in1, whole, cs.time) : nullptr;
-                        auto under = std::make_shared<Image>(whole, img.channels);
-                        std::vector<float> zero(img.channels.size(), 0.0f);
-                        under->fill(zero.data());
-                        if (b0) under->copyFrom(*b0);
-                        composite(a2, *under, b0.get(), b1.get(), cs.time, idx);
-                        slot->img = under;
+                    double wx1 = 1e30, wy1 = 1e30, wx2 = -1e30, wy2 = -1e30;
+                    const Box& D = draw.box;
+                    for (auto [qx, qy] : {std::pair<double, double>{D.x1, D.y1}, {D.x2, D.y1}, {D.x1, D.y2}, {D.x2, D.y2}}) {
+                        const double sx = m00 * qx + m01 * qy + mtx, sy = m10 * qx + m11 * qy + mty;
+                        wx1 = std::min(wx1, sx), wy1 = std::min(wy1, sy), wx2 = std::max(wx2, sx), wy2 = std::max(wy2, sy);
                     }
-                    srcImg = slot->img;
+                    const Box whole((int)std::floor(wx1) - 2, (int)std::floor(wy1) - 2, (int)std::ceil(wx2) + 2, (int)std::ceil(wy2) + 2);
+                    srcImg = underPicture(a, img.channels, idx, cs.in, cs.time, need, whole);
                 } else if (s.value("align", std::string()) == "flow" && cs.time != a.frame) {
                     // the whole stroke's source region (so tiles share one flow), warped onto this frame
                     double wx1 = 1e30, wy1 = 1e30, wx2 = -1e30, wy2 = -1e30;
@@ -1924,25 +2056,36 @@ private:
         const bool integerShift = m00 == 1 && m11 == 1 && m01 == 0 && m10 == 0 && mtx == std::round(mtx) && mty == std::round(mty);
 
         // blur / sharpen: a box-blurred copy of what's there
+        // of the painted picture (#166: blurring the input instead wiped the paint under the stroke), or
+        // with "replace" (no alpha out), of the input
         std::vector<float> blurred;
-        if ((tool == "blur" || tool == "sharpen") && bg) {
-            int rb = std::max(1, (int)std::lround(size * sc * 0.25 * std::max(0.1, effect)));
+        ImagePtr blurSrc;
+        int rb = 0;
+        if (tool == "blur" || tool == "sharpen") {
+            rb = std::max(1, (int)std::lround(size * sc * 0.25 * std::max(0.1, effect)));
             if (tool == "sharpen") rb = std::max(1, (int)std::lround(size * sc * 0.08));
+            if (!replaced) blurSrc = underPicture(a, img.channels, idx, input(0), a.frame, R.pad(rb + 1, rb + 1), draw.box.pad(rb + 1, rb + 1));
+        }
+        const Image* pic = replaced ? bg : blurSrc.get();
+        if ((tool == "blur" || tool == "sharpen") && pic) {
             blurred.assign((size_t)W * R.height() * nch, 0.0f);
+            std::vector<int> bcs(outIdx.size());  // (the picture's channel for each output channel, looked up once)
+            for (size_t k = 0; k < outIdx.size(); ++k) bcs[k] = pic->ch(img.channels[outIdx[k]]);
+            const int st = std::max(1, rb / 3), pn = pic->nch();
+            std::vector<double> sum(outIdx.size());
             for (int y = R.y1; y < R.y2; ++y)
                 for (int x = R.x1; x < R.x2; ++x) {
                     if (cov[(size_t)(y - R.y1) * W + (x - R.x1)] <= 0) continue;
                     float* o = &blurred[((size_t)(y - R.y1) * W + (x - R.x1)) * nch];
                     int count = 0;
-                    std::vector<double> sum(outIdx.size(), 0.0);
-                    for (int dy = -rb; dy <= rb; dy += std::max(1, rb / 3))
-                        for (int dx = -rb; dx <= rb; dx += std::max(1, rb / 3)) {
-                            int sx = x + dx, sy = y + dy;
-                            if (!bg->bounds.contains(sx, sy)) continue;
-                            for (size_t k = 0; k < outIdx.size(); ++k) {
-                                int bc = bg->ch(img.channels[outIdx[k]]);
-                                sum[k] += bc >= 0 ? bg->at(sx, sy, bc) : 0.0;
-                            }
+                    std::fill(sum.begin(), sum.end(), 0.0);
+                    for (int dy = -rb; dy <= rb; dy += st)
+                        for (int dx = -rb; dx <= rb; dx += st) {
+                            const int sx = x + dx, sy = y + dy;
+                            if (!pic->bounds.contains(sx, sy)) continue;
+                            const float* q = pic->px(sx, sy);
+                            for (size_t k = 0; k < outIdx.size(); ++k)
+                                if (bcs[k] >= 0 && bcs[k] < pn) sum[k] += q[bcs[k]];
                             ++count;
                         }
                     for (size_t k = 0; k < outIdx.size(); ++k) o[outIdx[k]] = count ? (float)(sum[k] / count) : 0.0f;

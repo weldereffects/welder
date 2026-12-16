@@ -229,6 +229,48 @@ class Worker:
             from .device import empty_cache
             empty_cache()
 
+    @staticmethod
+    def idle_release_seconds():
+        """How long the worker keeps models in GPU memory with nothing to do (WELDER_ML_IDLE_RELEASE_S, default
+        120 s; 0 keeps them). A model left loaded holds most of the card, and the viewer and the desktop share
+        it: Windows then moves their memory about, which shows as glitches on screen (#210)."""
+        try:
+            return float(os.environ.get("WELDER_ML_IDLE_RELEASE_S") or os.environ.get("STRATA_ML_IDLE_RELEASE_S") or 120)
+        except ValueError:
+            return 120.0
+
+    @staticmethod
+    def release_models():
+        """Drop the models the tasks keep between jobs (the next job loads them again, from disk) and give the
+        GPU memory back."""
+        dropped = []
+        for name, m in list(sys.modules.items()):
+            if not name.startswith(__package__ + ".tasks.") or m is None:
+                continue
+            try:
+                if callable(getattr(m, "unload", None)):
+                    m.unload()
+                    dropped.append(name.rsplit(".", 1)[-1])
+                    continue
+                for attr in ("_LOADED", "_PIPE"):
+                    d = getattr(m, attr, None)
+                    if isinstance(d, dict) and any(v is not None for v in d.values()):
+                        if attr == "_PIPE":
+                            for k in d:
+                                d[k] = None
+                        else:
+                            d.clear()
+                        dropped.append(name.rsplit(".", 1)[-1])
+            except Exception:  # noqa: BLE001
+                pass
+        from .util import free_gpu
+        try:
+            free_gpu()
+        except Exception:  # noqa: BLE001
+            pass
+        if dropped:
+            print(f"idle: let go of the loaded models ({', '.join(sorted(set(dropped)))}) and their GPU memory", flush=True)
+
     CODE_CHECK = 5.0  # seconds between looks at the code on disk
 
     @staticmethod
@@ -259,6 +301,8 @@ class Worker:
         print(f"Welder ML worker {__version__} in {self.home}; tasks: {', '.join(sorted(TASKS))}", flush=True)
         print(f"packages: {json.dumps(self.packages)}", flush=True)
         code, checked = self.code_stamp(), time.time()
+        last_job, released = time.time(), True
+        idle_release = self.idle_release_seconds()
         try:
             while True:
                 self.loop_time = time.time()
@@ -274,11 +318,15 @@ class Worker:
                 key = self.next_job()
                 if key:
                     self.run_job(key)
+                    last_job, released = time.time(), False
                     if once:
                         break
                 elif once:
                     break
                 else:
+                    if not released and idle_release > 0 and time.time() - last_job > idle_release:
+                        released = True
+                        self.release_models()
                     time.sleep(self.poll)
         finally:
             self.quit = True

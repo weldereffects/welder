@@ -766,6 +766,28 @@ int main(int argc, char** argv) {
         CHECK_NEAR(px(im, 5, 5, "B"), 0.6, 1e-5);
         CHECK_NEAR((c->find("E")->params.vec<2>("position", 3, {0, 0})[0]), 30, 1e-9);
     });
+    test("expressions read a Tracker's tracks by name: Tracker1.track_1.x (#210)", [] {
+        json tr = {{"name", "track 1"}, {"enabled", true},
+                   {"keys", {{1, 10, 20, 1, 1}, {5, 50, 60, 1, 1}}}};
+        json tr2 = {{"name", "Corner_TL"}, {"keys", {{3, 100, 200, 1, 1}}}};
+        auto c = comp(json::array({
+            {{"name", "C"}, {"type", "Constant"}},
+            {{"name", "Tracker1"}, {"type", "Tracker"}, {"inputs", {"C"}}, {"params", {{"tracks", {tr, tr2}}}}},
+            {{"name", "T"}, {"type", "Transform"}, {"inputs", {"C"}},
+             {"params", {{"translate", {json{{"expr", "Tracker1.track_1.x"}}, json{{"expr", "Tracker1.track1.y + Tracker1.corner_tl.x"}}}}}}},
+        }), 64, 64);
+        Node* t = c->find("T");
+        auto at = [&](double f) { return t->params.vec<2>("translate", f, {0, 0}); };
+        CHECK_NEAR(at(1)[0], 10, 1e-9);
+        CHECK_NEAR(at(3)[0], 30, 1e-9);  // between the keys
+        CHECK_NEAR(at(3)[1], 40 + 100, 1e-9);
+        CHECK_NEAR(at(9)[0], 50, 1e-9);  // past the last tracked frame: held
+        CHECK_NEAR(at(0)[0], 10, 1e-9);  // before the first
+        std::string err;
+        expr::eval("Tracker1.nosuch.x", 1, t, nullptr, 0, &err);
+        CHECK(!err.empty());
+    });
+
     test("camera solve: linked tracks, custom tracks after the solve, guides for orientation and focal", [] {
         using namespace strata;
         using cam3d::V3;
@@ -4519,6 +4541,98 @@ int main(int argc, char** argv) {
                 for (const char* ch : {"R", "G", "B", "A"}) worst = std::max(worst, std::fabs((double)px(inc, x, y, ch) - px(fresh, x, y, ch)));
         CHECK(worst < 1e-5);
         CHECK(px(inc, 70, 55, "G") > 0.5);  // (the new stroke is there)
+    });
+
+    test("rotopaint: blur works on the paint, smear runs across tiles (#166)", [] {
+        auto make = [](const json& sh) {
+            return comp(json::array({
+                {{"name", "E"}, {"type", "Expression"}, {"params", {{"channel0", "rgb"}, {"expr0", "x < 40 ? 0.2 : 0.8"}}}},
+                {{"name", "RP"}, {"type", "RotoPaint"}, {"inputs", {"E"}}, {"params", {{"shapes", sh}}}},
+            }), 96, 64);
+        };
+        json red = {{"name", "P1"}, {"kind", "stroke"}, {"tool", "paint"}, {"size", 30}, {"hardness", 0.95},
+                    {"color", {1, 0, 0, 1}}, {"points", {{10, 32, 1}, {86, 32, 1}}}};
+        json blur = {{"name", "B1"}, {"kind", "stroke"}, {"tool", "blur"}, {"size", 12}, {"hardness", 0.9}, {"effect", 1.0},
+                     {"points", {{20, 32, 1}, {76, 32, 1}}}};
+        // blur over a red stroke: still red (it used to blur the plate under the paint and wipe the paint)
+        auto b = render(*make(json::array({red, blur})), "RP", 1, 16);
+        CHECK_NEAR(px(b, 30, 32, "R"), 1.0, 0.02);
+        CHECK_NEAR(px(b, 30, 32, "G"), 0.0, 0.02);
+        CHECK_NEAR(px(b, 60, 32, "G"), 0.0, 0.02);
+        // the same whatever the tiles (it reaches past the tile it is drawn in)
+        auto b2 = render(*make(json::array({red, blur})), "RP", 1, 256);
+        json smear = {{"name", "M1"}, {"kind", "stroke"}, {"tool", "smear"}, {"size", 10}, {"hardness", 0.9}, {"spacing", 0.1},
+                      {"points", {{30, 20, 1}, {80, 20, 1}}}};
+        auto s16 = render(*make(json::array({smear})), "RP", 1, 16);
+        auto s256 = render(*make(json::array({smear})), "RP", 1, 256);
+        double worstB = 0, worstS = 0;
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 96; ++x)
+                for (const char* ch : {"R", "G", "B", "A"}) {
+                    worstB = std::max(worstB, std::fabs((double)px(b, x, y, ch) - px(b2, x, y, ch)));
+                    worstS = std::max(worstS, std::fabs((double)px(s16, x, y, ch) - px(s256, x, y, ch)));
+                }
+        CHECK(worstB < 1e-5);
+        CHECK(worstS < 1e-5);
+        // the dark side dragged well into the light side: past several 16 px tiles
+        CHECK(px(s16, 60, 20, "R") < 0.7f);
+        // a blur and a smear added on top of the same node (kept tiles reused) match a fresh render
+        json shapes = json::array({red});
+        auto c = make(shapes);
+        render(*c, "RP", 1, 16);
+        json more = json::array({red, blur, smear});
+        Node* rp = c->find("RP");
+        rp->params.data["shapes"] = more;
+        rp->paramsChanged();
+        auto inc = render(*c, "RP", 1, 16);
+        auto fresh = render(*make(more), "RP", 1, 16);
+        double worst = 0;
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 96; ++x)
+                for (const char* ch : {"R", "G", "B", "A"}) worst = std::max(worst, std::fabs((double)px(inc, x, y, ch) - px(fresh, x, y, ch)));
+        CHECK(worst < 1e-5);
+        // Clear Buffers drops what the node keeps; the next render is the same (#210)
+        rp->clearCaches();
+        auto again = render(*c, "RP", 1, 16);
+        worst = 0;
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 96; ++x)
+                for (const char* ch : {"R", "G", "B", "A"}) worst = std::max(worst, std::fabs((double)px(again, x, y, ch) - px(fresh, x, y, ch)));
+        CHECK(worst < 1e-5);
+    });
+
+    if (std::getenv("STRATA_BENCH_PAINT")) test("bench: a new stroke over many on a 4K plate", [] {
+        json shapes = json::array();
+        unsigned st = 7;
+        auto rnd = [&](double lo, double hi) { st = st * 1664525u + 1013904223u; return lo + (hi - lo) * ((st >> 8) / double(1 << 24)); };
+        for (int i = 0; i < 300; ++i) {
+            const double x = rnd(100, 3700), y = rnd(100, 2000);
+            shapes.push_back({{"name", "C" + std::to_string(i)}, {"kind", "stroke"}, {"tool", "clone"}, {"size", 60}, {"hardness", 0.5},
+                              {"opacity", 0.7}, {"offset", {rnd(-80, 80), rnd(-80, 80)}}, {"points", {{x, y, 1}, {x + rnd(-200, 200), y + rnd(-200, 200), 1}}}});
+        }
+        auto c = comp(json::array({
+            {{"name", "P"}, {"type", "TestPattern"}},
+            {{"name", "RP"}, {"type", "RotoPaint"}, {"inputs", {"P"}}, {"params", {{"shapes", shapes}}}},
+        }), std::getenv("STRATA_BENCH_46K") ? 4608 : 3840, std::getenv("STRATA_BENCH_46K") ? 3164 : 2160);
+        auto t0 = std::chrono::steady_clock::now();
+        auto ms = [&] { const double v = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); t0 = std::chrono::steady_clock::now(); return v; };
+        Engine eng;  // (one engine, as the app: the plate stays cached)
+        Node* rpn = c->find("RP");
+        auto rr = [&] { eng.renderRegion(rpn, 1, rpn->format(eng, 1).box()); };
+        rr();
+        std::printf("  first render, 300 clones: %.0f ms\n", ms());
+        Node* rp = c->find("RP");
+        for (const char* tool : {"clone", "paint", "blur", "smear"}) {
+            json s = {{"name", std::string("N") + tool}, {"kind", "stroke"}, {"tool", tool}, {"size", 80}, {"hardness", 0.5}, {"opacity", 0.7},
+                      {"offset", {60, 40}}, {"color", {1, 0, 0, 1}}, {"points", {{1000, 900, 1}, {1600, 1100, 1}, {2200, 1000, 1}}}};
+            if (std::string(tool) == "clone") s["source"] = "fg";
+            shapes.push_back(s);
+            rp->params.data["shapes"] = shapes;
+            rp->paramsChanged();
+            ms();
+            rr();
+            std::printf("  + one %s stroke: %.0f ms\n", tool, ms());
+        }
     });
 
     test("sharpen: no bright rim at the frame edge (#186)", [] {
@@ -10932,6 +11046,31 @@ Connections:  {
                 }
             std::printf("  STMap(ST map) vs locked effect %.2f (vs the unmoved pattern %.2f)\n", ev, ev0);
             CHECK(ev < ev0 * 0.1);
+        }
+        // ST map layers (#210): the effect output carries both maps; an STMap picks a layer pair
+        {
+            json m2 = m;
+            m2.push_back({{"name", "LockL"}, {"type", "SurfaceLock"}, {"inputs", {"Pat", "VG"}}, {"params", {{"reference", 5}, {"stmap_layers", true}}}});
+            m2.push_back({{"name", "StabL"}, {"type", "STMap"}, {"inputs", {"M", "LockL"}}, {"params", {{"uv", "stabilise.u,stabilise.v"}}}});
+            m2.push_back({{"name", "BackL"}, {"type", "STMap"}, {"inputs", {"StabL", "LockL"}}, {"params", {{"uv", "stmap.u,stmap.v"}}}});
+            auto c2 = comp(m2, W, H);
+            c2->firstFrame = 1;
+            c2->lastFrame = 10;
+            auto ll = render(*c2, "LockL", 8), st = render(*c2, "LockST", 8), sb = render(*c2, "LockStab", 8);
+            auto sl = render(*c2, "StabL", 8), s1 = render(*c2, "Stab", 8), bl = render(*c2, "BackL", 8), b1 = render(*c2, "Back", 8);
+            double worst = 0;
+            for (int y = 0; y < H; y += 3)
+                for (int x = 0; x < W; x += 3) {
+                    worst = std::max(worst, std::fabs((double)px(ll, x, y, "R") - px(l8, x, y, "R")));  // the effect as before
+                    worst = std::max(worst, std::fabs((double)px(ll, x, y, "stmap.u") - px(st, x, y, "R")));
+                    worst = std::max(worst, std::fabs((double)px(ll, x, y, "stmap.v") - px(st, x, y, "G")));
+                    worst = std::max(worst, std::fabs((double)px(ll, x, y, "stabilise.u") - px(sb, x, y, "R")));
+                    worst = std::max(worst, std::fabs((double)px(ll, x, y, "stabilise.v") - px(sb, x, y, "G")));
+                    worst = std::max(worst, std::fabs((double)px(sl, x, y, "R") - px(s1, x, y, "R")));
+                    worst = std::max(worst, std::fabs((double)px(bl, x, y, "R") - px(b1, x, y, "R")));
+                }
+            std::printf("  ST map layers vs the separate outputs: worst %g\n", worst);
+            CHECK(worst < 1e-5);
         }
         // stabilise ST map (#106): the inverse; the plate held still on the reference frame, and back again
         {

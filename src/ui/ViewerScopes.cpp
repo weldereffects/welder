@@ -6,7 +6,7 @@
 // sRGB-encoded so the traces sit where a grader expects them (0 black, 1 white). "Region" limits
 // them to the Pixel Analyzer's box. Up to ~250k pixels are sampled per scope, built into a density
 // image once per new render (a few ms on the CPU: no GPU pass is worth its upload here), and only
-// while the tab is showing.
+// while the tab is showing; while playing, from fewer pixels and about 8 times a second.
 //
 // Pixel Analyzer: Shift+Ctrl+drag a box in the viewer; min, max, mean and spread of each channel
 // inside it (linear values), with the box size. The box stays on screen and is measured again
@@ -24,9 +24,21 @@ namespace strata::ui {
 
 namespace {
 
-float srgbEnc(float v) {
+float srgbEncExact(float v) {
     v = std::clamp(v, 0.0f, 1.0f);
     return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1.0f / 2.4f) - 0.055f;
+}
+// A table instead of a pow() per value: the scopes took tens of ms a frame, which held playback
+// back while the panel showed (#210). 4096 steps: finer than the 256 bins / rows drawn.
+float srgbEnc(float v) {
+    static const std::vector<float> lut = [] {
+        std::vector<float> t(4097);
+        for (int i = 0; i <= 4096; ++i) t[i] = srgbEncExact(i / 4096.0f);
+        return t;
+    }();
+    if (!(v > 0.0f)) return 0.0f;
+    if (v >= 1.0f) return 1.0f;
+    return lut[(int)(v * 4096.0f + 0.5f)];
 }
 
 struct ScopeTex {
@@ -52,10 +64,10 @@ void upload(ScopeTex& st, int w, int h, const std::vector<unsigned char>& px) {
 }
 
 // Build the scope picture for the viewer's image.
-void buildScope(ScopeTex& st, const Image& im, int mode, const Box& area) {
+void buildScope(ScopeTex& st, const Image& im, int mode, const Box& area, double samples) {
     const int W = area.width(), H = area.height();
     const int R = im.ch("R"), G = im.ch("G"), B = im.ch("B");
-    const int step = std::max(1, (int)std::ceil(std::sqrt((double)W * H / 250000.0)));
+    const int step = std::max(1, (int)std::ceil(std::sqrt((double)W * H / samples)));
     auto rgbAt = [&](int x, int y, float* c) {
         const float* p = im.px(area.x1 + x, area.y1 + y);
         const float r = R >= 0 ? p[R] : 0;
@@ -183,7 +195,6 @@ void drawScopeTile(ImDrawList* dl, const ScopeTex& st, int mode, ImVec2 t0, ImVe
 }  // namespace
 
 void drawScopesPanel(App& app, UiState& ui) {
-    (void)app;
     // A layout saved before this panel existed has no place for it: it joins the Curve Editor's tabs.
     if (!ImGui::FindWindowSettingsByID(ImHashStr("Scopes")))
         if (ImGuiWindow* ce = ImGui::FindWindowByName("Curve Editor"); ce && ce->DockId)
@@ -223,13 +234,21 @@ void drawScopesPanel(App& app, UiState& ui) {
         if (area.empty()) area = im->bounds;
     }
     static Box builtArea;
-    for (int m = 0; m < 4; ++m)
-        if (st[m].serial != v.res.serial || st[m].mode != m || !(builtArea == area)) {
-            buildScope(st[m], *im, m, area);
+    static double builtAt = -1;
+    // While playing: fewer samples, and at most about 8 times a second, so the scopes keep up
+    // without costing playback its frame rate (#210). Stopped: every new picture, in full.
+    const bool playing = app.playing;
+    const double now = ImGui::GetTime();
+    const bool stale = st[0].serial != v.res.serial || !(builtArea == area) || st[0].mode != 0;
+    if (stale && (!playing || now - builtAt > 0.12 || builtAt < 0)) {
+        for (int m = 0; m < 4; ++m) {
+            buildScope(st[m], *im, m, area, playing ? 60000.0 : 250000.0);
             st[m].serial = v.res.serial;
             st[m].mode = m;
         }
-    builtArea = area;
+        builtArea = area;
+        builtAt = now;
+    }
     // tiles: four across in a wide panel, else two by two
     const ImVec2 avail(std::max(ImGui::GetContentRegionAvail().x, 120.0f), std::max(ImGui::GetContentRegionAvail().y, 80.0f));
     const int cols = avail.x > avail.y * 2.6f ? 4 : 2, rows = 4 / cols;

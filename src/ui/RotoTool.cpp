@@ -560,6 +560,17 @@ void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, cons
         for (int k = 0; k < 3; ++k) dp.paintRGB[k] = s["color"][k].get<float>() * a;
         dp.paint = 1;
         ca = 1;  // (the vertex alpha is the coverage x opacity: the shader does the rest)
+    } else if (textured && tool == "clone" && vi.scale > 0 && vi.bounds.width() > 0 && vi.bounds.height() > 0) {
+        // clone: the shader blends the source over the destination in the working space, as the render
+        // does (#166). The vertices carry the destination's uv; the source's is a uv -> uv transform.
+        const double bw = vi.bounds.width(), bh = vi.bounds.height(), bx = vi.bounds.x1, by = vi.bounds.y1, sc = vi.scale;
+        dp.paint = 6;
+        dp.paintXfU[0] = (float)m00, dp.paintXfU[1] = (float)(m01 * bh / bw);
+        dp.paintXfU[2] = (float)((m00 * bx + m01 * by + sc * mtx - bx) / bw);
+        dp.paintXfV[0] = (float)(m10 * bw / bh), dp.paintXfV[1] = (float)m11;
+        dp.paintXfV[2] = (float)((m10 * bx + m11 * by + sc * mty - by) / bh);
+        m00 = 1, m01 = 0, m10 = 0, m11 = 1, mtx = 0, mty = 0;
+        ca = 1;
     } else if (fxLive) {  // the effect on the viewer's own pixels, as the render will work it out (Roto.cpp)
         const double effect = s.value("effect", 1.0);
         const std::string range = s.value("range", std::string("all"));
@@ -1798,6 +1809,8 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
     if (!r.pendingStrokes.empty()) {
         const ViewResult& res = app.result();
         const bool landed = res.serial != r.pendingSerial && !app.rendering() && !app.editsPending();
+        if (landed && std::getenv("STRATA_DEBUG_PAINT"))  // how long a let-go stroke took to land in the viewer
+            std::fprintf(stderr, "PAINT landed after %.0f ms (render %.0f ms)\n", (ImGui::GetTime() - r.pendingT) * 1000.0, res.ms);
         if (landed || ImGui::GetTime() - r.pendingT > 60.0) r.pendingStrokes.clear();
         else
             for (const json& s : r.pendingStrokes) drawStrokePreview(dl, xf, ui, s);

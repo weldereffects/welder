@@ -91,7 +91,7 @@ void* keepParams(const DisplayParams& d) {
 struct Program {
     GLuint prog = 0;
     bool failed = false;
-    GLint uProj = -1, uTex = -1, uGain = -1, uGamma = -1, uSat = -1, uChannel = -1, uMatte = -1, uRaw = -1, uPaint = -1, uPaintRGB = -1, uPaintFx = -1;
+    GLint uProj = -1, uTex = -1, uGain = -1, uGamma = -1, uSat = -1, uChannel = -1, uMatte = -1, uRaw = -1, uPaint = -1, uPaintRGB = -1, uPaintFx = -1, uPaintXfU = -1, uPaintXfV = -1;
     std::vector<std::pair<GLuint, GLenum>> luts;  // texture, target (units 1..n)
     std::vector<GLint> lutSamplers;
 };
@@ -129,6 +129,8 @@ uniform int Raw;
 uniform int Paint;      // a paint stroke's preview: PaintRGB over the picture by Frag_A, in the working space
 uniform vec3 PaintRGB;  // (premultiplied by the brush colour's alpha)
 uniform vec3 PaintFx;   // dodge / burn / blur / sharpen: effect, tone range (0 all 1 shadows 2 mids 3 highs), radius (texels)
+uniform vec3 PaintXfU;  // clone: the source's uv from the destination's, (u, v, 1) . these
+uniform vec3 PaintXfV;
 out vec4 Out_Color;
 )";
 const char* kSrgbDisplay = R"(
@@ -144,6 +146,14 @@ void main() {
     vec4 c = texture(Texture, Frag_UV);
     if (Paint == 1) {  // as the render will blend it: linear light, then the display transform (#166)
         c.rgb = PaintRGB * Frag_A + c.rgb * (1.0 - Frag_A);
+        c.a = Frag_A + c.a * (1.0 - Frag_A);
+    } else if (Paint == 6) {  // clone: the source pixels over the destination, by the coverage, in the working
+        // space as the render blends them - not after the display transform, which clips HDR values and
+        // made a soft or part-opacity clone look different once rendered (#166)
+        if (any(lessThan(Frag_UV, vec2(0.0))) || any(greaterThan(Frag_UV, vec2(1.0)))) discard;
+        vec3 q = vec3(Frag_UV, 1.0);
+        vec4 s = texture(Texture, vec2(dot(PaintXfU, q), dot(PaintXfV, q)));
+        c.rgb = s.rgb * Frag_A + c.rgb * (1.0 - Frag_A);
         c.a = Frag_A + c.a * (1.0 - Frag_A);
     } else if (Paint >= 2) {  // the effect tools, worked out as the render does them (Roto.cpp), on the viewer's pixels
         if (any(lessThan(Frag_UV, vec2(0.0))) || any(greaterThan(Frag_UV, vec2(1.0)))) discard;  // (off the picture: nothing to change)
@@ -273,6 +283,8 @@ Program* program(const std::shared_ptr<const color::GpuShader>& ocio) {
     P.uPaint = pGetUniformLocation(p, "Paint");
     P.uPaintRGB = pGetUniformLocation(p, "PaintRGB");
     P.uPaintFx = pGetUniformLocation(p, "PaintFx");
+    P.uPaintXfU = pGetUniformLocation(p, "PaintXfU");
+    P.uPaintXfV = pGetUniformLocation(p, "PaintXfV");
     if (ocio) {
         GLint prevTex = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
@@ -310,6 +322,8 @@ void bindDisplayProgram(const ImDrawList*, const ImDrawCmd* cmd) {
     if (P->uPaint >= 0) pUniform1i(P->uPaint, g_params.paint);
     if (P->uPaintRGB >= 0) pUniform3f(P->uPaintRGB, g_params.paintRGB[0], g_params.paintRGB[1], g_params.paintRGB[2]);
     if (P->uPaintFx >= 0) pUniform3f(P->uPaintFx, g_params.paintFx[0], g_params.paintFx[1], g_params.paintFx[2]);
+    if (P->uPaintXfU >= 0) pUniform3f(P->uPaintXfU, g_params.paintXfU[0], g_params.paintXfU[1], g_params.paintXfU[2]);
+    if (P->uPaintXfV >= 0) pUniform3f(P->uPaintXfV, g_params.paintXfV[0], g_params.paintXfV[1], g_params.paintXfV[2]);
     if (!P->luts.empty()) {
         for (size_t i = 0; i < P->luts.size(); ++i) {
             pActiveTexture(kTexture0 + 1 + (GLenum)i);
