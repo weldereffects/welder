@@ -342,6 +342,19 @@ def inference_config(p, fps, temp_dir, dev=None):
     return cfg
 
 
+def tolerant_remove(remove, log=lambda s: None):
+    """CorridorKey's safe_remove, minus Windows' "being used by another process". When the keying stops with an
+    error, its read-only memmaps of the temp features are still open (the traceback holds them), so the clean-up
+    in its `finally` failed with WinError 32 and that hid the real error on every retry (#210). The files are in
+    the job's own folder, which Welder deletes after the job anyway."""
+    def safe_remove(path):
+        try:
+            remove(path)
+        except PermissionError as e:
+            log(f"left {os.path.basename(str(path))} for later ({e.strerror or e})")
+    return safe_remove
+
+
 class cuda_calls_to:
     """While CorridorKey runs, its own .cuda() calls go to `dev` when that isn't a CUDA (or ROCm) GPU.
     Its runtime moves the first stage with model.foundations.cuda(), which on the CPU fallback (and on
@@ -395,7 +408,11 @@ def run_core(ctx, p):
         n = len(frames)
         if root not in sys.path:
             sys.path.insert(0, root)
+        from corridorkey import runtime as ck_runtime
         from corridorkey.runtime import RuntimePaths, load_model, run_inference
+        if hasattr(ck_runtime, "safe_remove") and not getattr(ck_runtime.safe_remove, "_welder", False):
+            ck_runtime.safe_remove = tolerant_remove(ck_runtime.safe_remove, ctx.log)
+            ck_runtime.safe_remove._welder = True
         from corridorkey.video_io import WriterConfig
         ctx.progress(0.09, "loading CorridorKey", force=True)
         ctx.log(f"CorridorKey on {dev.describe()}")

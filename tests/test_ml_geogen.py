@@ -432,3 +432,39 @@ class TestJob(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NvdiffrastPlaceholderTest(unittest.TestCase):
+    """o_voxel's __init__ imports postprocess, which does `import nvdiffrast.torch as dr` at the top. Welder
+    never installs nvdiffrast (non-commercial licence), so GeoGen puts a placeholder in its place (#210)."""
+
+    def test_o_voxel_style_import_works_and_use_fails_clearly(self):
+        from strata_ml import geogen_compat
+        saved = {k: sys.modules.pop(k) for k in ("nvdiffrast", "nvdiffrast.torch") if k in sys.modules}
+        tmp = tempfile.mkdtemp()
+        try:
+            pkg = os.path.join(tmp, "fake_o_voxel")
+            os.makedirs(pkg)
+            with open(os.path.join(pkg, "__init__.py"), "w") as f:
+                f.write("from . import postprocess\n")
+            with open(os.path.join(pkg, "postprocess.py"), "w") as f:
+                f.write("import nvdiffrast.torch as dr\n\ndef to_glb():\n    return dr.RasterizeCudaContext()\n")
+            sys.path.insert(0, tmp)
+            real = geogen_compat.importlib.util.find_spec("nvdiffrast") is not None
+            if not real:
+                with self.assertRaises(ImportError):
+                    import fake_o_voxel  # noqa: F401
+                sys.modules.pop("fake_o_voxel", None)
+                sys.modules.pop("fake_o_voxel.postprocess", None)
+            geogen_compat.stub_nvdiffrast()
+            import fake_o_voxel
+            if not real:
+                with self.assertRaisesRegex(ImportError, "non-commercial"):
+                    fake_o_voxel.postprocess.to_glb()
+                self.assertFalse(geogen_compat.stub_nvdiffrast())  # (already there: left alone)
+        finally:
+            sys.path.remove(tmp)
+            for k in ("fake_o_voxel", "fake_o_voxel.postprocess", "nvdiffrast", "nvdiffrast.torch"):
+                sys.modules.pop(k, None)
+            sys.modules.update(saved)
+            shutil.rmtree(tmp, ignore_errors=True)

@@ -783,8 +783,7 @@ void drawToolbar(App& app, UiState& ui) {
                 for (auto& [pid, label] : ui.ofxPlugins)
                     if (ImGui::MenuItem(label.c_str(), pid.c_str())) createNode(app, ui, "OFX", {{"plugin", pid}});
             } else {
-                for (auto& d : nodeDefs())
-                    if (d.category == cat && ImGui::MenuItem(d.type.c_str())) createNode(app, ui, d.type);
+                if (std::string t = nodeCategoryMenuItems(cat); !t.empty()) createNode(app, ui, t);
             }
             ImGui::EndPopup();
         }

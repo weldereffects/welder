@@ -95,7 +95,7 @@ elif mkvenv venv-geogen 3.12 &&
    uv pip install --python "$GPY" -r "$HERE/requirements-geogen.txt" &&
    uv pip install --python "$GPY" --no-deps "xformers==0.0.32.post2" &&
    uv pip install --python "$GPY" --no-deps --require-hashes -r "$HERE/requirements-geogen-wheels-linux.txt" &&
-   "$GPY" -c "import torch, xformers, flex_gemm, cumesh, o_voxel; print('torch', torch.__version__, 'CUDA', torch.cuda.is_available())"
+   "$GPY" -c "import sys; sys.path.insert(0, '$HERE'); from strata_ml.geogen_compat import stub_nvdiffrast; stub_nvdiffrast(); import torch, xformers, flex_gemm, cumesh, o_voxel; print('torch', torch.__version__, 'CUDA', torch.cuda.is_available())"
 then :
 else
     echo "The GeoGen environment could not be set up: the GeoGen node won't run. Everything else is ready."

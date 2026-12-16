@@ -196,13 +196,44 @@ def check_splat_env(home):
         return {"error": f"{type(e).__name__}: {e}"}
 
 
+class SubprocessCrashed(RuntimeError):
+    """The task's process ended without a result or an error of its own: a crash in native code (a GPU driver,
+    DirectML), or Windows / the OS ending it. Says how it ended and the last thing it printed."""
+
+
+def exit_description(code):
+    if code is None:
+        return "still running"
+    if -256 < code < 0:
+        return f"killed by signal {-code}"
+    u = code & 0xFFFFFFFF
+    known = {0xC0000005: "access violation", 0xC00000FD: "stack overflow", 0xC0000409: "stack buffer overrun",
+             0xC0000017: "out of memory", 0xC000001D: "illegal instruction", 0xC0000374: "heap corruption",
+             0xC0000142: "a DLL failed to initialise", 0xC0000135: "a DLL is missing"}
+    if u >= 0x80000000:
+        return f"exit code 0x{u:08X}" + (f" ({known[u]})" if u in known else "")
+    return f"exit code {code}"
+
+
+def _tail(path, n=4000):
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - n))
+            text = f.read().decode("utf-8", "replace")
+    except OSError:
+        return []
+    return [ln.rstrip() for ln in text.splitlines() if ln.strip()]
+
+
 def run_in(python, ctx, task, params, extra_env=None):
     """Run `task` for ctx's job with `python`; returns the task's result. Raises on error / cancel."""
     from .util import Cancelled, atomic_write_json
     atomic_write_json(os.path.join(ctx.jobdir, "_params.json"), params)
     res_path = os.path.join(ctx.jobdir, "_subresult.json")
     err_path = os.path.join(ctx.jobdir, "_suberror.txt")
-    for p in (res_path, err_path):
+    out_path = os.path.join(ctx.jobdir, "_suboutput.txt")
+    for p in (res_path, err_path, out_path):
         try:
             os.remove(p)
         except OSError:
@@ -212,8 +243,14 @@ def run_in(python, ctx, task, params, extra_env=None):
     env["STRATA_ML_SUBTASK"] = "1"  # (the child runs the task itself, never hands it on again)
     env.update(extra_env or {})
     ctx.log(f"running {task} with {python}")
-    proc = subprocess.Popen([python, "-m", "strata_ml.subtask", ctx.home, ctx.jobdir, task], env=env, cwd=HERE,
-                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    # (its output to a file: when it crashes in native code, the last lines are all there is to go on)
+    out = open(out_path, "wb")
+    try:
+        proc = subprocess.Popen([python, "-m", "strata_ml.subtask", ctx.home, ctx.jobdir, task], env=env, cwd=HERE,
+                                stdout=out, stderr=subprocess.STDOUT,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    finally:
+        out.close()
     try:
         while proc.poll() is None:
             if os.path.exists(ctx.cancel_path):
@@ -229,16 +266,26 @@ def run_in(python, ctx, task, params, extra_env=None):
         if proc.poll() is None:
             proc.kill()
         raise
+    try:  # (into the worker's own output, worker.log, as when the child wrote there itself)
+        with open(out_path, encoding="utf-8", errors="replace") as f:
+            sys.stdout.write(f.read())
+        sys.stdout.flush()
+    except (OSError, ValueError):
+        pass
     if os.path.exists(res_path):
         with open(res_path, encoding="utf-8") as f:
             return json.load(f)
     if os.path.exists(ctx.cancel_path):
         raise Cancelled()
+    if not os.path.exists(err_path):
+        tail = _tail(out_path)
+        last = next((ln.strip() for ln in reversed(tail) if not ln.lstrip().startswith(("File ", "^", "~"))), "")
+        raise SubprocessCrashed(f"the {task} process stopped ({exit_description(proc.returncode)})"
+                                + (f"; its last words: {last[:200]}" if last else ""))
     msg = f"the {task} process failed"
-    if os.path.exists(err_path):
-        with open(err_path, encoding="utf-8") as f:
-            lines = [ln for ln in f.read().strip().splitlines() if ln.strip()]
-            msg = lines[0] if lines else msg
+    with open(err_path, encoding="utf-8") as f:
+        lines = [ln for ln in f.read().strip().splitlines() if ln.strip()]
+        msg = lines[0] if lines else msg
     if msg.startswith("RuntimeError: "):  # raised again below as a RuntimeError: don't say it twice
         msg = msg[len("RuntimeError: "):]
     raise RuntimeError(msg)

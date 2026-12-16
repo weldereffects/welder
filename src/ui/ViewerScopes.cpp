@@ -218,6 +218,7 @@ void drawScopesPanel(App& app, UiState& ui) {
         ImGui::SetTooltip("Only the Pixel Analyzer's box (Analyze in the viewer toolbar, then Shift+Ctrl+drag)");
     ImGui::SameLine();
     ImGui::TextDisabled("sRGB-encoded values");
+    if (im) pixels(v.res);  // (filled in from the playback frame's half floats when playback skipped that)
     if (!im || im->bounds.empty()) {
         ImGui::TextDisabled("View a node to see its scopes.");
         ImGui::End();
@@ -286,6 +287,7 @@ void drawAnalyzerPanel(App& app, UiState& ui) {
     ImGui::Text("box %d %d - %d %d  (%d x %d px)", b.x1, b.y1, b.x2, b.y2, b.width(), b.height());
     ImGui::SameLine();
     if (ImGui::SmallButton("clear")) v.analyzeBox = Box();
+    if (im) pixels(v.res);
     if (!im) {
         ImGui::TextDisabled("nothing viewed");
         ImGui::End();

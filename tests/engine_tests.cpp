@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "core/Comp.h"
+#include "core/Schema.h"
 #include "core/FrameList.h"
 #include "core/SafeWrite.h"
 #include "core/Audio.h"
@@ -256,6 +257,31 @@ int main(int argc, char** argv) {
         const auto fast = run("test_fast_gpu", 0.1, 2.0);
         std::printf("  fast GPU: %llu of 1600 jobs on it\n", (unsigned long long)fast);
         CHECK(fast >= 1500);
+    });
+
+    test("node menus: every node of a sectioned category is in exactly one section", [] {
+        using namespace strata::ui;
+        for (auto& cat : categories()) {
+            const auto secs = menuSections(cat);
+            std::vector<std::string> seen;
+            for (auto& s : secs) {
+                CHECK(s.title != "More");  // a node missing from the section table (core/Schema.cpp)
+                if (s.title == "More")
+                    for (auto& t : s.types) std::fprintf(stderr, "  %s: %s has no menu section\n", cat.c_str(), t.c_str());
+                for (auto& t : s.types) {
+                    CHECK(std::find(seen.begin(), seen.end(), t) == seen.end());
+                    CHECK(categoryOf(t) == cat);
+                    seen.push_back(t);
+                }
+            }
+            size_t n = 0;
+            for (auto& d : nodeDefs()) n += d.category == cat;
+            CHECK(seen.size() == n);
+        }
+        CHECK(menuSectionOf("GridWarp") == "Warp & Distort");
+        CHECK(menuSectionOf("Glow") == "Glow & Light");
+        CHECK(menuSectionOf("Shuffle").empty());  // Channel is short: no sections
+        CHECK(menuSections("Channel").size() == 1 && menuSections("Channel")[0].title.empty());
     });
 
     test("saving never loses the file already on disk; a .bak keeps the last good save", [tmp] {

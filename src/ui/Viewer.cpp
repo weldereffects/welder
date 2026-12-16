@@ -112,7 +112,7 @@ void viewerUpload(ViewerState& v) {
     }
     static std::vector<float> buf, bb;
     buf.resize((size_t)W * H * 4);
-    const float* src0 = img->data.data();
+    const float* src0 = pixels(v.res).data.data();
     float* d0 = buf.data();
     halfbits::split((size_t)W * H, [&](size_t b, size_t e) {  // over a few cores: a 4K frame is a lot of bytes
         if (direct) {
@@ -1253,7 +1253,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
                 ok = app.samplePixels(pk.node, 0, Box(x1, y1, x2, y2), app.frame, rgba);
             } else if (res.image) {
                 // What the viewer shows, at the scale it was rendered.
-                const Image& im = *res.image;
+                const Image& im = pixels(res);
                 const double s = res.scale;
                 int idx[4] = {im.ch("R"), im.ch("G"), im.ch("B"), im.ch("A")};
                 double acc[4] = {0, 0, 0, 0};
@@ -1385,7 +1385,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
                                     ImVec4(.85f, .85f, .85f, 1)};
             for (int c = 0; c < 4; ++c) {
                 ImGui::SameLine(0, 12);
-                ImGui::TextColored(cols[c], "%.5f", im.at(sx, sy, m[c]));
+                ImGui::TextColored(cols[c], "%.5f", pixelAt(res, sx, sy, m[c]));
             }
             if (v.deepReadout) drawDeepReadout(app, v, x, y);
         }
