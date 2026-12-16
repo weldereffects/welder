@@ -32,6 +32,7 @@ struct Entry {
     bool warm = false;        // the first GPU job (it builds the pipeline) isn't timed
     uint64_t calls = 0, jobs[2] = {0, 0};
     double work = 0;          // elements per job, averaged (for the summary)
+    int probing[2] = {0, 0};  // timed first jobs still running on each side (one at a time)
 };
 
 std::mutex gM;
@@ -58,12 +59,33 @@ Routed::Routed(const char* name, uint64_t variant, size_t work) : name_(name), v
     std::lock_guard<std::mutex> l(gM);
     Entry& e = gRoutes[{name, variant}];
     const uint64_t k = e.calls++;
-    if (!e.warm || e.samples[1] < kProbes) gpu_ = true;
-    else if (e.samples[0] < kProbes) gpu_ = false;
-    else {
-        const bool faster = e.rate[1] < e.rate[0];
-        gpu_ = (k % kRecheck == kRecheck - 1) ? !faster : faster;
+    if (!e.warm || e.samples[1] < kProbes || e.samples[0] < kProbes) {
+        // Still learning. One timed job at a time on each side: with 18 render threads starting
+        // together, every thread used to take the GPU before the first GPU time was in, so a kind of
+        // job 18x slower there ran a few dozen tiles on it each time. Meanwhile jobs take the CPU
+        // (never slower than having no GPU).
+        const bool needGpu = !e.warm || e.samples[1] < kProbes;
+        if (needGpu && e.probing[1] == 0) gpu_ = true;
+        probe_ = gpu_ ? e.probing[1] == 0 : e.probing[0] == 0;
+        if (probe_) e.probing[gpu_ ? 1 : 0]++;
+        return;
     }
+    const bool faster = e.rate[1] < e.rate[0];
+    // The further behind the slower side is, the less often it is tried again: a GPU 18x slower than
+    // the CPU, tried 1 job in 32, made auto 5-15% slower than the CPU alone (RTX 4090 gpu-bench).
+    // Within 2x: 1 in 32; 4x: 1 in 128; 8x: 1 in 512; 16x or more: 1 in 2048.
+    const double lo = std::min(e.rate[0], e.rate[1]), hi = std::max(e.rate[0], e.rate[1]);
+    const double gap = lo > 0 ? hi / lo : 64.0;
+    const uint64_t every = gap < 2 ? kRecheck : kRecheck * (uint64_t)std::clamp(gap * gap / 4, 1.0, 64.0);
+    gpu_ = (k % every == every - 1) ? !faster : faster;
+}
+
+Routed::~Routed() {
+    if (!probe_) return;  // (done() releases a probe; this covers a job that threw)
+    std::lock_guard<std::mutex> l(gM);
+    Entry& e = gRoutes[{name_, variant_}];
+    int& p = e.probing[gpu_ ? 1 : 0];
+    if (p > 0) --p;
 }
 
 void Routed::done(bool onGpu) {
@@ -71,6 +93,11 @@ void Routed::done(bool onGpu) {
     if (work_ < kMinWork && route() == RouteMode::Auto) return;
     std::lock_guard<std::mutex> l(gM);
     Entry& e = gRoutes[{name_, variant_}];
+    if (probe_) {
+        int& p = e.probing[gpu_ ? 1 : 0];
+        if (p > 0) --p;
+        probe_ = false;
+    }
     const int side = onGpu ? 1 : 0;
     e.jobs[side]++;
     e.work += ((double)work_ - e.work) / (double)(e.jobs[0] + e.jobs[1]);

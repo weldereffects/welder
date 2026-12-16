@@ -18,6 +18,7 @@
 #include "ai_tracker/AITrackerNode.h"
 #include "Stabilize.h"
 #include <mutex>
+#include <optional>
 #include "../gpu/Gpu.h"
 
 namespace strata {
@@ -376,7 +377,17 @@ public:
         SampleOpts so = so0;
         so.clamp = clampFilter();
         so.blackOutside = black;
-        if (gpuWarp(*src, inv, f, so, affine, map, out)) return;
+        // the router keeps the warp on whichever side is faster (on a 4090 a rotate was 1.1x on the GPU)
+        std::optional<gpu::Routed> rt;
+        rt.emplace("warp", (uint64_t)f.kind * 2 + (affine ? 1 : 0), (size_t)out.bounds.area() * (size_t)std::max(1, n));
+        if (rt->gpu() && gpuWarp(*src, inv, f, so, affine, map, out)) {
+            rt->done(true);
+            return;
+        }
+        struct CpuDone {
+            std::optional<gpu::Routed>& r;
+            ~CpuDone() { r->done(false); }
+        } cpuDone{rt};
         for (int y = out.bounds.y1; y < out.bounds.y2; ++y) {
             float* o = out.row(y);
             if (affine) {  // step the source position instead of a matrix multiply per pixel

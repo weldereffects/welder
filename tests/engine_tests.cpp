@@ -230,6 +230,34 @@ int main(int argc, char** argv) {
     auto tmp = std::filesystem::temp_directory_path() / "welder_tests";
     std::filesystem::create_directories(tmp);
 
+    test("GPU router: a slow GPU gets few jobs once it's timed, even with many threads starting at once", [] {
+        if (!gpu::available()) {
+            std::printf("  (no GPU: skipped)\n");
+            return;
+        }
+        // fake kinds of job: the "GPU" side 20x slower than the CPU side, and the other way round
+        auto run = [](const char* kind, double gpuMs, double cpuMs) {
+            std::vector<std::thread> th;
+            for (int t = 0; t < 16; ++t)
+                th.emplace_back([&] {
+                    for (int i = 0; i < 100; ++i) {
+                        gpu::Routed r(kind, 0, 1 << 16);
+                        const bool g = r.gpu();
+                        std::this_thread::sleep_for(std::chrono::microseconds((int)((g ? gpuMs : cpuMs) * 1000)));
+                        r.done(g);
+                    }
+                });
+            for (auto& t : th) t.join();
+            return gpu::routedGpuJobs(kind);
+        };
+        const auto slow = run("test_slow_gpu", 2.0, 0.1);
+        std::printf("  slow GPU: %llu of 1600 jobs on it\n", (unsigned long long)slow);
+        CHECK(slow <= 8);  // the probes (pipeline build + 2 timed), one at a time, and a rare recheck
+        const auto fast = run("test_fast_gpu", 0.1, 2.0);
+        std::printf("  fast GPU: %llu of 1600 jobs on it\n", (unsigned long long)fast);
+        CHECK(fast >= 1500);
+    });
+
     test("saving never loses the file already on disk; a .bak keeps the last good save", [tmp] {
         namespace fs = std::filesystem;
         const fs::path d = tmp / "safe_write";
@@ -10169,9 +10197,11 @@ Connections:  {
             gpu::setEnabled(false);
             auto cpu = render(*c, nm, 2, 128);
             gpu::setEnabled(true);
+            gpu::setRoute(gpu::RouteMode::Gpu);  // (parity: the router would keep a cheap warp on the CPU)
             const auto before = gpu::stats().runs;
             auto g = render(*c, nm, 2, 128);
             const bool used = gpu::stats().runs > before;
+            gpu::setRoute(gpu::RouteMode::Auto);
             double worst = 0;
             for (size_t i = 0; i < cpu->data.size() && i < g->data.size(); ++i) worst = std::max(worst, (double)std::fabs(cpu->data[i] - g->data[i]));
             if (!(worst < 2e-4 && used && cpu->bounds == g->bounds)) {
@@ -10294,9 +10324,11 @@ Connections:  {
             gpu::setEnabled(false);
             auto cpu = render(*c, nm, 1, 256);
             gpu::setEnabled(true);
+            gpu::setRoute(gpu::RouteMode::Gpu);  // (parity: the router would keep a small blur on the CPU)
             const auto before = gpu::stats().runs;
             auto g = render(*c, nm, 1, 256);
             const bool used = gpu::stats().runs > before;
+            gpu::setRoute(gpu::RouteMode::Auto);
             double worst = 0;
             for (size_t i = 0; i < cpu->data.size() && i < g->data.size(); ++i) worst = std::max(worst, (double)std::fabs(cpu->data[i] - g->data[i]));
             // big blurs and Glow run on a reduced grid with running sums: cheap, they stay on the CPU
