@@ -1413,16 +1413,16 @@ void App::storeFrame(const ViewResult& r, uint64_t gen, double scale, const Box&
     }
 }
 
-ImagePtr App::unpackFrame(const HalfImage& h) {
+ImagePtr App::unpackFrame(const HalfImage& h, bool fill) {
     // Playback shows a cached frame each tick: reuse an image the viewer has let go of, so a frame
     // costs the conversion only, not a fresh allocation (most of the time at 4K).
     for (auto& p : unpackPool_)
         if (p.use_count() == 1 && p->bounds == h.bounds && p->channels == h.channels) {
-            h.unpackInto(*p);
+            if (fill) h.unpackInto(*p);
             return p;
         }
     auto im = std::make_shared<Image>(h.bounds, h.channels);
-    h.unpackInto(*im);
+    if (fill) h.unpackInto(*im);
     unpackPool_.push_back(im);
     if (unpackPool_.size() > 4) unpackPool_.erase(unpackPool_.begin());
     return im;
@@ -1451,7 +1451,12 @@ bool App::takeCached(const std::string& node, double f, uint64_t forGen) {
     }
     result_ = c.r;
     result_.half = c.image;
-    if (c.image) result_.image = unpackFrame(*c.image);
+    // While playing, the viewer uploads the half floats as they are: converting all of a 4.6K frame
+    // to floats on every tick (about 230 MB) took ~45 ms of the UI thread's frame (#210). It's done
+    // when something reads the pixels (pixels(): the colour picker, scopes, an edge-snapping tool).
+    const bool lazy = playing && compare.empty() && c.image;
+    result_.pixelsStale = lazy ? std::make_shared<std::atomic<bool>>(true) : nullptr;
+    if (c.image) result_.image = unpackFrame(*c.image, !lazy);
     if (compare.empty() && !c.compare.empty()) result_.nodeB.clear();  // (A of an A/B frame: the plain view)
     else if (c.imageB) result_.imageB = unpackFrame(*c.imageB);
     result_.serial = ++resultSerial_;

@@ -57,7 +57,31 @@ struct ViewResult {
     uint64_t serial = 0;    // increments with each finished render
     uint64_t content = 0;   // what it shows (the node and all upstream, B, the project): see App::viewStamp
     bool whole = false;     // all of the image is in `image` (the region asked for didn't crop it)
+    // Playback (#210): a cached frame's pixels aren't converted to floats on every tick, since the
+    // viewer uploads `half` directly. Set while `image` holds the right bounds and channels but not
+    // yet these pixels; pixels() fills it on first use (shared by every copy of this result).
+    std::shared_ptr<std::atomic<bool>> pixelsStale;
 };
+
+// The result's float pixels, converted from the half-float frame first if playback skipped that.
+inline const Image& pixels(const ViewResult& r) {
+    if (r.pixelsStale && r.pixelsStale->exchange(false) && r.half && r.image)
+        r.half->unpackInto(const_cast<Image&>(*r.image));
+    return *r.image;
+}
+
+// One value of the result at (x, y) in its own (render-scale) pixels: from the half-float frame
+// when the floats haven't been filled in, so a pixel readout doesn't convert the whole frame.
+inline float pixelAt(const ViewResult& r, int x, int y, int c) {
+    if (r.pixelsStale && r.pixelsStale->load() && r.half && r.image) {
+        const HalfImage& h = *r.half;
+        const int n = (int)h.channels.size();
+        if (c < 0 || c >= n || !h.bounds.contains(x, y)) return 0.0f;
+        const size_t i = ((size_t)(y - h.bounds.y1) * h.bounds.width() + (x - h.bounds.x1)) * n + c;
+        return i < h.data.size() ? halfbits::toFloat(h.data[i]) : 0.0f;
+    }
+    return r.image ? r.image->at(x, y, c) : 0.0f;
+}
 
 struct TrackStatus {
     bool running = false;
@@ -544,7 +568,7 @@ private:
     bool servesView(const CachedFrame& c, double scale, const Box& region, const std::string& compare) const;  // resM_ held
     std::map<std::pair<std::string, int>, CachedFrame> frameCache_;  // (node, frame), guarded by resM_
     std::vector<std::shared_ptr<Image>> unpackPool_;  // images cached frames were unpacked into, reused once nothing holds them (resM_)
-    ImagePtr unpackFrame(const HalfImage& h);  // with resM_ held
+    ImagePtr unpackFrame(const HalfImage& h, bool fill = true);  // with resM_ held
     std::deque<std::pair<std::string, int>> frameLru_;
     size_t frameBytes_ = 0;
     std::atomic<uint64_t> editGen_{0};
