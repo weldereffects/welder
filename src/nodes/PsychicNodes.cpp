@@ -688,6 +688,22 @@ public:
         if (oR < 0 || oG < 0 || oB < 0) return;
         const int W = R.width(), H = R.height(), N = (int)frames.size();
         std::vector<float> trail((size_t)W * H * 4, 0.0f);
+        auto weight = [&](int k) { return linear ? std::max(0.0, 1.0 - (double)k / (N + 1)) : std::pow(decay, k); };
+        // Every earlier frame's tile, fetched first. Each tile starts at a different frame: when all
+        // started with the newest, every thread waited on the same file to decode, one file at a time
+        // (a 24-frame trail of 4.6K EXRs took 11 s; now the files decode side by side).
+        int used = 0;
+        while (used < N && weight(used + 1) > 1e-4) ++used;
+        std::vector<ImagePtr> srcs(used), vecs(used);
+        if (used > 0) {
+            const int start = (int)(((unsigned)(R.x1 / 64) * 7u + (unsigned)(R.y1 / 64) * 13u) % (unsigned)used);
+            for (int j = 0; j < used; ++j) {
+                Engine::cancelPoint();
+                const int i = (start + j) % used;
+                srcs[i] = a.fetch(input(0), R, frames[i]);
+                if (input(1)) vecs[i] = a.fetch(input(1), R, frames[i]);
+            }
+        }
         // On the GPU: every earlier frame of the tile goes up at once (rgba, speed) and the kernel
         // sums the trail. On the CPU (or if that fails): frame by frame, below.
         auto accumulate = [&](bool onGpu) {
@@ -697,17 +713,13 @@ public:
                 gPrm = {(float)(vth - vsoft / 2), (float)(vth + vsoft / 2), (float)tint[0], (float)tint[1], (float)tint[2], 0, 0, 0};
                 gSrc.reserve((size_t)W * H * 4 * N);
             }
-            for (int i = 0; i < N; ++i) {
+            for (int i = 0; i < used; ++i) {
                 Engine::cancelPoint();
                 const int k = i + 1;  // frames back
-                const double wk = linear ? std::max(0.0, 1.0 - (double)k / (N + 1)) : std::pow(decay, k);
-                if (wk <= 1e-4) break;
-                ImagePtr im = a.fetch(input(0), R, frames[i]);
+                const double wk = weight(k);
+                const ImagePtr& im = srcs[i];
                 history::Motion mv;
-                if (input(1)) {
-                    ImagePtr vi = a.fetch(input(1), R, frames[i]);
-                    mv = history::readMotion(*vi, R, history::Direction::Forward);
-                }
+                if (input(1)) mv = history::readMotion(*vecs[i], R, history::Direction::Forward);
                 // this step's tint: a hue turn of k x phase shift in OKLCH, times the trail colour
                 const double turn = shift * k;
                 const double ct = std::cos(turn), st = std::sin(turn);
@@ -759,7 +771,7 @@ public:
         // normalised by the weight of a full trail, so a pixel moving through every frame of it adds at
         // most one copy of itself (times intensity), however long the trail
         double wsum = 0;
-        for (int k = 1; k <= N; ++k) wsum += linear ? std::max(0.0, 1.0 - (double)k / (N + 1)) : std::pow(decay, k);
+        for (int k = 1; k <= N; ++k) wsum += weight(k);
         const float inv = wsum > 1e-6 ? (float)(1.0 / wsum) : 0.0f;
         MaskMix mm = MaskMix::setup(a, this, 2);
         for (int y = R.y1; y < R.y2; ++y)
