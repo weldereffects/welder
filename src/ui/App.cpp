@@ -1413,6 +1413,22 @@ void App::storeFrame(const ViewResult& r, uint64_t gen, double scale, const Box&
     }
 }
 
+size_t App::trimFrames(size_t want) {
+    std::lock_guard<std::mutex> l(resM_);
+    size_t freed = 0;
+    while (freed < want && frameLru_.size() > 1) {
+        auto old = frameLru_.front();
+        frameLru_.pop_front();
+        auto o = frameCache_.find(old);
+        if (o != frameCache_.end()) {
+            frameBytes_ -= o->second.bytes;
+            freed += o->second.bytes;
+            frameCache_.erase(o);
+        }
+    }
+    return freed;
+}
+
 ImagePtr App::unpackFrame(const HalfImage& h, bool fill) {
     // Playback shows a cached frame each tick: reuse an image the viewer has let go of, so a frame
     // costs the conversion only, not a fresh allocation (most of the time at 4K).

@@ -75,6 +75,7 @@
 #include "core/CacheDir.h"
 #include "nodes/Splat.h"
 #include "gpu/Gpu.h"
+#include "core/Memory.h"
 #include "core/Brand.h"
 #include "nodes/Stabilize.h"
 #include "nodes/PrecompNode.h"
@@ -12821,6 +12822,70 @@ Connections:  {
                 CHECK(gpu::routedGpuJobs("deep_flatten") > jobs);
                 CHECK(worst < 1e-5);
             }
+    });
+    test("memory budget: over budget, the pools cheapest to refill give memory back first", [] {
+        size_t cheap = 300, decode = 300, shown = 300;  // (MB)
+        int cheapTrims = 0, shownTrims = 0;
+        {
+            memory::Pool a("test cheap", memory::Refill::Cheap, [&] { return cheap << 20; }, [&](size_t w) {
+                ++cheapTrims;
+                const size_t f = std::min(cheap, (w >> 20) + 1);
+                cheap -= f;
+                return f << 20;
+            });
+            memory::Pool b("test decode", memory::Refill::Decode, [&] { return decode << 20; }, [&](size_t w) {
+                const size_t f = std::min(decode, (w >> 20) + 1);
+                decode -= f;
+                return f << 20;
+            });
+            memory::Pool c("test shown", memory::Refill::Shown, [&] { return shown << 20; }, [&](size_t w) {
+                ++shownTrims;
+                const size_t f = std::min(shown, (w >> 20) + 1);
+                shown -= f;
+                return f << 20;
+            });
+            const size_t others = memory::total() - (size_t(900) << 20);  // whatever else this process holds
+            memory::setBudget(others + (size_t(700) << 20));             // 200 MB too much
+            memory::check(true);
+            std::printf("  after a 200 MB excess: cheap %zu, decode %zu, shown %zu MB\n", cheap, decode, shown);
+            CHECK(cheap <= 101 && cheap >= 99);  // all of it from the cheap pool
+            CHECK(decode == 300 && shown == 300);
+            CHECK(shownTrims == 0);
+            memory::setBudget(others + (size_t(350) << 20));  // 349 MB too much now: the rest of cheap, then decode
+            memory::check(true);
+            CHECK(cheap == 0);
+            CHECK(decode < 300 && decode > 0);
+            CHECK(shown == 300);
+            bool listed = false;
+            for (auto& l : memory::summary()) listed |= l.find("test decode") != std::string::npos;
+            CHECK(listed);
+        }
+        memory::setBudget(0);
+        for (auto& l : memory::summary()) CHECK(l.find("test decode") == std::string::npos);  // gone with its owner
+        CHECK(cheapTrims >= 1);
+    });
+
+    test("memory budget: an engine's tiles give memory back when the process is over budget", [] {
+        auto c = comp(json::array({{{"name", "P"}, {"type", "Noise"}}, {{"name", "B"}, {"type", "Blur"}, {"inputs", {"P"}}, {"params", {{"size", 3}}}}}),
+                      2048, 1024);
+        Engine e;
+        Node* b = c->find("B");
+        e.renderRegion(b, 1, c->format.box());
+        const size_t held = e.cacheStats().bytes;
+        CHECK(held > (size_t(16) << 20));
+        memory::setBudget(memory::total() - held * 9 / 10);  // (the shared input image goes first, then tiles)
+        memory::check(true);
+        const size_t after = e.cacheStats().bytes;
+        std::printf("  tiles: %zu MB, then %zu MB\n", held >> 20, after >> 20);
+        if (gpu::available()) std::printf("  %s\n", gpu::memoryStatus().c_str());
+        CHECK(after < held * 3 / 4);
+        memory::setBudget(0);
+        // still renders right after giving tiles back
+        ImagePtr again = e.renderRegion(b, 1, c->format.box());
+        ImagePtr ref = render(*c, "B");
+        double worst = 0;
+        for (size_t k = 0; k < ref->data.size(); ++k) worst = std::max(worst, (double)std::fabs(ref->data[k] - again->data[k]));
+        CHECK(worst == 0);
     });
     std::printf("\n%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;

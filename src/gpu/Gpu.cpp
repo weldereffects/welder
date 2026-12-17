@@ -26,6 +26,7 @@
 #include <dlfcn.h>
 #endif
 
+#include "core/Memory.h"
 #include "gpu_kernels.h"  // generated: the SPIR-V of every shader
 
 namespace strata::gpu {
@@ -41,6 +42,8 @@ namespace {
     X(vkGetPhysicalDeviceMemoryProperties)       \
     X(vkGetPhysicalDeviceFeatures)               \
     X(vkCreateDevice)                            \
+    X(vkEnumerateDeviceExtensionProperties)      \
+    X(vkGetPhysicalDeviceMemoryProperties2)      \
     X(vkGetDeviceProcAddr)
 
 #define STRATA_VK_DEVICE(X)          \
@@ -144,9 +147,29 @@ struct Device {
     std::mutex pipesM;
     std::vector<std::unique_ptr<Slot>> slots;
     size_t budget = size_t(1) << 30;  // GPU memory the slots may hold together (set from the card)
+    bool memBudgetExt = false;        // VK_EXT_memory_budget: what the card has free right now
+    int localHeap = -1;               // the main device-local heap
     std::mutex slotM;
     std::condition_variable slotCv;
+    std::unique_ptr<memory::Pool> stagingPool;  // the slots' staging buffers are system RAM
 };
+
+// Room left on the card's main heap for us (bytes), from VK_EXT_memory_budget: what the driver says
+// this process may use, less what it uses now (us, the viewer's OpenGL textures are another
+// process's view, but other programs' use lowers the budget). SIZE_MAX when it can't be told.
+size_t vramRoom(Device& d) {
+    if (!d.memBudgetExt || d.localHeap < 0 || !vkGetPhysicalDeviceMemoryProperties2) return SIZE_MAX;
+    VkPhysicalDeviceMemoryBudgetPropertiesEXT mb{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+    VkPhysicalDeviceMemoryProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2};
+    p2.pNext = &mb;
+    vkGetPhysicalDeviceMemoryProperties2(d.phys, &p2);
+    const VkDeviceSize b = mb.heapBudget[d.localHeap], u = mb.heapUsage[d.localHeap];
+    if (b == 0) return SIZE_MAX;
+    return b > u ? (size_t)(b - u) : 0;
+}
+
+// Free the buffers of slots that aren't running a job (with slotM held); returns the bytes.
+size_t freeIdleSlots(Device& d, size_t want, const Slot* keep = nullptr);
 
 Device& dev() {
     static Device* d = new Device();  // never destroyed: the driver may be unloaded first at exit
@@ -154,7 +177,7 @@ Device& dev() {
 }
 std::mutex gInitM;
 std::atomic<bool> gEnabled{true};
-std::atomic<uint64_t> gRuns{0}, gFails{0};
+std::atomic<uint64_t> gRuns{0}, gFails{0}, gOverBudget{0};
 
 void* loadVulkan() {
 #if defined(_WIN32)
@@ -222,6 +245,21 @@ void freeBuffer(Device& d, Buf& b) {
     if (b.buf) vkDestroyBuffer(d.device, b.buf, nullptr);
     if (b.mem) vkFreeMemory(d.device, b.mem, nullptr);
     b = Buf();
+}
+
+size_t freeIdleSlots(Device& d, size_t want, const Slot* keep) {
+    size_t freed = 0;
+    for (auto& x : d.slots) {
+        if (freed >= want) break;
+        if (x.get() == keep || x->busy || !x->bytes) continue;
+        for (auto& b : x->dev) freeBuffer(d, b);
+        for (auto& b : x->stage) freeBuffer(d, b);
+        x->dev.clear();
+        x->stage.clear();
+        freed += x->bytes;
+        x->bytes = 0;
+    }
+    return freed;
 }
 
 // Grow buffer i of the slot to hold `bytes` (rounded up, so sizes settle quickly).
@@ -344,11 +382,23 @@ bool setup(Device& d) {
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
     dci.pEnabledFeatures = &want;
+    std::vector<const char*> devExt;
 #if defined(__APPLE__)
-    const char* devExt[] = {"VK_KHR_portability_subset"};  // required on MoltenVK devices
-    dci.enabledExtensionCount = 1;
-    dci.ppEnabledExtensionNames = devExt;
+    devExt.push_back("VK_KHR_portability_subset");  // required on MoltenVK devices
 #endif
+    {  // VK_EXT_memory_budget, where there is one: the card's free memory, for the GPU budget
+        uint32_t ne = 0;
+        if (vkEnumerateDeviceExtensionProperties && vkGetPhysicalDeviceMemoryProperties2 && app.apiVersion >= VK_API_VERSION_1_1 &&
+            vkEnumerateDeviceExtensionProperties(d.phys, nullptr, &ne, nullptr) == VK_SUCCESS) {
+            std::vector<VkExtensionProperties> exts(ne);
+            vkEnumerateDeviceExtensionProperties(d.phys, nullptr, &ne, exts.data());
+            for (auto& e : exts)
+                if (std::strcmp(e.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0) d.memBudgetExt = true;
+        }
+        if (d.memBudgetExt) devExt.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    }
+    dci.enabledExtensionCount = (uint32_t)devExt.size();
+    dci.ppEnabledExtensionNames = devExt.empty() ? nullptr : devExt.data();
     check(vkCreateDevice(d.phys, &dci, nullptr, &d.device), "vkCreateDevice");
 #define STRATA_LOAD_D(f) f = (PFN_##f)vkGetDeviceProcAddr(d.device, #f);
     STRATA_VK_DEVICE(STRATA_LOAD_D)
@@ -359,7 +409,10 @@ bool setup(Device& d) {
     {
         VkDeviceSize heap = 0;
         for (uint32_t i = 0; i < d.memProps.memoryHeapCount; ++i)
-            if (d.memProps.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) heap = std::max(heap, d.memProps.memoryHeaps[i].size);
+            if ((d.memProps.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && d.memProps.memoryHeaps[i].size > heap) {
+                heap = d.memProps.memoryHeaps[i].size;
+                d.localHeap = (int)i;
+            }
         if (heap > 0) d.budget = std::clamp<size_t>((size_t)(heap / 4), size_t(256) << 20, size_t(2) << 30);
         if (const char* e = std::getenv("STRATA_GPU_BUDGET_MB")) d.budget = (size_t)std::max(1L, std::atol(e)) << 20;
     }
@@ -389,6 +442,19 @@ bool setup(Device& d) {
     char ver[64];
     std::snprintf(ver, sizeof ver, "Vulkan %u.%u", VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion));
     d.status = std::string(props.deviceName) + ", " + ver;
+    // the staging buffers in the process's RAM budget: idle ones go first when memory is short
+    d.stagingPool = std::make_unique<memory::Pool>(
+        "GPU staging buffers", memory::Refill::Cheap,
+        [&d] {
+            std::lock_guard<std::mutex> l(d.slotM);
+            size_t b = 0;
+            for (auto& x : d.slots) b += x->bytes;
+            return b;
+        },
+        [&d](size_t want) {
+            std::lock_guard<std::mutex> l(d.slotM);
+            return freeIdleSlots(d, want);
+        });
     d.ok = true;
     return true;
 }
@@ -478,6 +544,26 @@ bool built() { return true; }
 
 Stats stats() { return {gRuns.load(), gFails.load()}; }
 
+std::string memoryStatus() {
+    Device* dp = ready();
+    if (!dp) return "";
+    Device& d = *dp;
+    size_t held = 0;
+    {
+        std::lock_guard<std::mutex> l(d.slotM);
+        for (auto& x : d.slots) held += x->bytes;
+    }
+    const size_t room = vramRoom(d);
+    char b[256];
+    if (room != SIZE_MAX)
+        std::snprintf(b, sizeof b, "GPU memory: %.0f MB held, up to %.0f MB; %.0f MB free on the card; %llu jobs left to the CPU for memory",
+                      held / 1048576.0, d.budget / 1048576.0, room / 1048576.0, (unsigned long long)gOverBudget.load());
+    else
+        std::snprintf(b, sizeof b, "GPU memory: %.0f MB held, up to %.0f MB; %llu jobs left to the CPU for memory", held / 1048576.0,
+                      d.budget / 1048576.0, (unsigned long long)gOverBudget.load());
+    return b;
+}
+
 bool run(const char* kernel, const std::vector<In>& in, const std::vector<Out>& out, const void* push, size_t pushBytes,
          uint32_t gx, uint32_t gy, uint32_t gz) {
     if (pushBytes > 128) return false;
@@ -550,19 +636,21 @@ bool runSequence(const char* kernel, const std::vector<Buffer>& bufs, const std:
             for (auto& x : d.slots) t += x.get() == s ? want : x->bytes;
             return t;
         };
-        for (auto& x : d.slots) {
-            if (total() <= d.budget) break;
-            if (x.get() == s || x->busy || !x->bytes) continue;
-            for (auto& b : x->dev) freeBuffer(d, b);
-            for (auto& b : x->stage) freeBuffer(d, b);
-            x->dev.clear();
-            x->stage.clear();
-            x->bytes = 0;
+        // the budget: our share of the card, and no more than it has free now (other programs, the
+        // viewer and the ML worker use it too), keeping 256 MB spare
+        size_t limit = d.budget;
+        if (const size_t room = vramRoom(d); room != SIZE_MAX) {
+            size_t held = 0;
+            for (auto& x : d.slots) held += x->bytes;
+            const size_t spare = size_t(256) << 20;
+            limit = std::min(limit, held + room > spare ? held + room - spare : 0);
         }
-        if (total() > d.budget) {  // too big for now (or at all): the CPU does it
+        if (total() > limit) freeIdleSlots(d, total() - limit, s);
+        if (total() > limit) {  // too big for now (or at all): the CPU does it
             static std::atomic<int> told{0};
             if (told++ == 0)
-                std::fprintf(stderr, "GPU: a job needs more than the %zu MB GPU budget: the CPU takes it\n", d.budget >> 20);
+                std::fprintf(stderr, "GPU: a job needs more than the %zu MB of GPU memory it may use now: the CPU takes it\n", limit >> 20);
+            gOverBudget++;
             if (want > d.budget) {  // never fits: drop this slot's buffers too
                 for (auto& b : s->dev) freeBuffer(d, b);
                 for (auto& b : s->stage) freeBuffer(d, b);
