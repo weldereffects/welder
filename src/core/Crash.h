@@ -18,6 +18,9 @@ void crumb(const std::string& what);
 // yet); empty otherwise. Marks it as shown.
 std::string takePreviousReport();
 
+// The breadcrumbs as report text (freeze reports: Watchdog.h).
+std::string recentCrumbs();
+
 // The folder reports go to.
 const std::string& dir();
 

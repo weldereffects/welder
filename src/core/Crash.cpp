@@ -242,6 +242,14 @@ void onTerminate() {
 
 const std::string& dir() { return gDir; }
 
+std::string recentCrumbs() {
+    std::string r = "\nLast things Welder was doing (oldest first):\n";
+    unsigned end = gCrumbNext.load();
+    unsigned begin = end > (unsigned)kCrumbs ? end - kCrumbs : 0;
+    for (unsigned i = begin; i < end; ++i) r += std::string("  ") + gCrumbs[i % kCrumbs] + "\n";
+    return r;
+}
+
 void showDialogOnCrash(bool on) { gDialog = on; }
 
 void crumb(const std::string& what) {
