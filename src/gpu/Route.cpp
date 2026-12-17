@@ -45,6 +45,7 @@ constexpr uint64_t kRecheck = 32;  // then one in this many goes to the slower s
 // Jobs from big tiles are timed apart from small tiles' (a big tile pays the GPU's fixed cost once
 // for 16 small ones): the same kind of job, this bit set in its variant.
 constexpr uint64_t kBigBit = 1ull << 63;
+constexpr double kBigMargin = 2.5;  // how much faster per job the GPU must be to keep big tiles
 
 thread_local TileVerdict t_verdict;
 
@@ -64,7 +65,10 @@ bool bigOk(const char* name, uint64_t variant) {
     if (it == gRoutes.end()) return true;
     const Entry& e = it->second;
     if (e.gpuFails >= 2 && e.gpuFails * 4 > (int)e.jobs[1]) return false;
-    if (e.warm && e.samples[0] >= kProbes && e.samples[1] >= kProbes && e.rate[0] < e.rate[1]) return false;
+    // The GPU has to be clearly faster per job: a big tile runs on one thread, while in small tiles
+    // the CPU spreads the same work over every core (a 4090 blur was 1.7x faster per big tile on the
+    // GPU, and still 34% slower for the frame than small CPU tiles).
+    if (e.warm && e.samples[0] >= kProbes && e.samples[1] >= kProbes && e.rate[0] < e.rate[1] * kBigMargin) return false;
     return true;
 }
 
