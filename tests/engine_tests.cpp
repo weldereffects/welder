@@ -12822,6 +12822,60 @@ Connections:  {
                 CHECK(worst < 1e-5);
             }
     });
+    test("GPU big tiles: GPU nodes render in big tiles once their work goes to the GPU; same pixels as the CPU", [] {
+        if (!gpu::available() || gpu::tileSize() <= 256) {
+            std::printf("  (no GPU, or big tiles off: skipped)\n");
+            return;
+        }
+        auto c = comp(json::array({
+                          {{"name", "Plate"}, {"type", "Noise"}, {"params", {{"size", 30}}}},
+                          {{"name", "G"}, {"type", "Grade"}, {"inputs", {"Plate"}}, {"params", {{"multiply", 1.3}, {"gamma", 0.8}}}},
+                          {{"name", "B"}, {"type", "Blur"}, {"inputs", {"G"}}, {"params", {{"size", 9}}}},
+                          {{"name", "T"}, {"type", "Transform"}, {"inputs", {"B"}}, {"params", {{"rotate", 6.5}, {"scale", 1.05}}}},
+                          {{"name", "M"}, {"type", "Merge"}, {"inputs", {"G", "T"}}, {"params", {{"operation", "screen"}}}},
+                          {{"name", "Cpu"}, {"type", "Crop"}, {"inputs", {"M"}}},  // not a GPU node: small tiles
+                      }),
+                      2600, 1500);
+        const char* gpuNodes[] = {"G", "B", "T", "M"};
+        gpu::setRoute(gpu::RouteMode::Cpu);
+        ImagePtr ref = render(*c, "M");
+        {
+            Engine e;
+            for (auto nm : gpuNodes) CHECK(e.tileFor(c->find(nm), 1) == 256);  // CPU: the usual tiles
+        }
+        gpu::setRoute(gpu::RouteMode::Gpu);
+        render(*c, "M");  // small tiles, learning that the GPU takes these
+        Engine e;
+        for (auto nm : gpuNodes) {
+            CHECK(c->find(nm)->gpuTileState.load() == 2);
+            CHECK(e.tileFor(c->find(nm), 1) == gpu::tileSize());
+        }
+        const auto blurJobs = gpu::routedGpuJobs("blur"), mergeJobs = gpu::routedGpuJobs("Merge");
+        ImagePtr big = render(*c, "M");
+        const auto nBlur = gpu::routedGpuJobs("blur") - blurJobs, nMerge = gpu::routedGpuJobs("Merge") - mergeJobs;
+        double worst = 0;
+        for (size_t k = 0; k < ref->data.size(); ++k) worst = std::max(worst, (double)std::fabs(ref->data[k] - big->data[k]));
+        std::printf("  big tiles of %d: %llu blur and %llu merge GPU jobs for 2600x1500; max |cpu - gpu| %.2g\n", gpu::tileSize(),
+                    (unsigned long long)nBlur, (unsigned long long)nMerge, worst);
+        CHECK(nMerge >= 1 && nMerge <= 8);  // 3 x 2 big tiles (some threads may make a tile twice at most)
+        CHECK(nBlur >= 1 && nBlur <= 8);
+        CHECK(worst < 2e-3);
+        // a node downstream that asks in small tiles gets the same pixels out of the big ones
+        ImagePtr inv = render(*c, "Cpu");
+        double worstInv = 0;
+        for (int y = 0; y < 1500; y += 7)
+            for (int x = 0; x < 2600; x += 5) worstInv = std::max(worstInv, (double)std::fabs(px(inv, x, y, "R") - px(big, x, y, "R")));
+        CHECK(worstInv < 1e-5);
+        CHECK(c->find("Cpu")->gpuTileState.load() != 2);
+        // and back on the CPU: small tiles again at once
+        gpu::setRoute(gpu::RouteMode::Cpu);
+        for (auto nm : gpuNodes) CHECK(e.tileFor(c->find(nm), 1) == 256);
+        ImagePtr back = render(*c, "M");
+        double worstBack = 0;
+        for (size_t k = 0; k < ref->data.size(); ++k) worstBack = std::max(worstBack, (double)std::fabs(ref->data[k] - back->data[k]));
+        CHECK(worstBack == 0);
+        gpu::setRoute(gpu::RouteMode::Auto);
+    });
     std::printf("\n%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }
