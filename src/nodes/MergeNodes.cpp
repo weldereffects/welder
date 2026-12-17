@@ -184,11 +184,17 @@ public:
     }
 
     template <class Job>
-    static bool gpuMerge(Image& out, const std::vector<Job>& jobs, int op, int outA, bool alphaMasking, bool video,
-                         const std::vector<int>& rgbOut, size_t aFloats) {
+    // B: null when out already holds B's pixels, else B itself (same bounds and channels as out; it
+    // may still be on the GPU). A single A input may be on the GPU too. keep: the result stays there.
+    static bool gpuMerge(Image& out, const Image* B, const std::vector<Job>& jobs, int op, int outA, bool alphaMasking, bool video,
+                         const std::vector<int>& rgbOut, size_t aFloats, bool keep) {
         constexpr int kPrm = 72;  // ints per A input (merge_op.comp)
+        // one A on the GPU already: taken there; else every A's pixels in one buffer
+        const Image* A1 = jobs.size() == 1 && jobs[0].A->resident && !jobs[0].A->resident->onHost() ? jobs[0].A.get() : nullptr;
+        for (auto& j : jobs)
+            if (j.A.get() != A1) imageToHost(*j.A);
         std::vector<float> As;
-        As.reserve(aFloats);
+        if (!A1) As.reserve(aFloats);
         std::vector<int> prm(kPrm * jobs.size(), -1);
         std::vector<gpu::Dispatch> ds;
         struct Push {
@@ -211,7 +217,7 @@ public:
             if (video) flags = (k == 0 ? 1 : 0) | (k + 1 == jobs.size() ? 2 : 0) | 4;
             Push pc{count, out.nch(), j.A->nch(), (int)As.size(), (int)(kPrm * k), op, (int)j.pairs.size(), j.Aa, outA, alphaMasking ? 1 : 0,
                     j.aNone, flags, (int)std::min<size_t>(rgbOut.size(), 3), (int)std::min<size_t>(j.video.size(), 3)};
-            As.insert(As.end(), j.A->data.begin(), j.A->data.end());
+            if (!A1) As.insert(As.end(), j.A->data.begin(), j.A->data.end());
             gpu::Dispatch d;
             std::memcpy(d.push, &pc, sizeof pc);
             d.gx = std::min<uint32_t>(groups, 65535);
@@ -220,16 +226,25 @@ public:
         }
         if (count <= 0) return true;
         const size_t ob = out.data.size() * sizeof(float);
-        return gpu::runSequence("merge_op",
-                                {{out.data.data(), out.data.data(), ob}, {As.data(), nullptr, As.size() * sizeof(float)},
-                                 {prm.data(), nullptr, prm.size() * sizeof(int)}},
-                                ds);
+        gpu::Buffer bb{B ? B->data.data() : out.data.data(), out.data.data(), ob};
+        if (B && B->resident) bb.from = B->resident.get();
+        if (keep) bb.keep = &out.resident;
+        gpu::Buffer ab{As.data(), nullptr, As.size() * sizeof(float)};
+        if (A1) ab = {A1->data.data(), nullptr, A1->data.size() * sizeof(float), A1->resident.get()};
+        return gpu::runSequence("merge_op", {bb, ab, {prm.data(), nullptr, prm.size() * sizeof(int)}}, ds);
     }
 
     void render(RenderArgs& a, Image& out) override {
         const int op = mergeOpId(params.str("operation", "over"));
-        ImagePtr B = a.fetch(input(0), a.region);
-        out.copyFrom(*B);
+        // B (and a single A) may still be on the GPU, left there by GPU nodes before this one: a GPU
+        // merge takes them there, anything else brings them back first
+        ImagePtr B = a.fetchResident(input(0), a.region);
+        bool outFilled = false;  // out holds B's pixels (else the GPU merge takes B as it is)
+        auto fillOut = [&] {
+            if (outFilled) return;
+            out.copyFrom(*B);
+            outFilled = true;
+        };
 
         ChannelSet sel = parseChannels(params, "channels", "rgba", out.channels);
         int outA = out.ch("A");
@@ -252,7 +267,9 @@ public:
             return i;
         };
         const std::string aLayer = params.str("Achannels", "rgba"), bLayer = params.str("Bchannels", "rgba");
-        if ((bLayer != "rgba" && bLayer != "rgb" && !bLayer.empty()) || !bOff.empty())
+        const bool bRemap = (bLayer != "rgba" && bLayer != "rgb" && !bLayer.empty()) || !bOff.empty();
+        if (bRemap || B->bounds != out.bounds || B->channels != out.channels) fillOut();
+        if (bRemap)
             for (auto& c : sel) {
                 int oi = out.ch(c), bi = layerCh(*B, bLayer, c, bOff);
                 if (oi < 0 || c.find('.') != std::string::npos) continue;
@@ -280,9 +297,10 @@ public:
             std::vector<int> video;  // A's colour channels (video colorspace)
         };
         std::vector<AJob> jobs;
-        for (Node* an : aInputs()) {
+        const auto aIns = aInputs();
+        for (Node* an : aIns) {
             AJob j;
-            j.A = a.fetch(an, a.region);
+            j.A = aIns.size() == 1 ? a.fetchResident(an, a.region) : a.fetch(an, a.region);
             const Image& A = *j.A;
             if (video)
                 for (const char* ch : {"R", "G", "B"}) {
@@ -316,9 +334,15 @@ public:
         }
         std::optional<gpu::Routed> rt;
         if (fits) rt.emplace("Merge", (uint64_t)op * 4 + (video ? 2 : 0) + (jobs.size() > 1 ? 1 : 0), work);
-        if (rt && rt->gpu() && gpuMerge(out, jobs, op, outA, alphaMasking, video, rgbOut, aFloats)) {
+        MaskMix mm = MaskMix::setup(a, this, 2);
+        const bool inject = params.flag("inject", false) && mm.mask && out.ch("mask.a") >= 0;
+        // the result stays on the GPU for the next node, unless more is done to it here
+        const bool keep = !mm.active() && !inject && gpu::residentEnabled();
+        if (rt && rt->gpu() && gpuMerge(out, outFilled ? nullptr : B.get(), jobs, op, outA, alphaMasking, video, rgbOut, aFloats, keep)) {
             rt->done(true);
         } else {
+            fillOut();
+            for (auto& j : jobs) imageToHost(*j.A);
             if (video)
                 for (int y = out.bounds.y1; y < out.bounds.y2; ++y)
                     for (int x = out.bounds.x1; x < out.bounds.x2; ++x)
@@ -341,14 +365,14 @@ public:
             if (rt) rt->done(false);
         }
 
-        MaskMix mm = MaskMix::setup(a, this, 2);
-        if (params.flag("inject", false) && mm.mask && out.ch("mask.a") >= 0) {  // the mask, as given, into mask.a
+        if (inject) {  // the mask, as given, into mask.a
             const int mi = out.ch("mask.a");
             for (int y = out.bounds.y1; y < out.bounds.y2; ++y)
                 for (int x = out.bounds.x1; x < out.bounds.x2; ++x)
                     out.px(x, y)[mi] = mm.maskCh >= 0 && mm.mask->bounds.contains(x, y) ? mm.mask->at(x, y, mm.maskCh) : 0.0f;
         }
         if (!mm.active()) return;
+        imageToHost(*B);
         std::vector<int> idx;
         for (auto& c : sel)
             if (out.ch(c) >= 0) idx.push_back(out.ch(c));

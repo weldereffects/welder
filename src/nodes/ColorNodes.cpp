@@ -30,8 +30,8 @@ public:
     int maxInputs() const override { return 2; }
     std::string inputLabel(int i) const override { return i == 1 ? "mask" : ""; }
     void render(RenderArgs& a, Image& out) override {
-        ImagePtr src = a.fetch(input(0), a.region);
-        out.copyFrom(*src);
+        // (on the GPU still, when the node before this one left it there: the GPU job reads it there)
+        ImagePtr src = a.fetchResident(input(0), a.region);
         ChannelSet sel = parseChannels(params, "channels", defaultChannels(), out.channels);
         std::vector<int> idx, comps;
         for (auto& c : sel) {
@@ -55,15 +55,19 @@ public:
         const bool canGpu = idx.size() <= 16 && gpuOp(a, out, g);
         std::optional<gpu::Routed> rt;
         if (canGpu) rt.emplace(g.name, (uint64_t)g.op * 16 + g.variant, (size_t)out.bounds.area() * idx.size());
-        if (rt && rt->gpu() && runGpu(out, idx, comps, ua, invUp, g)) {
+        MaskMix mm = MaskMix::setup(a, this, 1);
+        // the result stays on the GPU for the next node, unless the mask mix needs it here
+        const bool keep = !mm.active() && gpu::residentEnabled();
+        if (rt && rt->gpu() && runGpu(out, *src, idx, comps, ua, invUp, g, keep)) {
             rt->done(true);
         } else {
+            out.copyFrom(*src);
             cpuApply(a, out, *src, idx, comps, ua, invUp, uidx, up);
             if (rt) rt->done(false);
         }
 
-        MaskMix mm = MaskMix::setup(a, this, 1);
         if (!mm.active()) return;
+        imageToHost(*src);
         for (int y = out.bounds.y1; y < out.bounds.y2; ++y)
             for (int x = out.bounds.x1; x < out.bounds.x2; ++x) {
                 float w = mm.weight(x, y);
@@ -86,7 +90,9 @@ protected:
     // False: this one stays on the CPU.
     virtual bool gpuOp(RenderArgs&, const Image&, GpuOp&) { return false; }
 
-    static bool runGpu(Image& out, const std::vector<int>& idx, const std::vector<int>& comps, int ua, bool invUp, const GpuOp& g) {
+    // src: the input (it may still be on the GPU). keep: leave the result there (out.resident).
+    static bool runGpu(Image& out, const Image& src, const std::vector<int>& idx, const std::vector<int>& comps, int ua, bool invUp,
+                       const GpuOp& g, bool keep) {
         float prm[32 + 64] = {};
         for (size_t k = 0; k < idx.size(); ++k) {
             prm[k] = (float)idx[k];
@@ -104,7 +110,13 @@ protected:
         d.gx = std::min<uint32_t>(groups, 65535);
         d.gy = (groups + d.gx - 1) / d.gx;
         const size_t bytes = out.data.size() * sizeof(float);
-        return gpu::runSequence("pixel_op", {{out.data.data(), out.data.data(), bytes}, {prm, nullptr, sizeof prm}}, {d});
+        // the input as it is when it matches (taken on the GPU if it's there), else its channels copied in here
+        const bool direct = src.bounds == out.bounds && src.channels == out.channels;
+        if (!direct) out.copyFrom(src);
+        gpu::Buffer px{direct ? src.data.data() : out.data.data(), out.data.data(), bytes};
+        if (direct && src.resident) px.from = src.resident.get();
+        if (keep) px.keep = &out.resident;
+        return gpu::runSequence("pixel_op", {px, {prm, nullptr, sizeof prm}}, {d});
     }
 
     void cpuApply(RenderArgs& a, Image& out, const Image& srcImg, const std::vector<int>& idx, const std::vector<int>& comps, int ua,

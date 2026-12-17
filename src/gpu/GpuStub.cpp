@@ -12,3 +12,13 @@ bool run(const char*, const std::vector<In>&, const std::vector<Out>&, const voi
 bool runSequence(const char*, const std::vector<Buffer>&, const std::vector<Dispatch>&) { return false; }
 Stats stats() { return {}; }
 }  // namespace strata::gpu
+namespace strata::gpu {
+Resident::~Resident() {}
+bool Resident::host() { return true; }
+bool Resident::onHost() const { return true; }
+void Resident::detach() {}
+bool residentEnabled() { return false; }
+void setResident(bool) {}
+std::string transferSummary() { return {}; }
+size_t setBudget(size_t) { return 0; }
+}  // namespace strata::gpu

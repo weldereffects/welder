@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <algorithm>
 #include <cstring>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -143,10 +144,29 @@ struct Device {
     std::map<std::string, Pipe> pipes;
     std::mutex pipesM;
     std::vector<std::unique_ptr<Slot>> slots;
-    size_t budget = size_t(1) << 30;  // GPU memory the slots may hold together (set from the card)
+    std::atomic<size_t> budget{size_t(1) << 30};  // GPU memory the slots may hold together (set from the card)
     std::mutex slotM;
     std::condition_variable slotCv;
+    // GPU-resident frames: their buffers, the oldest last; device buffers let go, for reuse
+    std::mutex resM;
+    std::list<Resident*> residents;
+    size_t residentBytes = 0;
+    std::multimap<size_t, Buf> freeBufs;  // by capacity (guarded by resM)
+    size_t freeBytes = 0;
 };
+
+}  // namespace
+
+struct Resident::Impl {
+    Buf buf;                // on the card (empty once spilled)
+    void* host = nullptr;   // where its pixels go on the CPU (null: the image is gone)
+    bool onHost = false;
+    int inUse = 0;          // jobs reading it right now (it can't be spilled meanwhile)
+    std::mutex m;
+    std::list<Resident*>::iterator pos;
+};
+
+namespace {
 
 Device& dev() {
     static Device* d = new Device();  // never destroyed: the driver may be unloaded first at exit
@@ -154,6 +174,7 @@ Device& dev() {
 }
 std::mutex gInitM;
 std::atomic<bool> gEnabled{true};
+std::atomic<uint64_t> gUp{0}, gDown{0}, gSpills{0};
 std::atomic<uint64_t> gRuns{0}, gFails{0};
 
 void* loadVulkan() {
@@ -225,19 +246,48 @@ void freeBuffer(Device& d, Buf& b) {
 }
 
 // Grow buffer i of the slot to hold `bytes` (rounded up, so sizes settle quickly).
+Buf takeFree(Device& d, size_t cap) {
+    std::lock_guard<std::mutex> l(d.resM);
+    auto it = d.freeBufs.find(cap);
+    if (it == d.freeBufs.end()) return Buf();
+    Buf b = it->second;
+    d.freeBufs.erase(it);
+    d.freeBytes -= b.cap;
+    return b;
+}
+
+// A resident's buffer, for the next job that needs one that size (a few kept; the rest freed).
+void giveFree(Device& d, Buf& b) {
+    if (!b.buf) return;
+    {
+        std::lock_guard<std::mutex> l(d.resM);
+        if (d.freeBytes + b.cap <= d.budget / 4) {
+            d.freeBufs.emplace(b.cap, b);
+            d.freeBytes += b.cap;
+            b = Buf();
+            return;
+        }
+    }
+    freeBuffer(d, b);
+}
+
 void ensure(Device& d, Slot& s, size_t i, size_t bytes) {
     if (s.dev.size() <= i) {
         s.dev.resize(i + 1);
         s.stage.resize(i + 1);
     }
     bytes = std::max<size_t>(bytes, 256);
-    if (s.dev[i].cap >= bytes) return;
     size_t cap = 1;
     while (cap < bytes) cap <<= 1;
-    freeBuffer(d, s.dev[i]);
-    freeBuffer(d, s.stage[i]);
-    makeBuffer(d, s.dev[i], cap, false);
-    makeBuffer(d, s.stage[i], cap, true);
+    if (s.dev[i].cap < bytes) {  // (a resident took it, or too small)
+        freeBuffer(d, s.dev[i]);
+        s.dev[i] = takeFree(d, cap);
+        if (!s.dev[i].buf) makeBuffer(d, s.dev[i], cap, false);
+    }
+    if (s.stage[i].cap < bytes) {
+        freeBuffer(d, s.stage[i]);
+        makeBuffer(d, s.stage[i], cap, true);
+    }
 }
 
 bool setup(Device& d) {
@@ -458,6 +508,133 @@ Pipe& pipeline(Device& d, const char* name, uint32_t bindings, uint32_t pushByte
     return d.pipes.emplace(name, p).first->second;
 }
 
+// A job slot for the length of a job.
+struct SlotLease {
+    Device& d;
+    Slot* s = nullptr;
+    explicit SlotLease(Device& dd) : d(dd) {
+        std::unique_lock<std::mutex> l(d.slotM);
+        d.slotCv.wait(l, [&] {
+            for (auto& x : d.slots)
+                if (!x->busy) return true;
+            return false;
+        });
+        for (auto& x : d.slots)
+            if (!x->busy) {
+                s = x.get();
+                s->busy = true;
+                break;
+            }
+    }
+    ~SlotLease() {
+        {
+            std::lock_guard<std::mutex> l(d.slotM);
+            s->busy = false;
+        }
+        d.slotCv.notify_one();
+    }
+};
+
+// Copy a buffer on the card to the CPU (a resident's pixels): through a slot's staging buffer.
+bool readBack(Device& d, const Buf& src, void* dst, size_t bytes) {
+    if (!src.buf || !dst || !bytes) return false;
+    SlotLease lease(d);
+    Slot* s = lease.s;
+    try {
+        if (s->stage.empty()) {
+            s->dev.resize(1);
+            s->stage.resize(1);
+        }
+        if (s->stage[0].cap < bytes) {
+            size_t cap = 1;
+            while (cap < bytes) cap <<= 1;
+            std::lock_guard<std::mutex> l(d.slotM);
+            freeBuffer(d, s->stage[0]);
+            makeBuffer(d, s->stage[0], cap, true);
+            s->bytes = 0;
+            for (auto& b : s->dev) s->bytes += b.cap;
+        }
+        VkCommandBuffer c = s->cmd;
+        check(vkResetCommandBuffer(c, 0), "vkResetCommandBuffer");
+        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        check(vkBeginCommandBuffer(c, &bi), "vkBeginCommandBuffer");
+        VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb,
+                             0, nullptr, 0, nullptr);
+        VkBufferCopy cp{0, 0, bytes};
+        vkCmdCopyBuffer(c, src.buf, s->stage[0].buf, 1, &cp);
+        mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+        check(vkEndCommandBuffer(c), "vkEndCommandBuffer");
+        check(vkResetFences(d.device, 1, &s->fence), "vkResetFences");
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &c;
+        {
+            std::lock_guard<std::mutex> l(d.queueM);
+            check(vkQueueSubmit(d.queue, 1, &si, s->fence), "vkQueueSubmit");
+        }
+        check(vkWaitForFences(d.device, 1, &s->fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
+        if (!s->stage[0].coherent) {
+            VkMappedMemoryRange mr{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
+            mr.memory = s->stage[0].mem;
+            mr.size = VK_WHOLE_SIZE;
+            vkInvalidateMappedMemoryRanges(d.device, 1, &mr);
+        }
+        std::memcpy(dst, s->stage[0].map, bytes);
+        gDown += bytes;
+        return true;
+    } catch (const std::exception& e) {
+        static std::atomic<int> told{0};
+        if (told++ < 3) std::fprintf(stderr, "GPU: reading a frame back failed: %s\n", e.what());
+        return false;
+    }
+}
+
+std::atomic<bool> gResidentOn = [] {
+    const char* e = std::getenv("STRATA_GPU_RESIDENT");
+    return !(e && (std::string(e) == "0" || std::string(e) == "off"));
+}();
+
+// Too many frames held on the card: the oldest go back to the CPU (spilled) and free their memory.
+void spillResidents(Device& d) {
+    for (int guard = 0; guard < 1024; ++guard) {
+        Resident* victim = nullptr;
+        std::unique_lock<std::mutex> rl;  // the victim's lock, from choosing it to letting it go
+        {
+            std::lock_guard<std::mutex> l(d.resM);
+            if (d.residentBytes <= d.budget) return;
+            for (auto it = d.residents.rbegin(); it != d.residents.rend(); ++it) {
+                std::unique_lock<std::mutex> tl((*it)->impl->m, std::try_to_lock);
+                if (tl && (*it)->impl->inUse == 0) {
+                    victim = *it;
+                    rl = std::move(tl);
+                    break;
+                }
+            }
+            if (!victim) return;
+            d.residents.erase(victim->impl->pos);
+            d.residentBytes -= victim->impl->buf.cap;
+            victim->impl->pos = d.residents.end();
+        }
+        Resident::Impl& r = *victim->impl;
+        if (!r.onHost && r.host && r.buf.buf) r.onHost = readBack(d, r.buf, r.host, victim->bytes_);
+        if (!r.onHost && r.host) {  // couldn't read it back: keep it on the card
+            std::lock_guard<std::mutex> l(d.resM);
+            d.residents.push_back(victim);
+            r.pos = std::prev(d.residents.end());
+            d.residentBytes += r.buf.cap;
+            return;
+        }
+        ++gSpills;
+        giveFree(d, r.buf);
+    }
+}
+
 }  // namespace
 
 bool available() { return ready() != nullptr; }
@@ -476,7 +653,79 @@ void setEnabled(bool on) { gEnabled = on; }
 bool enabled() { return gEnabled; }
 bool built() { return true; }
 
-Stats stats() { return {gRuns.load(), gFails.load()}; }
+Stats stats() {
+    Stats st;
+    st.runs = gRuns.load();
+    st.failures = gFails.load();
+    st.uploadBytes = gUp.load();
+    st.downloadBytes = gDown.load();
+    st.spills = gSpills.load();
+    if (Device* dp = ready()) {
+        std::lock_guard<std::mutex> l(dp->resM);
+        st.residents = dp->residents.size();
+        st.residentBytes = dp->residentBytes;
+    }
+    return st;
+}
+
+bool residentEnabled() { return gResidentOn && available(); }
+std::string transferSummary() {
+    const Stats st = stats();
+    char b[256];
+    std::snprintf(b, sizeof b, "%llu frames kept on the card (%llu MB), %llu sent back to make room; %llu MB up, %llu MB down so far%s",
+                  (unsigned long long)st.residents, (unsigned long long)(st.residentBytes >> 20), (unsigned long long)st.spills,
+                  (unsigned long long)(st.uploadBytes >> 20), (unsigned long long)(st.downloadBytes >> 20),
+                  gResidentOn ? "" : " (keeping frames on the card is off)");
+    return b;
+}
+void setResident(bool on) { gResidentOn = on; }
+size_t setBudget(size_t bytes) {
+    Device* d = ready();
+    if (!d) return 0;
+    const size_t was = d->budget.exchange(bytes);
+    spillResidents(*d);
+    return was;
+}
+
+Resident::~Resident() {
+    if (!impl) return;
+    Device& d = dev();
+    {
+        std::lock_guard<std::mutex> l(d.resM);
+        if (impl->pos != d.residents.end() && impl->buf.buf) {
+            d.residents.erase(impl->pos);
+            d.residentBytes -= impl->buf.cap;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> l(impl->m);  // (a spill in progress finishes first)
+    }
+    giveFree(d, impl->buf);
+    delete impl;
+}
+
+bool Resident::host() {
+    if (!impl) return true;
+    std::lock_guard<std::mutex> l(impl->m);
+    if (impl->onHost) return true;
+    if (!impl->host || !impl->buf.buf) return false;
+    Device* dp = ready();
+    if (!dp) return false;
+    impl->onHost = readBack(*dp, impl->buf, impl->host, bytes_);
+    return impl->onHost;
+}
+
+bool Resident::onHost() const {
+    if (!impl) return true;
+    std::lock_guard<std::mutex> l(impl->m);
+    return impl->onHost;
+}
+
+void Resident::detach() {
+    if (!impl) return;
+    std::lock_guard<std::mutex> l(impl->m);
+    impl->host = nullptr;
+}
 
 bool run(const char* kernel, const std::vector<In>& in, const std::vector<Out>& out, const void* push, size_t pushBytes,
          uint32_t gx, uint32_t gy, uint32_t gz) {
@@ -499,34 +748,44 @@ bool runSequence(const char* kernel, const std::vector<Buffer>& bufs, const std:
         if (x.gx == 0 || x.gy == 0 || x.gz == 0 || x.gx > d.maxGroupsX || x.gy > d.maxGroupsY) return false;
     for (auto& b : bufs)
         if (b.bytes > d.maxBuffer) return false;  // more than the card can bind at once: the CPU does it
-    // a free slot
-    Slot* s = nullptr;
-    {
-        std::unique_lock<std::mutex> l(d.slotM);
-        d.slotCv.wait(l, [&] {
-            for (auto& x : d.slots)
-                if (!x->busy) return true;
-            return false;
-        });
-        for (auto& x : d.slots)
-            if (!x->busy) {
-                s = x.get();
-                s->busy = true;
-                break;
-            }
-    }
-    struct Release {
-        Device& d;
-        Slot* s;
-        ~Release() {
-            {
-                std::lock_guard<std::mutex> l(d.slotM);
-                s->busy = false;
-            }
-            d.slotCv.notify_one();
-        }
-    } release{d, s};
     const uint32_t nb = (uint32_t)bufs.size();
+    // the residents this job reads on the card (held: they can't be spilled meanwhile)
+    std::vector<Resident::Impl*> from(nb, nullptr);
+    bool keeps = false;
+    for (size_t i = 0; i < nb; ++i) {
+        keeps |= bufs[i].keep != nullptr;
+        if (bufs[i].from && bufs[i].from->impl) {
+            Resident::Impl* r = bufs[i].from->impl;
+            std::lock_guard<std::mutex> l(r->m);
+            if (r->buf.buf) {
+                r->inUse++;
+                from[i] = r;
+            }
+        }
+        if (bufs[i].from && !from[i] && !bufs[i].in && bufs[i].bytes) {  // spilled, and no CPU copy given
+            for (auto* r : from)
+                if (r) {
+                    std::lock_guard<std::mutex> l(r->m);
+                    r->inUse--;
+                }
+            return false;
+        }
+    }
+    struct Unhold {
+        Device& d;
+        std::vector<Resident::Impl*>& from;
+        bool keeps;
+        ~Unhold() {
+            for (auto* r : from)
+                if (r) {
+                    std::lock_guard<std::mutex> l(r->m);
+                    r->inUse--;
+                }
+            if (keeps) spillResidents(d);  // (after the slot is free: a spill reads back through one)
+        }
+    } unhold{d, from, keeps};
+    SlotLease lease(d);
+    Slot* s = lease.s;
     std::vector<size_t> sizes(nb);
     for (size_t i = 0; i < nb; ++i) sizes[i] = bufs[i].bytes;
     // stay within the GPU memory budget: free idle slots' buffers, or leave this job to the CPU
@@ -562,7 +821,7 @@ bool runSequence(const char* kernel, const std::vector<Buffer>& bufs, const std:
         if (total() > d.budget) {  // too big for now (or at all): the CPU does it
             static std::atomic<int> told{0};
             if (told++ == 0)
-                std::fprintf(stderr, "GPU: a job needs more than the %zu MB GPU budget: the CPU takes it\n", d.budget >> 20);
+                std::fprintf(stderr, "GPU: a job needs more than the %zu MB GPU budget: the CPU takes it\n", d.budget.load() >> 20);
             if (want > d.budget) {  // never fits: drop this slot's buffers too
                 for (auto& b : s->dev) freeBuffer(d, b);
                 for (auto& b : s->stage) freeBuffer(d, b);
@@ -580,8 +839,9 @@ bool runSequence(const char* kernel, const std::vector<Buffer>& bufs, const std:
         for (uint32_t i = 0; i < nb; ++i) ensure(d, *s, i, sizes[i]);
         // inputs into their staging buffers
         for (size_t i = 0; i < nb; ++i) {
-            if (!bufs[i].in) continue;
+            if (!bufs[i].in || from[i]) continue;
             if (bufs[i].bytes) std::memcpy(s->stage[i].map, bufs[i].in, bufs[i].bytes);
+            gUp += bufs[i].bytes;
             if (!s->stage[i].coherent) {
                 VkMappedMemoryRange mr{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
                 mr.memory = s->stage[i].mem;
@@ -615,11 +875,22 @@ bool runSequence(const char* kernel, const std::vector<Buffer>& bufs, const std:
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         check(vkBeginCommandBuffer(c, &bi), "vkBeginCommandBuffer");
-        for (size_t i = 0; i < nb; ++i)
-            if (bufs[i].in && bufs[i].bytes) {
+        {  // what earlier jobs wrote (residents read here) is complete before it's copied
+            VkMemoryBarrier pre{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+            pre.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+            pre.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+            vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                                 1, &pre, 0, nullptr, 0, nullptr);
+        }
+        for (size_t i = 0; i < nb; ++i) {
+            if (from[i] && bufs[i].bytes) {  // on the card: a copy there, nothing over the bus
+                VkBufferCopy cp{0, 0, std::min(bufs[i].bytes, bufs[i].from->bytes_)};
+                vkCmdCopyBuffer(c, from[i]->buf.buf, s->dev[i].buf, 1, &cp);
+            } else if (bufs[i].in && bufs[i].bytes) {
                 VkBufferCopy cp{0, 0, bufs[i].bytes};
                 vkCmdCopyBuffer(c, s->stage[i].buf, s->dev[i].buf, 1, &cp);
             }
+        }
         VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
         mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
@@ -641,7 +912,7 @@ bool runSequence(const char* kernel, const std::vector<Buffer>& bufs, const std:
         mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
         vkCmdPipelineBarrier(c, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
         for (size_t i = 0; i < nb; ++i)
-            if (bufs[i].out && bufs[i].bytes) {
+            if (bufs[i].out && bufs[i].bytes && !bufs[i].keep) {
                 VkBufferCopy cp{0, 0, bufs[i].bytes};
                 vkCmdCopyBuffer(c, s->dev[i].buf, s->stage[i].buf, 1, &cp);
             }
@@ -659,7 +930,8 @@ bool runSequence(const char* kernel, const std::vector<Buffer>& bufs, const std:
         }
         check(vkWaitForFences(d.device, 1, &s->fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
         for (size_t i = 0; i < nb; ++i) {
-            if (!bufs[i].out) continue;
+            if (!bufs[i].out || bufs[i].keep) continue;
+            gDown += bufs[i].bytes;
             Buf& sb = s->stage[i];
             if (!sb.coherent) {
                 VkMappedMemoryRange mr{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
@@ -668,6 +940,28 @@ bool runSequence(const char* kernel, const std::vector<Buffer>& bufs, const std:
                 vkInvalidateMappedMemoryRanges(d.device, 1, &mr);
             }
             if (bufs[i].bytes) std::memcpy(bufs[i].out, sb.map, bufs[i].bytes);
+        }
+        // results that stay on the card: the slot's buffer becomes the resident's (the slot gets
+        // another for its next job)
+        for (size_t i = 0; i < nb; ++i) {
+            if (!bufs[i].keep) continue;
+            auto res = std::make_shared<Resident>();
+            res->impl = new Resident::Impl();
+            res->bytes_ = bufs[i].bytes;
+            res->impl->host = bufs[i].out;
+            {
+                std::lock_guard<std::mutex> l(d.slotM);
+                res->impl->buf = s->dev[i];
+                s->dev[i] = Buf();
+                s->bytes -= std::min(s->bytes, res->impl->buf.cap);
+            }
+            {
+                std::lock_guard<std::mutex> l(d.resM);
+                d.residents.push_front(res.get());
+                res->impl->pos = d.residents.begin();
+                d.residentBytes += res->impl->buf.cap;
+            }
+            *bufs[i].keep = std::move(res);
         }
         ++gRuns;
         return true;

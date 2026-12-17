@@ -57,17 +57,55 @@ inline ChannelSet unionChannels(const ChannelSet& a, const ChannelSet& b) {
     return r;
 }
 
+namespace gpu {
+class Resident;
+}
+class Image;
+// GPU-resident images (gpu/Gpu.h): bring the pixels to the CPU copy (`data`) if they're still only on
+// the GPU. Throws RenderError when the GPU can't give them back.
+void imageToHost(const Image& img);
+
 // Float32, interleaved, 32-bit linear image covering `bounds`.
 class Image {
 public:
     Box bounds;
     ChannelSet channels;
     std::vector<float> data;
+    // Set when the pixels were made on the GPU and stay there (gpu/Gpu.h, Resident): `data` is filled
+    // when the CPU asks (imageToHost; copyFrom and the engine's fetch do it). Only GPU nodes that
+    // fetch with RenderArgs::fetchResident ever see an image whose `data` isn't filled yet.
+    std::shared_ptr<gpu::Resident> resident;
 
     Image() = default;
     Image(const Box& b, ChannelSet cs) : bounds(b), channels(std::move(cs)) {
         data.assign((size_t)bounds.area() * channels.size(), 0.0f);
     }
+    // A copy is a CPU image (the pixels brought back first).
+    Image(const Image& o) : bounds(o.bounds), channels(o.channels) {
+        if (o.resident) imageToHost(o);
+        data = o.data;
+    }
+    Image& operator=(const Image& o) {
+        if (this == &o) return *this;
+        if (o.resident) imageToHost(o);
+        dropResident();
+        bounds = o.bounds;
+        channels = o.channels;
+        data = o.data;
+        return *this;
+    }
+    Image(Image&& o) noexcept = default;  // (the vector's memory moves with it: the resident's CPU copy stays valid)
+    Image& operator=(Image&& o) noexcept {
+        dropResident();
+        bounds = std::move(o.bounds);
+        channels = std::move(o.channels);
+        data = std::move(o.data);
+        resident = std::move(o.resident);
+        return *this;
+    }
+    ~Image() { dropResident(); }
+    // Forget the GPU copy (the CPU copy is about to change, or the image is going).
+    void dropResident();
 
     int nch() const { return (int)channels.size(); }
     int ch(const std::string& name) const { return channelIndex(channels, name); }
@@ -90,6 +128,7 @@ public:
 
     // Copy the overlapping region of `src` into this image, matching channels by name.
     void copyFrom(const Image& src) {
+        if (src.resident) imageToHost(src);
         Box r = bounds.intersect(src.bounds);
         if (r.empty()) return;
         const size_t dn = channels.size(), sn = src.channels.size();
