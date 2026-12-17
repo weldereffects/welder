@@ -156,6 +156,9 @@ public:
     // A new tile cache budget (evicting down to it), e.g. after running short of memory.
     void setCacheBudget(size_t bytes);
     int tileSize() const { return tile_; }
+    // The tile size n renders in: tileSize(), or a big tile (gpu::tileSize, a multiple of tileSize())
+    // for a node whose work goes to the GPU (Node::gpuTileCandidate).
+    int tileFor(Node* n, double frame);
     bool finalRender() const { return finalRender_; }
 
 private:
@@ -171,8 +174,14 @@ private:
     std::unordered_map<TileCache::Key, DeepEntry, TileCache::KeyHash> deepCache_;
     size_t deepBytes_ = 0;
 
-    // wait = false: nullptr when another thread is rendering the tile right now
-    ImagePtr tile(Node* n, double frame, uint64_t h, int tx, int ty, const Box& dodBox, bool wait = true);
+    // wait = false: nullptr when another thread is rendering the tile right now. ts: the node's tile
+    // size (tileFor), h: its hash (tileKey puts the size in).
+    ImagePtr tile(Node* n, double frame, uint64_t h, int tx, int ty, const Box& dodBox, bool wait, int ts);
+    uint64_t tileKey(uint64_t h, int ts) const { return ts == tile_ ? h : hashCombine(h, 0xb16'0000ULL + (uint64_t)ts); }
+    // Before a big tile renders: its inputs' tiles, on helper threads (one thread would otherwise
+    // render them one after another while the threads that want the big tile wait for it).
+    void prefetchInputs(Node* n, double frame, const Box& region);
+    ImagePtr fromOtherGrid(Node* n, uint64_t h, int tx, int ty, const Box& dodBox, int ts);
 
     TileCache cache_;
     std::atomic<bool> profile_{false};

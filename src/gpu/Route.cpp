@@ -33,6 +33,7 @@ struct Entry {
     uint64_t calls = 0, jobs[2] = {0, 0};
     double work = 0;          // elements per job, averaged (for the summary)
     int probing[2] = {0, 0};  // timed first jobs still running on each side (one at a time)
+    int gpuFails = 0;         // GPU calls that failed (the job fell back to the CPU)
 };
 
 std::mutex gM;
@@ -41,14 +42,58 @@ std::map<std::pair<std::string, uint64_t>, Entry> gRoutes;
 constexpr size_t kMinWork = 4096;  // smaller jobs: always the CPU
 constexpr int kProbes = 2;         // timed jobs on each side before choosing
 constexpr uint64_t kRecheck = 32;  // then one in this many goes to the slower side
+// Jobs from big tiles are timed apart from small tiles' (a big tile pays the GPU's fixed cost once
+// for 16 small ones): the same kind of job, this bit set in its variant.
+constexpr uint64_t kBigBit = 1ull << 63;
+constexpr double kBigMargin = 2.5;  // how much faster per job the GPU must be to keep big tiles
+
+thread_local TileVerdict t_verdict;
+
+int tileFromEnv() {
+    if (const char* e = std::getenv("STRATA_GPU_TILE")) return std::max(0, std::atoi(e));
+    return 1024;
+}
+const int gTile = tileFromEnv();
+
+// Should this kind of job get big tiles? (With gM held.) Not when the CPU was faster for it in big
+// tiles, nor when the GPU keeps failing it (a job too big for the GPU memory budget, say).
+bool bigOk(const char* name, uint64_t variant) {
+    const RouteMode m = route();
+    if (m == RouteMode::Cpu || gTile <= 0 || !available()) return false;
+    if (m == RouteMode::Gpu) return true;
+    auto it = gRoutes.find({name, variant | kBigBit});
+    if (it == gRoutes.end()) return true;
+    const Entry& e = it->second;
+    if (e.gpuFails >= 2 && e.gpuFails * 4 > (int)e.jobs[1]) return false;
+    // The GPU has to be clearly faster per job: a big tile runs on one thread, while in small tiles
+    // the CPU spreads the same work over every core (a 4090 blur was 1.7x faster per big tile on the
+    // GPU, and still 34% slower for the frame than small CPU tiles).
+    if (e.warm && e.samples[0] >= kProbes && e.samples[1] >= kProbes && e.rate[0] < e.rate[1] * kBigMargin) return false;
+    return true;
+}
 
 }  // namespace
 
 void setRoute(RouteMode m) { gMode = (int)m; }
 RouteMode route() { return (RouteMode)gMode.load(); }
 
+int tileSize() {
+    if (gTile <= 0 || route() == RouteMode::Cpu || !available()) return 0;
+    return gTile;
+}
+
+TileVerdict& tileVerdict() { return t_verdict; }
+
 Routed::Routed(const char* name, uint64_t variant, size_t work) : name_(name), variant_(variant), work_(work) {
     t0_ = now();
+    if (t_verdict.bigTile) variant_ |= kBigBit;
+    variant = variant_;
+    if (!t_verdict.routed) {  // the tile's first routed job speaks for the tile
+        t_verdict.routed = true;
+        verdict_ = true;
+        std::lock_guard<std::mutex> l(gM);
+        t_verdict.big = bigOk(name, variant & ~kBigBit);
+    }
     const RouteMode m = route();
     if (m == RouteMode::Cpu || !available()) return;
     if (m == RouteMode::Gpu) {
@@ -99,6 +144,10 @@ void Routed::done(bool onGpu) {
         probe_ = false;
     }
     const int side = onGpu ? 1 : 0;
+    if (gpu_ && !onGpu) {
+        e.gpuFails++;
+        if (verdict_ && (variant_ & kBigBit)) t_verdict.big = false;  // too much for the GPU: small tiles again
+    }
     e.jobs[side]++;
     e.work += ((double)work_ - e.work) / (double)(e.jobs[0] + e.jobs[1]);
     if (!onGpu && gpu_) return;  // a GPU failure fell back: not a fair CPU time
@@ -118,12 +167,15 @@ std::vector<std::string> routeSummary() {
         if (e.jobs[0] + e.jobs[1] == 0) continue;
         char b[256];
         auto ms = [&](int s) { return e.rate[s] * e.work * 1e3; };
+        const bool bigT = (key.second & kBigBit) != 0;
+        const std::string nm = key.first + (bigT ? " (big tiles)" : "");
+        const unsigned long long var = (unsigned long long)(key.second & ~kBigBit);
         if (e.samples[0] && e.samples[1])
-            std::snprintf(b, sizeof b, "%s/%llu: GPU %.2f ms, CPU %.2f ms a job (GPU %.1fx); %llu on the GPU, %llu on the CPU", key.first.c_str(),
-                          (unsigned long long)key.second, ms(1), ms(0), e.rate[1] > 0 ? e.rate[0] / e.rate[1] : 0.0,
+            std::snprintf(b, sizeof b, "%s/%llu: GPU %.2f ms, CPU %.2f ms a job (GPU %.1fx); %llu on the GPU, %llu on the CPU", nm.c_str(),
+                          var, ms(1), ms(0), e.rate[1] > 0 ? e.rate[0] / e.rate[1] : 0.0,
                           (unsigned long long)e.jobs[1], (unsigned long long)e.jobs[0]);
         else
-            std::snprintf(b, sizeof b, "%s/%llu: %llu on the GPU, %llu on the CPU", key.first.c_str(), (unsigned long long)key.second,
+            std::snprintf(b, sizeof b, "%s/%llu: %llu on the GPU, %llu on the CPU", nm.c_str(), var,
                           (unsigned long long)e.jobs[1], (unsigned long long)e.jobs[0]);
         r.push_back(b);
     }

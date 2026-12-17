@@ -96,12 +96,30 @@ private:
     size_t work_;
     bool gpu_ = false;
     bool probe_ = false;  // one of the first timed jobs (only one runs at a time on each side)
+    bool verdict_ = false;  // this job decided the tile's TileVerdict
     double t0_ = 0;
 };
 
 // What the router has learnt: one line per kind of job, e.g. "grade/1: GPU 0.21 ms, CPU 2.3 ms
 // a tile (GPU 11x), 412 jobs on the GPU, 3 on the CPU". For the Performance panel and gpu-bench.
 std::vector<std::string> routeSummary();
+
+// Big tiles for GPU nodes. Every GPU job pays a fixed cost (a submission, a wait, the copies), so
+// 256-px tiles left a 4090 spending 90-140 ms a node on that and under 1 ms on the maths. A node that
+// sends its work to the GPU renders in tiles this size instead (core/Engine: Engine::tileFor), and
+// goes back to the usual size when its work stays on the CPU. STRATA_GPU_TILE=<px> sets it (default
+// 1024; 0 = off). 0 when there's no GPU or routing is forced to the CPU.
+int tileSize();
+// What the router said about the first job of the tile this thread is rendering: whether there was
+// a routed job at all, and whether that kind of job should get big tiles (it isn't known to be
+// faster on the CPU at that size, and the GPU hasn't been failing it). The engine resets it before
+// a tile renders and reads it after (one per thread; a tile rendered inside another keeps its own).
+struct TileVerdict {
+    bool bigTile = false;  // set by the engine: the tile is a big one (its jobs are timed apart from small tiles')
+    bool routed = false;
+    bool big = false;
+};
+TileVerdict& tileVerdict();
 void resetRoutes();
 // Jobs of this kind that ran on the GPU so far (tests).
 uint64_t routedGpuJobs(const std::string& name);

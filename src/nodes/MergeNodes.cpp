@@ -113,6 +113,7 @@ void mergeDispatch(int op, Image& out, const Image& A, const std::vector<std::pa
 
 class MergeNode : public Node {
 public:
+    bool gpuTileCandidate() const override { return true; }  // big tiles while the GPU takes its work
     // B, A, mask, then one free A-n slot after the last connected A.
     int maxInputs() const override {
         int n = input(1) ? 4 : 3;

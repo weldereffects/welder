@@ -220,6 +220,7 @@ bool gpuWarpBlur(const Image& src, const std::vector<Mat3>& invs, const Filter& 
 // skipped. STRATA_NO_CONCAT=1 turns it off (for comparisons).
 class MatrixNode : public Node {
 public:
+    bool gpuTileCandidate() const override { return true; }  // big tiles while the GPU takes its work
     virtual Mat3 matrix(Engine& e, double frame) = 0;
     // The matrices to average (motion blur: several across the shutter).
     virtual std::vector<Mat3> matrices(Engine& e, double frame) { return {matrix(e, frame)}; }
