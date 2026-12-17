@@ -1,5 +1,6 @@
 #include "GpuBench.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -40,7 +41,8 @@ GpuBenchResult runGpuBench(const GpuBenchOptions& o) {
     {
         char b[512];
         const int threads = o.engine.threads > 0 ? o.engine.threads : (int)std::thread::hardware_concurrency();
-        std::snprintf(b, sizeof b, "GPU: %s\n%dx%d, RGBA float, tiles of %d, %d threads", gpu::status().c_str(), W, H, o.engine.tileSize, threads);
+        std::snprintf(b, sizeof b, "GPU: %s\n%dx%d, RGBA float, tiles of %d (GPU nodes: %d), %d threads", gpu::status().c_str(), W, H,
+                      o.engine.tileSize, std::max(o.engine.tileSize, gpu::tileSize()), threads);
         res.header = b;
     }
     json tx = json::object();

@@ -26,6 +26,7 @@ inline int comp4(const std::string& ch) {
 
 class PixelOp : public Node {
 public:
+    bool gpuTileCandidate() const override { return true; }  // big tiles while the GPU takes its work
     int maxInputs() const override { return 2; }
     std::string inputLabel(int i) const override { return i == 1 ? "mask" : ""; }
     void render(RenderArgs& a, Image& out) override {

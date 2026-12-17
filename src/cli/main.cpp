@@ -259,8 +259,8 @@ int cmdGpuBench(const Args& a) {
     GpuBenchOptions o;
     if (!a.pos.empty() && std::sscanf(a.pos[0].c_str(), "%dx%d", &o.width, &o.height) != 2) { usage(); return 2; }
     o.engine = engineOpts(a);
-    std::printf("GPU: %s\n%dx%d, RGBA float, tiles of %d, %d threads\n", gpu::status().c_str(), o.width, o.height, o.engine.tileSize,
-                a.threads > 0 ? a.threads : (int)std::thread::hardware_concurrency());
+    std::printf("GPU: %s\n%dx%d, RGBA float, tiles of %d (GPU nodes: %d), %d threads\n", gpu::status().c_str(), o.width, o.height,
+                o.engine.tileSize, std::max(o.engine.tileSize, gpu::tileSize()), a.threads > 0 ? a.threads : (int)std::thread::hardware_concurrency());
     std::printf("\n%s\n", GpuBenchResult::tableHead().c_str());
     const bool hadGpu = gpu::available();
     o.onRow = [&](const GpuBenchRow& r) {

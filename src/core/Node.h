@@ -9,6 +9,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -232,6 +233,13 @@ public:
     // The entries of a Choice knob whose list depends on the node or the machine (the checkpoints
     // ImageGen finds on disk, ...). Asked for when the knob's schema has no options of its own.
     virtual std::vector<std::string> knobChoices(const std::string& knob) const { (void)knob; return {}; }
+
+    // Nodes whose work can go to the GPU through the router (gpu::Routed): the engine renders them in
+    // big tiles (gpu::tileSize) while their tiles' jobs go there, so the GPU's fixed cost per job is
+    // paid once for many small tiles. Their CPU code must cope with any tile size.
+    virtual bool gpuTileCandidate() const { return false; }
+    // What the node's last tile found (Engine): 0 nothing yet, 1 small tiles, 2 big tiles.
+    std::atomic<int> gpuTileState{0};
 
     // Hash of parameters that affect the output (frame-aware).
     virtual uint64_t localHash(double frame) const;
