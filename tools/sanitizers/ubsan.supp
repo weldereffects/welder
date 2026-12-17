@@ -1,0 +1,2 @@
+# UndefinedBehaviorSanitizer suppressions for tools/sanitize.sh asan: one line per report in code that
+# is not ours, with the reason. (Format: <check>:<file or function>.)

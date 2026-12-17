@@ -32,7 +32,7 @@ inline Camera truthCamera(double f, int frames, double focal = 35) {
 // Value noise texture (several octaves), deterministic.
 inline float noiseAt(double x, double y, int seed) {
     auto h = [&](int i, int j) {
-        uint32_t v = (uint32_t)(i * 374761393 + j * 668265263 + seed * 2246822519u);
+        uint32_t v = (uint32_t)i * 374761393u + (uint32_t)j * 668265263u + (uint32_t)seed * 2246822519u;
         v = (v ^ (v >> 13)) * 1274126177u;
         return ((v ^ (v >> 16)) & 0xffff) / 65535.0;
     };

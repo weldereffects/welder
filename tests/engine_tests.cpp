@@ -75,6 +75,7 @@
 #include "core/CacheDir.h"
 #include "nodes/Splat.h"
 #include "gpu/Gpu.h"
+#include "core/Watchdog.h"
 #include "core/Brand.h"
 #include "nodes/Stabilize.h"
 #include "nodes/PrecompNode.h"
@@ -1830,7 +1831,7 @@ int main(int argc, char** argv) {
         };
         // a uv launcher: code, the resource names (UTF-16), then the path's bytes
         const std::string gone = "C:\\Users\\someone\\AppData\\Local\\Welder\\ml\\python\\cpython-3.12-windows-x86_64-none\\python.exe";
-        const std::string launcher = std::string("MZ\x90\0code \x01\x02 more", 18) + u16("UV_TRAMPOLINE_KIND") + std::string(4, '\0') +
+        const std::string launcher = std::string("MZ\x90\0code \x01\x02 more", 16) + u16("UV_TRAMPOLINE_KIND") + std::string(4, '\0') +
                                      u16("UV_PYTHON_PATH") + std::string(6, '\0') + "\x02" + std::string(3, '\0') + gone + std::string(8, '\0');
         CHECK(ml::uvLauncherTarget(launcher) == gone);
         CHECK(ml::uvLauncherTarget("MZ plain python.exe C:\\x\\python.exe") == "");  // no uv resource: not one of uv's
@@ -12821,6 +12822,50 @@ Connections:  {
                 CHECK(gpu::routedGpuJobs("deep_flatten") > jobs);
                 CHECK(worst < 1e-5);
             }
+    });
+    test("freeze watchdog: a stalled UI thread leaves a report with every thread's stack; quiet time doesn't count", [] {
+        const auto dir = std::filesystem::temp_directory_path() / "welder_tests" / "freezes";
+        std::filesystem::remove_all(dir);
+        const int before = watchdog::reports();
+        std::atomic<bool> workerGo{true};
+        std::thread worker([&] {  // another thread, busy, to be seen in the report
+            while (workerGo) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        });
+        std::thread ui([&] {
+            watchdog::start(dir.string(), 0.6);
+            for (int i = 0; i < 20; ++i) {  // a healthy second: no report
+                watchdog::beat();
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+            CHECK(watchdog::reports() == before);
+            {
+                watchdog::Quiet q;  // busy on purpose
+                std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+            }
+            CHECK(watchdog::reports() == before);
+            watchdog::beat();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1800));  // frozen
+            watchdog::beat();
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));  // back: the report says so
+            watchdog::stop();
+        });
+        ui.join();
+        workerGo = false;
+        worker.join();
+        CHECK(watchdog::reports() == before + 1);
+        const std::string path = watchdog::lastReport();
+        std::ifstream in(path);
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        int threads = 0;
+        for (size_t p = text.find("\nThread "); p != std::string::npos; p = text.find("\nThread ", p + 1)) ++threads;
+        std::printf("  %s: %zu bytes, %d threads\n", path.c_str(), text.size(), threads);
+        CHECK(text.find("stopped answering") != std::string::npos);
+        CHECK(text.find("<- the UI thread") != std::string::npos);
+        CHECK(text.find("answered again after") != std::string::npos);
+#if defined(__linux__) || defined(_WIN32)
+        CHECK(threads >= 3);  // this one, the UI thread, the worker
+        CHECK(text.find("couldn't be read") == std::string::npos);
+#endif
     });
     std::printf("\n%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
