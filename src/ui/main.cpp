@@ -985,6 +985,12 @@ int main(int argc, char** argv) {
             stabTest = frameCount < 6 || app.trackStatus().running || !m;
             if (frameCount > 3000) stabTest = false;
         }
+        // STRATA_TEST_GPUBENCH=<0|1|2>: run the GPU benchmark (Viewer > Performance), screenshot when it's done
+        bool benchTest = false;
+        if (const char* tb = std::getenv("STRATA_TEST_GPUBENCH"); tb && *tb && !opt.screenshot.empty()) {
+            if (frameCount == 5) startGpuBench(std::atoi(tb));
+            benchTest = frameCount < 8 || (gpuBenchRunning() && frameCount < 100000);
+        }
         // STRATA_TEST_ALTKEY=<knob>: Alt+click the knob's value box (properties panel), then print the knob
         bool altTest = false;
         if (const char* tk = std::getenv("STRATA_TEST_ALTKEY"); tk && *tk && !opt.screenshot.empty()) {
@@ -2710,13 +2716,13 @@ int main(int argc, char** argv) {
                     scanResult = conflicts.empty() ? 0 : 3;
                     break;
                 }
-            } else if (frameCount > 8 && (settled > 4 || forceShot) && !pipeTest && !playTest && !altTest && !vclickTest && !deepHoverTest && !vdragTest && !sc3Test && !stabTest && !flowTest && !penTest && !markupTest && !vanishTest && !aiTest && !matchTest && !dragTest && !camTest && !swapTest && !exposeTest && !shakeTest && !alignTest && !altDragTest && !messTest && !panelDragTest && !actionsTest && !keysTest && !menuTest && !tmTest && !reTest && !pcTest && !trackTest) {
+            } else if (frameCount > 8 && (settled > 4 || forceShot) && !pipeTest && !playTest && !altTest && !vclickTest && !deepHoverTest && !vdragTest && !sc3Test && !stabTest && !benchTest && !flowTest && !penTest && !markupTest && !vanishTest && !aiTest && !matchTest && !dragTest && !camTest && !swapTest && !exposeTest && !shakeTest && !alignTest && !altDragTest && !messTest && !panelDragTest && !actionsTest && !keysTest && !menuTest && !tmTest && !reTest && !pcTest && !trackTest) {
                 if (std::getenv("STRATA_TEST_OPEN")) std::fprintf(stderr, "OPENTEST viewed '%s'\n", app.viewed.c_str());
                 bool ok = savePng(opt.screenshot, fbw, fbh);
                 std::printf("%s %s (%dx%d)\n", ok ? "wrote" : "failed to write", opt.screenshot.c_str(), fbw, fbh);
                 break;
             }
-            if (frameCount > 2000 && !scanning && !holdTest && !aiTest && !aiTrackerTracking() && !aiTrackerDetecting()) {
+            if (frameCount > 2000 && !scanning && !holdTest && !benchTest && !aiTest && !aiTrackerTracking() && !aiTrackerDetecting()) {
                 std::fprintf(stderr, "screenshot timed out\n");
                 break;
             }

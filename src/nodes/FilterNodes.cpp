@@ -7,6 +7,7 @@
 #include <map>
 
 #include "../core/Parallel.h"
+#include <optional>
 #include "../gpu/Gpu.h"
 #include "NodeUtils.h"
 
@@ -166,7 +167,27 @@ void convolve(const Image& src, Image& out, const Blur1D& bx, const Blur1D& by, 
     if (ns == 0 || W == 0) return;
     std::vector<int> smap(ns);
     for (int c = 0; c < ns; ++c) smap[c] = src.ch(out.channels[idx[c]]);
-    if (gpuSeparable(src, out, bx, by, idx, smap)) return;
+    // the GPU only where it pays: on a 4090 a 256-px tile of size-20 blur was slower there (0.8x),
+    // the upload and readback costing more than the sums; the router times both and picks
+    std::optional<gpu::Routed> rt;
+    if (!bx.iir && !by.iir && !bx.kernel.empty() && !by.kernel.empty()) {
+        const size_t taps = bx.kernel.size() + by.kernel.size();
+        uint64_t bucket = 0;  // (cost per element shifts with the kernel size: separate timings per size range)
+        while (bucket < 8 && ((size_t)8 << bucket) < taps) ++bucket;
+        rt.emplace("blur", bucket, (size_t)W * out.bounds.height() * taps * (size_t)ns);
+    }
+    if (rt && rt->gpu()) {
+        if (gpuSeparable(src, out, bx, by, idx, smap)) {
+            rt->done(true);
+            return;
+        }
+    }
+    struct CpuDone {
+        std::optional<gpu::Routed>& r;
+        ~CpuDone() {
+            if (r) r->done(false);
+        }
+    } cpuDone{rt};
     std::vector<double> acc;
 
     // Horizontal pass into tmp (rows y1-ry .. y2+ry, only the selected channels).

@@ -81,6 +81,9 @@ public:
     // `name`: the kind of job (a string literal: it's kept); `variant`: what makes its cost differ
     // (a gamma or not, the merge operation, ...); `work`: the elements (pixels x channels).
     Routed(const char* name, uint64_t variant, size_t work);
+    ~Routed();
+    Routed(const Routed&) = delete;
+    Routed& operator=(const Routed&) = delete;
     // Try the GPU for this one? (False when there's no GPU.)
     bool gpu() const { return gpu_; }
     // The job ran: on the GPU (true), or on the CPU (after gpu() said no, or the GPU call failed:
@@ -92,6 +95,7 @@ private:
     uint64_t variant_;
     size_t work_;
     bool gpu_ = false;
+    bool probe_ = false;  // one of the first timed jobs (only one runs at a time on each side)
     double t0_ = 0;
 };
 

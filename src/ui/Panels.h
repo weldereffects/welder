@@ -818,4 +818,9 @@ void viewerFit(ViewerState& v, ImVec2 size);
 // Make `name` the active viewer: its panel's state moves into ui.viewer, it drives the main render.
 void activateViewer(App& app, UiState& ui, const std::string& name);
 
+// Viewer > Performance > Run GPU benchmark (size 0 HD, 1 4K, 2 4.6K); for tests and screenshots too.
+void startGpuBench(int size);
+bool& gpuBenchWindowOpen();
+bool gpuBenchRunning();
+
 }  // namespace strata::ui

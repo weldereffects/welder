@@ -29,6 +29,7 @@
 #include "../core/NkExport.h"
 #include "../core/ScriptApi.h"
 #include "../io/ImageIO.h"
+#include "../nodes/GpuBench.h"
 #include "../ofx/OfxHost.h"
 
 using namespace strata;
@@ -253,86 +254,23 @@ int cmdBench(const Args& a) {
     return 0;
 }
 
-// gpu-bench: everyday nodes on a synthetic plate, on the CPU, forced onto the GPU, and as the
-// router chooses (Gpu.h), so the GPU paths can be measured on a real card. The source is
-// rendered once and cached; each timing re-renders only the node being measured.
+// gpu-bench: see nodes/GpuBench.h (also in the editor: Viewer > Performance).
 int cmdGpuBench(const Args& a) {
-    int W = 4096, H = 2160;
-    if (!a.pos.empty() && std::sscanf(a.pos[0].c_str(), "%dx%d", &W, &H) != 2) { usage(); return 2; }
-    std::printf("GPU: %s\n%dx%d, RGBA float, tiles of %d, %d threads\n", gpu::status().c_str(), W, H, engineOpts(a).tileSize,
+    GpuBenchOptions o;
+    if (!a.pos.empty() && std::sscanf(a.pos[0].c_str(), "%dx%d", &o.width, &o.height) != 2) { usage(); return 2; }
+    o.engine = engineOpts(a);
+    std::printf("GPU: %s\n%dx%d, RGBA float, tiles of %d, %d threads\n", gpu::status().c_str(), o.width, o.height, o.engine.tileSize,
                 a.threads > 0 ? a.threads : (int)std::thread::hardware_concurrency());
-    json tx = json::object();
-    tx["keys"] = json::array({json::array({1, 0}), json::array({2, 60})});
-    json nodes = json::array({
-        {{"name", "Plate"}, {"type", "Noise"}, {"params", {{"size", 40}}}},
-        {{"name", "Src"}, {"type", "Grade"}, {"inputs", {"Plate"}}, {"params", {{"multiply", {1.4, 1.1, 0.9, 1}}, {"channels", "rgba"}}}},
-        {{"name", "Fg"}, {"type", "Transform"}, {"inputs", {"Src"}}, {"params", {{"translate", {37, -21}}, {"filter", "impulse"}}}},
-    });
-    struct Case {
-        const char* label;
-        const char* type;
-        json params;
-        bool twoInputs = false;
-    };
-    const std::vector<Case> cases = {
-        {"Grade (multiply, offset)", "Grade", {{"multiply", 1.3}, {"offset", 0.02}}},
-        {"Grade (with gamma)", "Grade", {{"gamma", {0.8, 1.2, 1.5, 1}}, {"multiply", 1.2}}},
-        {"ColorCorrect (ranges)", "ColorCorrect", {{"contrast", 1.2}, {"gamma", 0.9}, {"shadows.gain", 1.1}, {"highlights.saturation", 0.7}}},
-        {"Saturation", "Saturation", {{"saturation", 1.4}}},
-        {"Gamma", "Gamma", {{"value", 2.2}}},
-        {"Merge over", "Merge", {{"operation", "over"}}, true},
-        {"Merge screen (video colorspace)", "Merge", {{"operation", "screen"}, {"video_colorspace", true}}, true},
-        {"Transform (rotate, cubic)", "Transform", {{"rotate", 7.5}, {"scale", 1.1}}},
-        {"Transform (motion blur)", "Transform", {{"translate", json::array({tx, 0})}, {"rotate", 3}, {"motionblur", 1}}},
-        {"Blur (size 20)", "Blur", {{"size", 20}}},
-    };
-    for (size_t i = 0; i < cases.size(); ++i) {
-        json in = cases[i].twoInputs ? json::array({"Src", "Fg"}) : json::array({"Src"});
-        nodes.push_back({{"name", "N" + std::to_string(i)}, {"type", cases[i].type}, {"inputs", in}, {"params", cases[i].params}});
-    }
-    json j = {{"strata", 1}, {"format", {{"width", W}, {"height", H}}}, {"frame_range", {1, 10}}, {"nodes", nodes}};
-    auto comp = Comp::fromJson(j, std::filesystem::current_path());
-    Engine e(engineOpts(a));
-    const double f = 1.5;
-    Box box(0, 0, W, H);
-    e.renderRegion(comp->find("Src"), f, box);
-    e.renderRegion(comp->find("Fg"), f, box);
+    std::printf("\n%s\n", GpuBenchResult::tableHead().c_str());
     const bool hadGpu = gpu::available();
-    int edit = 0;
-    auto timeNode = [&](Node* n) {  // a fresh render of n alone (its inputs are cached)
-        n->params.data["__bench"] = ++edit;
-        n->paramsChanged();
-        e.clearMemo();
-        auto t0 = std::chrono::steady_clock::now();
-        e.renderRegion(n, f, box);
-        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    o.onRow = [&](const GpuBenchRow& r) {
+        std::printf("%s\n", GpuBenchResult::rowText(r, hadGpu).c_str());
+        std::fflush(stdout);
     };
-    auto best = [&](Node* n, int runs) {
-        double b = 1e30;
-        for (int r = 0; r < runs; ++r) b = std::min(b, timeNode(n));
-        return b;
-    };
-    std::printf("\n%-34s %10s %10s %10s %8s\n", "node", "CPU ms", "GPU ms", "auto ms", "GPU x");
-    for (size_t i = 0; i < cases.size(); ++i) {
-        Node* n = comp->find("N" + std::to_string(i));
-        gpu::setEnabled(false);
-        const double cpu = best(n, 3);
-        gpu::setEnabled(true);
-        double g = 0, au = 0;
-        if (hadGpu) {
-            gpu::setRoute(gpu::RouteMode::Gpu);
-            timeNode(n);  // the first builds the pipeline
-            g = best(n, 3);
-            gpu::setRoute(gpu::RouteMode::Auto);
-            timeNode(n);  // the router learns on the first tiles
-            au = best(n, 3);
-        }
-        if (hadGpu) std::printf("%-34s %10.1f %10.1f %10.1f %7.1fx\n", cases[i].label, cpu, g, au, g > 0 ? cpu / g : 0.0);
-        else std::printf("%-34s %10.1f %10s %10s\n", cases[i].label, cpu, "-", "-");
-    }
-    if (hadGpu) {
+    GpuBenchResult res = runGpuBench(o);
+    if (res.hadGpu) {
         std::printf("\nthe router (one line per kind of job):\n");
-        for (auto& l : gpu::routeSummary()) std::printf("  %s\n", l.c_str());
+        for (auto& l : res.router) std::printf("  %s\n", l.c_str());
     }
     return 0;
 }
