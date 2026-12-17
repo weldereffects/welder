@@ -29,6 +29,7 @@
 #include <poll.h>
 
 #include <map>
+#include <vector>
 #endif
 
 namespace tablet {
@@ -174,13 +175,31 @@ void listen(Window w) {
         X.CloseDisplay(d);
         return;
     }
-    std::map<int, Valuator> devs = pressureDevices(d);
-    unsigned char bits[XIMaskLen(XI_LASTEVENT)] = {};
-    XISetMask(bits, XI_Motion);
-    XISetMask(bits, XI_HierarchyChanged);
-    XIEventMask mask{XIAllDevices, (int)sizeof bits, bits};
-    X.ISelectEvents(d, w, &mask, 1);
-    X.Flush(d);
+    // Motion is asked for only from the devices with a pressure axis, one by one, and device changes
+    // on the root window. Asking for every device's motion on the editor's window (XIAllDevices) made
+    // mouse clicks unreliable on some X11 desktops without any tablet (#218: KDE Plasma, Sunshine's
+    // virtual input devices): now a machine without a tablet selects nothing on the editor's window.
+    const Window root = DefaultRootWindow(d);
+    {
+        unsigned char hb[XIMaskLen(XI_LASTEVENT)] = {};
+        XISetMask(hb, XI_HierarchyChanged);
+        XIEventMask hm{XIAllDevices, (int)sizeof hb, hb};
+        X.ISelectEvents(d, root, &hm, 1);
+    }
+    std::map<int, Valuator> devs;
+    auto follow = [&](const std::map<int, Valuator>& want) {
+        std::vector<XIEventMask> masks;
+        static unsigned char motion[XIMaskLen(XI_LASTEVENT)] = {};
+        XISetMask(motion, XI_Motion);
+        for (auto& [id, v] : devs)
+            if (!want.count(id)) masks.push_back({id, 0, nullptr});  // (no longer there, or no longer a tablet: stop)
+        for (auto& [id, v] : want) masks.push_back({id, (int)sizeof motion, motion});
+        if (!masks.empty()) X.ISelectEvents(d, w, masks.data(), (int)masks.size());
+        X.Flush(d);
+        devs = want;
+        if (kDebug) std::fprintf(stderr, "tablet: listening to %d device(s)\n", (int)devs.size());
+    };
+    follow(pressureDevices(d));
     const int fd = ConnectionNumber(d);
     while (!gQuit) {
         if (!X.Pending(d)) {
@@ -192,7 +211,7 @@ void listen(Window w) {
         X.NextEvent(d, &e);
         if (e.xcookie.type != GenericEvent || e.xcookie.extension != opcode || !X.GetEventData(d, &e.xcookie)) continue;
         if (e.xcookie.evtype == XI_HierarchyChanged) {
-            devs = pressureDevices(d);  // a tablet plugged in or out
+            follow(pressureDevices(d));  // a tablet plugged in or out
         } else if (e.xcookie.evtype == XI_Motion) {
             auto* de = (XIDeviceEvent*)e.xcookie.data;
             auto it = devs.find(de->sourceid);

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <climits>
 #include <map>
 #include <iterator>
 #include <functional>
@@ -845,13 +846,30 @@ void graphDropFiles(App& app, UiState& ui, const std::vector<std::string>& paths
     const bool sequences = app.dropSequences;
     constexpr int kMaxDepth = 4;
     constexpr size_t kMaxReads = 300;
+    // Numbered files seen together (dropped at once, or listed in a dropped folder), by their
+    // name's pattern: frames of a sequence even when its folder can't be listed again (#210).
+    struct Seen { int count = 0, first = INT_MAX, last = INT_MIN; };
+    std::map<std::string, Seen> together;
+    auto note = [&](const std::vector<std::string>& files) {
+        if (!sequences) return;
+        for (auto& f : files)
+            if (std::string pat = framePatternOf(f); !pat.empty()) {
+                Seen& s = together[pat];
+                const int n = frameNumberOf(f);
+                ++s.count;
+                s.first = std::min(s.first, n);
+                s.last = std::max(s.last, n);
+            }
+    };
+    note(paths);
     std::function<void(const std::string&, int)> add = [&](const std::string& p, int depth) {
         std::error_code ec;
         if (make.size() >= kMaxReads) return;
-        if (fs::is_directory(p, ec)) {
+        if (netpath::isDirectory(p)) {  // (a network share's root too, which std::filesystem refuses on Windows)
             if (depth > kMaxDepth) return;
             std::vector<std::string> files, dirs;
-            for (auto& e : fs::directory_iterator(p, fs::directory_options::skip_permission_denied, ec)) {
+            const std::string listed = netpath::isUncShareRoot(p) && p.back() != '/' && p.back() != '\\' ? p + "/" : p;
+            for (auto& e : fs::directory_iterator(listed, fs::directory_options::skip_permission_denied, ec)) {
                 std::error_code ec2;
                 const std::string name = e.path().filename().string();
                 if (name.empty() || name[0] == '.') continue;
@@ -860,6 +878,7 @@ void graphDropFiles(App& app, UiState& ui, const std::vector<std::string>& paths
             }
             std::sort(files.begin(), files.end());
             std::sort(dirs.begin(), dirs.end());
+            note(files);
             for (auto& f : files) add(f, depth + 1);
             if (sequences || depth == 0)
                 for (auto& d : dirs) add(d, depth + 1);
@@ -868,7 +887,15 @@ void graphDropFiles(App& app, UiState& ui, const std::vector<std::string>& paths
         const std::string e = ext(p);
         if (isSupportedImagePath(p) || movie::isMoviePath(p)) {
             std::string pat = sequences ? sequencePatternFor(p) : p;
-            if (seen.insert(pat).second) make.push_back({"Read", {{"file", pat}}});
+            json params = {{"file", pat}};
+            if (sequences && pat == p && !movie::isMoviePath(p)) {  // the disk said it's a still: its neighbours here say otherwise
+                auto t = together.find(framePatternOf(p));
+                if (t != together.end() && t->second.count > 1 && t->second.first < t->second.last) {
+                    pat = t->first;
+                    params = {{"file", pat}, {"first", t->second.first}, {"last", t->second.last}};
+                }
+            }
+            if (seen.insert(pat).second) make.push_back({"Read", params});
         } else if (depth > 0) {
             return;  // a folder's other files: ignored
         } else if (e == ".nk" || e == ".nkind" || e == ".nknc") nkFiles.push_back(p);
@@ -907,7 +934,13 @@ void graphDropFiles(App& app, UiState& ui, const std::vector<std::string>& paths
                 json uij = {{"x", std::round(at.x + 130.0f * (float)(i % 12))}, {"y", std::round(at.y + 110.0f * (float)(i / 12))}};
                 Node* n = c.addNode(make[i].type, names[i], make[i].params, uij);
                 n->group = level;
-                if (n->type == "Read" || n->type == "DeepRead") updateReadRange(n);
+                if (n->type == "Read" || n->type == "DeepRead") {
+                    const json range = make[i].params.contains("first") ? json::array({make[i].params["first"], make[i].params["last"]}) : json();
+                    if (!updateReadRange(n) && range.is_array()) {  // (the frames seen at the drop, when the folder can't be listed)
+                        n->params.data["first"] = n->params.data["origfirst"] = range[0];
+                        n->params.data["last"] = n->params.data["origlast"] = range[1];
+                    }
+                }
                 n->paramsChanged();
             }
         });

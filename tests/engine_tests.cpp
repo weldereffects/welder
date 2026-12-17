@@ -3835,6 +3835,10 @@ int main(int argc, char** argv) {
         for (int f : {7, 8}) std::ofstream(dir / ("render" + std::to_string(f) + "0.png")) << "x";
         CHECK(sequencePatternFor((dir / "shot-0002.png").string()) == (dir / "shot-####.png").generic_string());
         CHECK(sequencePatternFor((dir / "render70.png").string()) == (dir / "render##.png").generic_string());
+        // from the name alone (a drop from a network share whose folder can't be listed again, #210)
+        CHECK(framePatternOf("/mnt/d/shot.0012.exr") == "/mnt/d/shot.####.exr");
+        CHECK(frameNumberOf("/mnt/d/shot.0012.exr") == 12);
+        CHECK(framePatternOf("/mnt/d/still.exr").empty() && frameNumberOf("/mnt/d/still.exr") == INT_MIN);
         auto c = comp(json::array({
             {{"name", "R"}, {"type", "Read"}, {"params", {{"file", (dir / "plate.####.exr").string()}}}},
             {{"name", "T"}, {"type", "TimeOffset"}, {"inputs", {"R"}}, {"params", {{"offset", -1000}}}},
