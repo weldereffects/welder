@@ -251,6 +251,7 @@ ImagePtr edgeClamped(const ImagePtr& src, const Box& valid) {
 
 class BlurBase : public Node {
 public:
+    bool gpuTileCandidate() const override { return true; }  // big tiles while the GPU takes its work
     int maxInputs() const override { return 2; }
     std::string inputLabel(int i) const override { return i == 1 ? "mask" : ""; }
     // Size is in full-resolution pixels; scaled to the render scale here.

@@ -1,5 +1,6 @@
 #include "Engine.h"
 #include "Memory.h"
+#include "gpu/Gpu.h"
 #include "Deep.h"
 
 #include <optional>
@@ -382,9 +383,100 @@ thread_local double t_hitCost = 0;
 thread_local double t_upCost = 0;
 }  // namespace
 
-ImagePtr Engine::tile(Node* n, double frame, uint64_t h, int tx, int ty, const Box& d, bool wait) {
-    TileCache::Key key{h, tx, ty};
+int Engine::tileFor(Node* n, double frame) {
+    if (!n || !n->gpuTileCandidate() || n->gpuTileState.load(std::memory_order_relaxed) != 2 || n->bypassed(frame)) return tile_;
+    const int g = gpu::tileSize();
+    if (g <= tile_) return tile_;
+    return (g + tile_ - 1) / tile_ * tile_;  // whole small tiles, so the grids line up
+}
+
+void Engine::prefetchInputs(Node* n, double frame, const Box& region) {
+    struct Job {
+        Node* in;
+        double t;
+        Box b;
+    };
+    std::vector<Job> jobs;
+    try {
+        for (size_t i = 0; i < n->inputs.size(); ++i) {
+            Node* in = n->inputs[i];
+            if (!in) continue;
+            const double t = n->inputTime((int)i, frame);
+            const Box b = n->roi(*this, (int)i, region, frame).intersect(dod(in, t));
+            if (b.empty()) continue;
+            const int ts = tileFor(in, t);
+            for (int ty = floordiv(b.y1, ts); ty <= floordiv(b.y2 - 1, ts); ++ty)
+                for (int tx = floordiv(b.x1, ts); tx <= floordiv(b.x2 - 1, ts); ++tx)
+                    jobs.push_back({in, t, Box(tx * ts, ty * ts, (tx + 1) * ts, (ty + 1) * ts).intersect(b)});
+        }
+    } catch (const RenderCancelled&) {
+        throw;
+    } catch (...) {
+        return;  // (the render itself will meet whatever went wrong)
+    }
+    if (jobs.size() < 2) return;
+    std::atomic<size_t> next{0};
+    std::atomic<bool> stop{false};
+    auto worker = [&](int) {
+        EngineScope scope(this);
+        for (;;) {
+            const size_t i = next++;
+            if (i >= jobs.size() || stop || cancel_) return;
+            try {
+                request(jobs[i].in, jobs[i].t, jobs[i].b);  // into the cache: the render's fetch finds it there
+            } catch (...) {
+                stop = true;  // the render's own fetch reports it
+            }
+        }
+    };
+    {
+        strata::threads::Helpers helpers(std::min<int>(threads_, (int)jobs.size()) - 1, worker);
+        worker(0);
+    }
+}
+
+ImagePtr Engine::fromOtherGrid(Node* n, uint64_t h, int tx, int ty, const Box& d, int ts) {
+    if (!n->gpuTileCandidate() || n->gpuTileState.load(std::memory_order_relaxed) == 0) return nullptr;
+    const Box r = Box(tx * ts, ty * ts, (tx + 1) * ts, (ty + 1) * ts).intersect(d);
+    if (r.empty()) return nullptr;
+    if (ts > tile_) {  // a big tile from the small ones, when they're all there
+        const uint64_t k = tileKey(h, tile_);
+        const int x0 = floordiv(r.x1, tile_), x1 = floordiv(r.x2 - 1, tile_);
+        const int y0 = floordiv(r.y1, tile_), y1 = floordiv(r.y2 - 1, tile_);
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x)
+                if (!cache_.contains({k, x, y})) return nullptr;
+        std::shared_ptr<Image> out;
+        for (int y = y0; y <= y1; ++y)
+            for (int x = x0; x <= x1; ++x) {
+                ImagePtr t = cache_.get({k, x, y});
+                if (!t) return nullptr;  // evicted meanwhile
+                if (!out) out = std::make_shared<Image>(r, t->channels);
+                out->copyFrom(*t);
+            }
+        return out;
+    }
+    // a small tile out of the big one around it
+    int g = gpu::tileSize();
+    if (g <= tile_) return nullptr;
+    g = (g + tile_ - 1) / tile_ * tile_;
+    ImagePtr t = cache_.get({tileKey(h, g), floordiv(r.x1, g), floordiv(r.y1, g)});
+    if (!t || t->bounds.intersect(r) != r) return nullptr;
+    auto out = std::make_shared<Image>(r, t->channels);
+    out->copyFrom(*t);
+    return out;
+}
+
+ImagePtr Engine::tile(Node* n, double frame, uint64_t h, int tx, int ty, const Box& d, bool wait, int ts) {
+    TileCache::Key key{tileKey(h, ts), tx, ty};
     t_hitCost = 0;
+    // A GPU node that changed tile size (Engine::tileFor) still has its other size's tiles in the
+    // cache: made from those, not rendered again.
+    if (n->gpuTileCandidate() && !cache_.contains(key))
+        if (ImagePtr other = fromOtherGrid(n, h, tx, ty, d, ts)) {
+            cache_.put(key, other, 1.0);
+            return other;
+        }
     double hc = 0;
     if (auto hit = cache_.get(key, &hc)) {
         t_hitCost = hc;
@@ -416,10 +508,24 @@ ImagePtr Engine::tile(Node* n, double frame, uint64_t h, int tx, int ty, const B
     }
 
     try {
-        Box tb(tx * tile_, ty * tile_, (tx + 1) * tile_, (ty + 1) * tile_);
+        Box tb(tx * ts, ty * ts, (tx + 1) * ts, (ty + 1) * ts);
         Box r = tb.intersect(d);
+        const bool bigTile = ts > tile_;
+        if (bigTile) prefetchInputs(n, frame, r);
         auto img = std::make_shared<Image>(r, channels(n, frame));
         RenderArgs args{*this, frame, r};
+        // what the router says about this tile's jobs (Node::gpuTileCandidate); a tile rendered
+        // inside this one (an input's) keeps its own
+        struct Verdict {
+            Node* n;
+            gpu::TileVerdict saved = gpu::tileVerdict();
+            Verdict(Node* node, bool big) : n(node) { gpu::tileVerdict() = {big, false, false}; }
+            ~Verdict() {
+                const gpu::TileVerdict v = gpu::tileVerdict();
+                gpu::tileVerdict() = saved;
+                if (n && !std::uncaught_exceptions()) n->gpuTileState.store(v.routed && v.big ? 2 : 1, std::memory_order_relaxed);
+            }
+        } verdict(n->gpuTileCandidate() ? n : nullptr, bigTile);
         const double savedUp = t_upCost;
         t_upCost = 0;
         const auto c0 = std::chrono::steady_clock::now();
@@ -508,9 +614,10 @@ ImagePtr Engine::request(Node* n, double frame, const Box& box) {
     Box need = box.intersect(d);
     if (need.empty()) return std::make_shared<Image>(box, channels(n, frame));
 
+    const int ts = tileFor(n, frame);
     uint64_t h = hash(n, frame);
-    int tx0 = floordiv(need.x1, tile_), tx1 = floordiv(need.x2 - 1, tile_);
-    int ty0 = floordiv(need.y1, tile_), ty1 = floordiv(need.y2 - 1, tile_);
+    int tx0 = floordiv(need.x1, ts), tx1 = floordiv(need.x2 - 1, ts);
+    int ty0 = floordiv(need.y1, ts), ty1 = floordiv(need.y2 - 1, ts);
 
     // a reused tile adds its cost in proportion to the part of it used
     auto reused = [&](const ImagePtr& t) {
@@ -518,7 +625,7 @@ ImagePtr Engine::request(Node* n, double frame, const Box& box) {
             t_upCost += t_hitCost * (double)t->bounds.intersect(box).area() / (double)t->bounds.area();
     };
     if (tx0 == tx1 && ty0 == ty1) {
-        ImagePtr t = tile(n, frame, h, tx0, ty0, d);
+        ImagePtr t = tile(n, frame, h, tx0, ty0, d, true, ts);
         reused(t);
         if (t->bounds == box) return t;  // exact match: share the cached tile, no copy
         auto out = std::make_shared<Image>(box, t->channels);
@@ -527,7 +634,7 @@ ImagePtr Engine::request(Node* n, double frame, const Box& box) {
     }
 
     // Big requests are shared: every tile of a warp asking for its whole input gets one image.
-    const bool big = (size_t)(tx1 - tx0 + 1) * (size_t)(ty1 - ty0 + 1) >= 6;
+    const bool big = (size_t)need.area() >= (size_t)6 * tile_ * tile_;
     if (big)
         if (ImagePtr hit = findAssembled(h, box)) return hit;
 
@@ -537,14 +644,14 @@ ImagePtr Engine::request(Node* n, double frame, const Box& box) {
     std::vector<std::pair<int, int>> busy;
     for (int ty = ty0; ty <= ty1; ++ty)
         for (int tx = tx0; tx <= tx1; ++tx) {
-            if (ImagePtr t = tile(n, frame, h, tx, ty, d, false)) {
+            if (ImagePtr t = tile(n, frame, h, tx, ty, d, false, ts)) {
                 reused(t);
                 out->copyFrom(*t);
             } else
                 busy.emplace_back(tx, ty);
         }
     for (auto [tx, ty] : busy) {
-        ImagePtr t = tile(n, frame, h, tx, ty, d);
+        ImagePtr t = tile(n, frame, h, tx, ty, d, true, ts);
         reused(t);
         out->copyFrom(*t);
     }
@@ -631,9 +738,10 @@ bool Engine::isCached(Node* n, double frame, const Box& box) {
     }
     Box need = box.intersect(dod(n, frame));
     if (need.empty()) return true;
-    uint64_t h = hash(n, frame);
-    for (int ty = floordiv(need.y1, tile_); ty <= floordiv(need.y2 - 1, tile_); ++ty)
-        for (int tx = floordiv(need.x1, tile_); tx <= floordiv(need.x2 - 1, tile_); ++tx)
+    const int ts = tileFor(n, frame);
+    uint64_t h = tileKey(hash(n, frame), ts);
+    for (int ty = floordiv(need.y1, ts); ty <= floordiv(need.y2 - 1, ts); ++ty)
+        for (int tx = floordiv(need.x1, ts); tx <= floordiv(need.x2 - 1, ts); ++tx)
             if (!cache_.contains({h, tx, ty})) return false;
     return true;
 }
@@ -641,11 +749,12 @@ bool Engine::isCached(Node* n, double frame, const Box& box) {
 ImagePtr Engine::renderRegion(Node* n, double frame, const Box& box) {
     auto out = std::make_shared<Image>(box, channels(n, frame));
     std::vector<Box> tiles;
-    int tx0 = floordiv(box.x1, tile_), tx1 = floordiv(box.x2 - 1, tile_);
-    int ty0 = floordiv(box.y1, tile_), ty1 = floordiv(box.y2 - 1, tile_);
+    const int ts = tileFor(n, frame);  // a GPU node's big tiles: one thread each, not 16 waiting on one
+    int tx0 = floordiv(box.x1, ts), tx1 = floordiv(box.x2 - 1, ts);
+    int ty0 = floordiv(box.y1, ts), ty1 = floordiv(box.y2 - 1, ts);
     for (int ty = ty0; ty <= ty1; ++ty)
         for (int tx = tx0; tx <= tx1; ++tx)
-            tiles.push_back(Box(tx * tile_, ty * tile_, (tx + 1) * tile_, (ty + 1) * tile_).intersect(box));
+            tiles.push_back(Box(tx * ts, ty * ts, (tx + 1) * ts, (ty + 1) * ts).intersect(box));
 
     // Threads share one row-major front: a band each would keep twice the
     // upstream tiles alive and thrash the cache at 4K.
