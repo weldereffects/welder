@@ -2429,6 +2429,7 @@ static void drawPerformance(App& app, UiState& ui) {
     line("memory", b);
     line("GPU", gpu::status());
     for (auto& r : gpu::routeSummary()) line("  CPU or GPU", r);  // what the router has measured (Gpu.h)
+    if (gpu::available()) line("  GPU transfers", gpu::transferSummary());
     line("disk cache", app.diskCache() ? "on" : "off");
 
     // ---- the viewer's last full render
