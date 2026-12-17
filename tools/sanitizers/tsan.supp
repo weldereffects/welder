@@ -1,2 +1,9 @@
 # ThreadSanitizer suppressions for tools/sanitize.sh tsan: one line per report in code that is not ours,
 # with the reason. (Format: race:<function or file>, see the TSan docs.)
+# OpenEXR is built by its own CMake project without -fsanitize=thread, so TSan can't see its thread
+# pool's locks: its decoding threads look like races with each other.
+race:Imf_3_4
+race:IlmThread
+race:internal_decode_free_buffer
+race:exr_decoding
+race:exr_read_

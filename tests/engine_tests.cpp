@@ -12864,7 +12864,9 @@ Connections:  {
         CHECK(text.find("answered again after") != std::string::npos);
 #if defined(__linux__) || defined(_WIN32)
         CHECK(threads >= 3);  // this one, the UI thread, the worker
+#if !defined(__SANITIZE_THREAD__)  // (TSan holds a signal back until a sleeping thread wakes: past the 200 ms wait)
         CHECK(text.find("couldn't be read") == std::string::npos);
+#endif
 #endif
     });
     std::printf("\n%d checks, %d failed\n", g_checks, g_failed);
