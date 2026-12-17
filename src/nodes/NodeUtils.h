@@ -121,6 +121,10 @@ bool sequenceRange(const std::string& pattern, int& first, int& last);
 // exist next to it (what a file browser pick of one frame means). Otherwise
 // the path is returned unchanged.
 std::string sequencePatternFor(const std::string& file);
+// The same pattern from the name alone, without looking at the disk ("" when the name has no
+// frame number), and the frame number itself (INT_MIN when none).
+std::string framePatternOf(const std::string& file);
+int frameNumberOf(const std::string& file);
 
 // Read nodes: set "first"/"last" from the frames found on disk, as is standard
 // when a file is picked. Returns true when a range was found and set.

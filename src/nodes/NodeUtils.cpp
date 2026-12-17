@@ -1,5 +1,6 @@
 #include "NodeUtils.h"
 #include "../core/Comp.h"
+#include "../core/NetPath.h"
 #include "../core/Parallel.h"
 #include "../gpu/Gpu.h"
 
@@ -257,7 +258,10 @@ bool sequenceRange(const std::string& pattern, int& first, int& last) {
     fs::path dir = p.parent_path();
     if (dir.empty()) dir = ".";
     std::error_code ec;
-    if (!fs::is_directory(dir, ec)) return false;
+    // (netpath: a network share's root, \\nas\d\, which std::filesystem's is_directory refuses on
+    // Windows: every frame dropped from there became a Read of its own, #210)
+    if (!netpath::isDirectory(dir.string())) return false;
+    if (const std::string ds = dir.string(); netpath::isUncShareRoot(ds) && ds.back() != '/' && ds.back() != '\\') dir = fs::path(ds + "/");
     int lo = INT_MAX, hi = INT_MIN;
     for (auto& e : fs::directory_iterator(dir, ec)) {
         std::string n = e.path().filename().string();
@@ -281,6 +285,25 @@ bool sequenceRange(const std::string& pattern, int& first, int& last) {
     first = lo;
     last = hi;
     return true;
+}
+
+std::string framePatternOf(const std::string& file) {
+    namespace fs = std::filesystem;
+    fs::path fp(file);
+    std::string stem = fp.stem().string();
+    size_t e = stem.size();
+    while (e > 0 && std::isdigit((unsigned char)stem[e - 1])) --e;
+    const size_t digits = stem.size() - e;
+    if (digits == 0 || digits > 9) return "";
+    return (fp.parent_path() / (stem.substr(0, e) + std::string(digits, '#') + fp.extension().string())).generic_string();
+}
+
+int frameNumberOf(const std::string& file) {
+    const std::string stem = std::filesystem::path(file).stem().string();
+    size_t e = stem.size();
+    while (e > 0 && std::isdigit((unsigned char)stem[e - 1])) --e;
+    if (e == stem.size() || stem.size() - e > 9) return INT_MIN;
+    return std::stoi(stem.substr(e));
 }
 
 std::string sequencePatternFor(const std::string& file) {
