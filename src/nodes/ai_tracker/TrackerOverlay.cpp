@@ -18,6 +18,7 @@
 #include "AITrackerNode.h"
 #include "TrackMath.h"
 #include "TrackingWorker.h"
+#include "models/FlorenceGrounder.h"
 #include "models/RtDetrDetector.h"
 #include "color/Color.h"
 #include "core/Engine.h"
@@ -71,6 +72,7 @@ struct DetectRun {
     std::atomic<bool> running{false};
     bool reported = true;
     std::string node, error, device;
+    std::string target;  // Find on this frame: the AI Target looked for ("" for Auto-Detect)
     double frame = 0, W = 0, H = 0;
     std::vector<aitrack::Detection> found;
     ~DetectRun() {
@@ -599,7 +601,7 @@ bool startAutoDetect(App& app, Node* n) {
     std::string config, working, display, view;
     displayOf(app, config, working, display, view);
     gDetect.node = name, gDetect.frame = frame, gDetect.W = fmt.width, gDetect.H = fmt.height;
-    gDetect.error.clear(), gDetect.found.clear(), gDetect.device.clear();
+    gDetect.error.clear(), gDetect.found.clear(), gDetect.device.clear(), gDetect.target.clear();
     gDetect.reported = false;
     gDetect.running = true;
     App* ap = &app;
@@ -637,6 +639,89 @@ bool startAutoDetect(App& app, Node* n) {
     return true;
 }
 
+// Find on this frame: the AI Target's words, found by Florence-2 on this frame, become a point there.
+bool startFindTarget(App& app, Node* n, const std::string& typed) {
+    const std::string name = n->name;
+    std::string target = typed.empty() ? n->params.data.value("ai_target", std::string()) : typed;
+    while (!target.empty() && std::isspace((unsigned char)target.back())) target.pop_back();
+    while (!target.empty() && std::isspace((unsigned char)target.front())) target.erase(target.begin());
+    if (target.empty()) {
+        app.message(name + ": type what to find in AI Target first (\"her nose\", \"the table\")");
+        return false;
+    }
+    if (gDetect.running) {
+        app.message(name + ": still finding (" + (gDetect.target.empty() ? std::string("Auto-Detect") : "\"" + gDetect.target + "\"") + ")");
+        return false;
+    }
+    if (gRun.worker.running()) {
+        app.message(name + ": wait for tracking to finish (or Esc) before finding the AI Target");
+        return false;
+    }
+    if (!n->input(0)) {
+        app.message(name + ": connect a plate to find the AI Target on");
+        return false;
+    }
+    const std::string dir = aitrack::florenceModelDir();
+    if (dir.empty()) {
+        app.message(name + ": AI Target needs Florence-2 (florence2-base-ft) - download it in this node's ML section");
+        return false;
+    }
+    if (gDetect.thread.joinable()) gDetect.thread.join();
+    const double frame = app.frame;
+    const Format fmt = nodeFormatUI(app, n, frame);
+    std::string config, working, display, view;
+    displayOf(app, config, working, display, view);
+    gDetect.node = name, gDetect.frame = frame, gDetect.W = fmt.width, gDetect.H = fmt.height;
+    gDetect.error.clear(), gDetect.found.clear(), gDetect.device.clear();
+    gDetect.target = target;
+    gDetect.reported = false;
+    gDetect.running = true;
+    App* ap = &app;
+    gDetect.thread = std::thread([ap, name, dir, target, frame, config, working, display, view] {
+        std::string err;
+        std::vector<float> rgb, unused;
+        bool ok = false;
+        {
+            ensureTrackEngine();
+            std::shared_lock<std::shared_timed_mutex> lock(ap->compM);
+            Node* t = ap->comp ? ap->comp->find(name) : nullptr;
+            Node* src = t ? t->input(0) : nullptr;
+            if (!src) err = "the AITracker or its input went away";
+            else ok = aitrack::renderModelFrame(*gTrackEngine, src, frame, 0, config, working, display, view, unused, &err, nullptr,
+                                                aitrack::FlorenceGrounder::kSize, &rgb);
+        }
+        std::vector<aitrack::Detection> found;
+        std::string device;
+        if (ok) {
+            try {  // loaded for this frame only: released (VRAM freed) as soon as it has answered
+                auto g = aitrack::FlorenceGrounder::open(dir, onnx::Device::Auto, &err);
+                if (!g) ok = false;
+                else {
+                    std::vector<aitrack::Grounding> got;
+                    ok = g->ground(rgb, target, got, &err);
+                    device = g->device();
+                    g->release();
+                    aitrack::NormBox box;
+                    if (ok && aitrack::pickGrounding(got, box)) {
+                        aitrack::Detection d;
+                        d.label = target, d.score = 1, d.box = box;
+                        found.push_back(d);
+                    }
+                }
+            } catch (const std::exception& ex) {
+                ok = false;
+                err = ex.what();
+            }
+        }
+        gDetect.error = ok ? "" : (err.empty() ? "the AI Target model failed" : err);
+        gDetect.found = std::move(found);
+        gDetect.device = device;
+        gDetect.running = false;
+    });
+    app.message(name + ": finding \"" + target + "\" on frame " + std::to_string((int)frame) + " (Florence-2)...");
+    return true;
+}
+
 bool aiTrackerDetecting() { return gDetect.running; }
 
 void aiTrackerPoll(App& app) {
@@ -644,8 +729,13 @@ void aiTrackerPoll(App& app) {
         if (gDetect.thread.joinable()) gDetect.thread.join();
         gDetect.reported = true;
         const std::string name = gDetect.node;
-        if (!gDetect.error.empty()) app.message(name + ": Auto-Detect failed: " + gDetect.error);
-        else if (gDetect.found.empty()) app.message(name + ": Auto-Detect found no subjects (try a lower min score or other classes)");
+        const std::string target = gDetect.target;
+        if (!gDetect.error.empty())
+            app.message(name + (target.empty() ? ": Auto-Detect failed: " : ": finding \"" + target + "\" failed: ") + gDetect.error);
+        else if (gDetect.found.empty())
+            app.message(target.empty() ? name + ": Auto-Detect found no subjects (try a lower min score or other classes)"
+                                       : name + ": couldn't find \"" + target + "\" on frame " + std::to_string((int)gDetect.frame) +
+                                             " (try other words: \"the wooden table\", \"the man's head\")");
         else {
             const auto found = gDetect.found;
             const double f = gDetect.frame, W = gDetect.W, H = gDetect.H;
@@ -674,7 +764,10 @@ void aiTrackerPoll(App& app) {
             gS.sel.clear();
             for (int i = 0; i < (int)found.size(); ++i) gS.sel.insert(first + i);
             std::string m = name + ": Auto-Detect added " + std::to_string(found.size()) + (found.size() == 1 ? " point:" : " points:");
-            for (size_t i = 0; i < found.size() && i < 6; ++i) {
+            if (!target.empty())
+                m = name + ": found \"" + target + "\" on frame " + std::to_string((int)f) +
+                    " and put a point on it (selected: Track Forward / Backward follows it)";
+            for (size_t i = 0; target.empty() && i < found.size() && i < 6; ++i) {
                 char b[80];
                 std::snprintf(b, sizeof(b), "%s %s %d%%", i ? "," : "", found[i].label.c_str(), (int)std::lround(found[i].score * 100));
                 m += b;
@@ -780,6 +873,10 @@ bool aiTrackerButton(App& app, Node* n, const std::string& action) {
     }
     if (action == "ait_auto_detect") {
         startAutoDetect(app, n);
+        return true;
+    }
+    if (action == "ait_find_target") {
+        startFindTarget(app, n);
         return true;
     }
     if (action == "ait_cancel") {

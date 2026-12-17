@@ -97,7 +97,11 @@ Pt mapPt(const Pt& p, const std::function<V2(double, double)>& f) {
     return o;
 }
 
-bool isStroke(const json& s) { return s.value("kind", std::string()) == "stroke"; }
+bool isStroke(const json& s) {
+    if (!s.is_object()) return false;
+    const auto k = s.find("kind");
+    return k != s.end() && k->is_string() && k->get_ref<const std::string&>() == "stroke";
+}
 
 bool animated(const json& s) { return s.contains("anim") && s["anim"].is_array() && !s["anim"].empty(); }
 
@@ -231,36 +235,68 @@ Xf transformAt(const json& s, double frame) {
     return m;
 }
 
-bool isLayer(const json& s) { return s.is_object() && s.value("kind", std::string()) == "layer"; }
+bool isLayer(const json& s) {
+    if (!s.is_object()) return false;
+    const auto k = s.find("kind");
+    return k != s.end() && k->is_string() && k->get_ref<const std::string&>() == "layer";
+}
 
-bool shown(const json& items, const json& s, double frame) {
+Layers::Layers(const json& items) {
+    if (!items.is_array()) return;
+    for (const json& it : items) {
+        if (!isLayer(it)) continue;
+        const auto nm = it.find("name");
+        byName_[nm != it.end() && nm->is_string() ? nm->get_ref<const std::string&>() : std::string()] = &it;  // (the last wins)
+    }
+}
+
+const json* Layers::find(const std::string& name) const {
+    const auto it = byName_.find(name);
+    return it == byName_.end() ? nullptr : it->second;
+}
+
+namespace {
+std::string parentOf(const json& s) {
+    if (!s.is_object()) return {};
+    const auto p = s.find("parent");
+    return p != s.end() && p->is_string() ? p->get<std::string>() : std::string();
+}
+}  // namespace
+
+bool shown(const Layers& layers, const json& s, double frame) {
     if (isLayer(s) || !s.value("visible", true) || !alive(s, frame)) return false;
-    std::string p = s.value("parent", std::string());
-    for (int depth = 0; !p.empty() && depth < 32 && items.is_array(); ++depth) {  // a hidden layer hides what's in it
-        const json* layer = nullptr;
-        for (auto& it : items)
-            if (isLayer(it) && it.value("name", std::string()) == p) layer = &it;
+    std::string p = parentOf(s);
+    for (int depth = 0; !p.empty() && depth < 32; ++depth) {  // a hidden layer hides what's in it
+        const json* layer = layers.find(p);
         if (!layer) break;
         if (!layer->value("visible", true)) return false;
-        p = layer->value("parent", std::string());
+        p = parentOf(*layer);
     }
     return true;
 }
 
-Xf parentTransformAt(const json& items, const json& s, double frame) {
+Xf parentTransformAt(const Layers& layers, const json& s, double frame) {
     Xf m;
-    std::string p = s.is_object() ? s.value("parent", std::string()) : std::string();
-    for (int depth = 0; !p.empty() && depth < 32 && items.is_array(); ++depth) {  // (a loop can't hang it)
-        const json* layer = nullptr;
-        for (auto& it : items)
-            if (isLayer(it) && it.value("name", std::string()) == p) layer = &it;
+    std::string p = parentOf(s);
+    for (int depth = 0; !p.empty() && depth < 32; ++depth) {  // (a loop can't hang it)
+        const json* layer = layers.find(p);
         if (!layer) break;
         m = transformAt(*layer, frame) * m;  // outer layers apply last
-        p = layer->value("parent", std::string());
+        p = parentOf(*layer);
     }
     return m;
 }
 
+Xf worldTransformAt(const Layers& layers, const json& s, double frame) { return parentTransformAt(layers, s, frame) * transformAt(s, frame); }
+
+// One item on its own: no need to index every layer when it's in none
+bool shown(const json& items, const json& s, double frame) {
+    if (isLayer(s) || !s.value("visible", true) || !alive(s, frame)) return false;
+    return parentOf(s).empty() || shown(Layers(items), s, frame);
+}
+Xf parentTransformAt(const json& items, const json& s, double frame) {
+    return parentOf(s).empty() ? Xf() : parentTransformAt(Layers(items), s, frame);
+}
 Xf worldTransformAt(const json& items, const json& s, double frame) { return parentTransformAt(items, s, frame) * transformAt(s, frame); }
 
 std::vector<std::array<double, 3>> pointPath(const json& items, const json& shape, int point, double first, double last) {
@@ -1139,9 +1175,10 @@ public:
         }
         const json& its = items();
         h = hashCombine(h, its.size());
+        const roto::Layers layers(its);
         for (size_t i = 0; i < its.size(); ++i) {
             const json& it = its[i];
-            if (roto::isStroke(it) && !roto::shown(its, it, frame)) continue;  // not on this frame: no part of it
+            if (roto::isStroke(it) && !roto::shown(layers, it, frame)) continue;  // not on this frame: no part of it
             h = hashCombine(h, i);
             add(it);
         }
@@ -1251,8 +1288,9 @@ public:
     // Extra background needed around a region: clone sources and blur brushes.
     int bgPad(double frame, double sc) const {
         double pad = 0;
+        const roto::Layers layers(items());
         for (auto& s : items()) {
-            if (!roto::isStroke(s) || !roto::shown(items(), s, frame)) continue;
+            if (!roto::isStroke(s) || !roto::shown(layers, s, frame)) continue;
             std::string tool = s.value("tool", std::string("paint"));
             double size = s.value("size", 25.0);
             if (tool == "clone" && s.contains("offset") && s["offset"].is_array() && s["offset"].size() == 2)
@@ -1602,6 +1640,7 @@ private:
         fl->shown.resize(its.size(), 0);
         fl->strokes.resize(its.size());
         fl->under.resize(its.size(), 0);
+        const roto::Layers layers(its);
         uint64_t uh = hashBytes(&sc, sizeof sc, hashBytes(&frame, sizeof frame));
         for (auto& [k, v] : params.data.items())
             if (k != "shapes") {
@@ -1613,7 +1652,7 @@ private:
             const json& it = its[i];
             fl->under[i] = uh;
             if (!roto::isStroke(it)) fl->lastNonStroke = i + 1;
-            if (!roto::shown(its, it, frame)) continue;
+            if (!roto::shown(layers, it, frame)) continue;
             {
                 const std::string dump = it.dump();
                 if (dump.find("\"expr\"") != std::string::npos) fl->keepTiles = false;  // (it may follow another node)
@@ -1622,7 +1661,7 @@ private:
             fl->shown[i] = 1;
             if (!roto::isStroke(it)) continue;
             auto d = std::make_unique<StrokeDraw>();
-            d->pts = roto::strokePoints(it, frame, roto::parentTransformAt(its, it, frame));
+            d->pts = roto::strokePoints(it, frame, roto::parentTransformAt(layers, it, frame));
             const std::string tool = it.value("tool", std::string("paint"));
             double reach = it.value("size", 25.0) * 0.5 * 2.0 + 2;  // (pressure can double a dab)
             if (tool == "smear") reach += it.value("size", 25.0);
@@ -1751,8 +1790,9 @@ private:
     // Clones and reveals from other frames: the result depends on those frames too.
     uint64_t pastHash(Engine& e, double frame) override {
         uint64_t h = 0;
+        const roto::Layers layers(items());
         for (auto& s : items()) {
-            if (!roto::isStroke(s) || !roto::shown(items(), s, frame)) continue;
+            if (!roto::isStroke(s) || !roto::shown(layers, s, frame)) continue;
             const std::string tool = s.value("tool", std::string("paint"));
             if (tool == "repair") {
                 const auto [lo, hi] = repairFrames(s, frame);

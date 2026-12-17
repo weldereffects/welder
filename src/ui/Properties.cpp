@@ -897,6 +897,9 @@ void stringEdit(Ctx& c, const KnobDef& k, const std::string& curVal, float width
         std::string val = buf;
         change(c, k.name, [val](json& j) { j = val; });
     }
+    // AITracker's AI Target: Enter finds it on this frame (as its Find button does), so typing the
+    // words and pressing Enter visibly does something (#225)
+    if (enter && c.node->type == "AITracker" && k.name == "ai_target") startFindTarget(c.app, c.node, buf);
     if (wide.count(wkey)) c.wideText = curVal;  // drawn under the row, after its buttons
 }
 
