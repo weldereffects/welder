@@ -308,6 +308,8 @@ int frameNumberOf(const std::string& file) {
 
 std::string sequencePatternFor(const std::string& file) {
     namespace fs = std::filesystem;
+    // A movie is one file whatever its name ends in: clip_0042.mov stays clip_0042.mov (#225).
+    if (movie::isMoviePath(file)) return file;
     fs::path fp(file);
     std::string stem = fp.stem().string();
     size_t e = stem.size();

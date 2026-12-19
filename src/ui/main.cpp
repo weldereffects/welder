@@ -1673,6 +1673,8 @@ int main(int argc, char** argv) {
                         std::sscanf(arg.c_str(), "%f,%f", &dx, &dy);
                         ui.roto.cloneOffset = ImVec2(dx, dy);
                         ui.roto.cloneOffsetSet = true;
+                    } else if (what == "clonesource") {  // where new clones take their pixels: fg, bg or bg1
+                        ui.roto.cloneSourceInput = arg;
                     } else if (what == "ptrack") {  // tracked paint: the Tracker new strokes follow
                         ui.roto.paintTrack = arg;
                     } else if (what == "pressure") {  // a pen pressing this hard (negative: back to the mouse)

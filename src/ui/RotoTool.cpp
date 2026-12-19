@@ -507,6 +507,20 @@ json newStrokeJson(const RotoState& r, const json& items, double frame, bool nam
     return s;
 }
 
+// Where a clone / reveal stroke takes its pixels, as "bg@1001" (which picture, which frame), or "" when
+// that is the picture the viewer shows (the painted picture, fg, on this frame) or the stroke takes none.
+std::string paintSourceOf(const json& s, double frame) {
+    const std::string tool = s.value("tool", std::string("paint"));
+    if (tool != "clone" && tool != "reveal") return "";
+    const std::string src = s.value("source", std::string(tool == "reveal" ? "bg1" : "bg"));
+    const double off = s.value("time_offset", 0.0);
+    const double f = s.value("time_mode", std::string("relative")) == "absolute" ? off : frame + off;
+    if (src == "fg" && f == frame) return "";
+    char b[96];
+    std::snprintf(b, sizeof b, "%s@%.6g", src.c_str(), f);
+    return b;
+}
+
 // The live preview of a stroke being painted (the classic paint feedback): a mesh over the stroke
 // whose vertices carry the brush's coverage, worked out as the renderer does it (soft edge, spacing,
 // pressure, no dab pile-up). A clone shows the viewer's own pixels from its source - through the
@@ -544,7 +558,12 @@ void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, cons
                            s["color"].size() >= 4;
     const int fxMode = tool == "dodge" ? 2 : tool == "burn" ? 3 : tool == "blur" ? 4 : tool == "sharpen" ? 5 : 0;
     const bool fxLive = fxMode && vi.tex && !vi.bounds.empty() && vi.scale > 0;
-    const bool textured = (tool == "clone" || paintLive || fxLive) && vi.tex && !vi.bounds.empty();
+    // clone / reveal: from the viewed picture, or from the source rendered beside it (bg, bg1, another frame, #225)
+    const std::string srcKey = paintSourceOf(s, ui.paintSourceFrame);
+    const auto& ps = ui.paintSource;
+    const bool fromSource = !srcKey.empty() && ps.tex && ps.key == srcKey && !ps.bounds.empty() && ps.scale > 0;
+    const bool cloneLive = tool == "clone" || fromSource;  // (a clone's source not rendered yet: the viewed picture meanwhile)
+    const bool textured = (cloneLive || paintLive || fxLive) && vi.tex && !vi.bounds.empty();
     // clone: destination -> source (rotate / scale about the stroke's start, then the offset), as the renderer
     double m00 = 1, m01 = 0, m10 = 0, m11 = 1, mtx = 0, mty = 0;
     if (textured && !paintLive && !fxLive) {
@@ -563,15 +582,20 @@ void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, cons
         for (int k = 0; k < 3; ++k) dp.paintRGB[k] = s["color"][k].get<float>() * a;
         dp.paint = 1;
         ca = 1;  // (the vertex alpha is the coverage x opacity: the shader does the rest)
-    } else if (textured && tool == "clone" && vi.scale > 0 && vi.bounds.width() > 0 && vi.bounds.height() > 0) {
+    } else if (textured && cloneLive && vi.scale > 0 && vi.bounds.width() > 0 && vi.bounds.height() > 0) {
         // clone: the shader blends the source over the destination in the working space, as the render
-        // does (#166). The vertices carry the destination's uv; the source's is a uv -> uv transform.
+        // does (#166). The vertices carry the destination's uv; the source's is a uv -> uv transform,
+        // into the viewed picture or the source's own texture (its region and scale, #225).
         const double bw = vi.bounds.width(), bh = vi.bounds.height(), bx = vi.bounds.x1, by = vi.bounds.y1, sc = vi.scale;
+        const Box& sb = fromSource ? ps.bounds : vi.bounds;
+        const double ss = fromSource ? ps.scale : sc, sw = sb.width(), sh = sb.height();
+        const double k = ss / sc;  // (destination pixels -> source texture pixels)
         dp.paint = 6;
-        dp.paintXfU[0] = (float)m00, dp.paintXfU[1] = (float)(m01 * bh / bw);
-        dp.paintXfU[2] = (float)((m00 * bx + m01 * by + sc * mtx - bx) / bw);
-        dp.paintXfV[0] = (float)(m10 * bw / bh), dp.paintXfV[1] = (float)m11;
-        dp.paintXfV[2] = (float)((m10 * bx + m11 * by + sc * mty - by) / bh);
+        dp.paintSrcTex = fromSource ? ps.tex : 0;
+        dp.paintXfU[0] = (float)(k * m00 * bw / sw), dp.paintXfU[1] = (float)(k * m01 * bh / sw);
+        dp.paintXfU[2] = (float)((k * (m00 * bx + m01 * by) + ss * mtx - sb.x1) / sw);
+        dp.paintXfV[0] = (float)(k * m10 * bw / sh), dp.paintXfV[1] = (float)(k * m11 * bh / sh);
+        dp.paintXfV[2] = (float)((k * (m10 * bx + m11 * by) + ss * mty - sb.y1) / sh);
         m00 = 1, m01 = 0, m10 = 0, m11 = 1, mtx = 0, mty = 0;
         ca = 1;
     } else if (fxLive) {  // the effect on the viewer's own pixels, as the render will work it out (Roto.cpp)
@@ -1379,6 +1403,50 @@ void snapSelectedToEdges(App& app, UiState& ui, Node* n) {
 }
 
 }  // namespace
+
+// The clone / reveal preview's source when it isn't the viewed picture: the RotoPaint's bg or bg1 input
+// (or the painted picture on another frame), rendered beside the viewer over the same region and kept
+// as a texture. Before, the preview always showed the viewed (painted, fg) picture, so a clone from bg
+// or bg1 changed when its render landed (#225).
+void updatePaintSource(App& app, UiState& ui, const Box& region, double scale) {
+    auto& ps = ui.paintSource;
+    ps.want.clear();
+    ui.paintSourceFrame = app.frame;
+    Node* n = activeRoto(app);
+    const RotoState& r = ui.roto;
+    if (!n || !paintNode(n) || region.empty() || scale <= 0) return;
+    // the newest stroke waiting for its render, else what the next stroke takes
+    json s;
+    if (!r.pendingStrokes.empty()) s = r.pendingStrokes.back();
+    else if (r.tool == Tool::Clone || r.tool == Tool::Reveal) s = newStrokeJson(r, json::array(), app.frame, false);
+    else return;
+    const std::string want = paintSourceOf(s, app.frame);
+    if (want.empty()) return;
+    const size_t at = want.rfind('@');
+    const std::string src = want.substr(0, at);
+    const double f = std::atof(want.c_str() + at + 1);
+    Node* in = src == "fg" ? n : n->input(src == "bg1" ? 1 : 0);
+    if (!in) return;  // (nothing connected: the render has nothing to take either)
+    ps.want = want;
+    app.requestAuxView("#paint-source", in->name, "", f, region, scale);
+    ViewResult res = app.auxResult("#paint-source");
+    if (!res.image || res.serial == ps.serial || res.node != in->name || res.frame != f) return;
+    ps.serial = res.serial;
+    const Image& img = pixels(res);
+    const int W = img.bounds.width(), H = img.bounds.height(), nc = img.nch();
+    if (W <= 0 || H <= 0) return;
+    const int m[4] = {img.ch("R"), img.ch("G"), img.ch("B"), img.ch("A")};
+    static std::vector<float> buf;
+    buf.resize((size_t)W * H * 4);
+    const float* sp = img.data.data();
+    for (size_t i = 0; i < (size_t)W * H; ++i, sp += nc)
+        for (int k = 0; k < 4; ++k) buf[i * 4 + k] = m[k] >= 0 ? sp[m[k]] : (k == 3 ? 1.0f : 0.0f);
+    viewerUploadFloat(ps.tex, ps.texW, ps.texH, W, H, buf.data());
+    ps.key = want;
+    ps.bounds = img.bounds;
+    ps.scale = res.scale;
+}
+
 
 static bool hasViewerTools(const Node* n) {
     const std::string& t = n->type;

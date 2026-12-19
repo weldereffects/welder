@@ -3885,6 +3885,9 @@ int main(int argc, char** argv) {
         for (int f : {7, 8}) std::ofstream(dir / ("render" + std::to_string(f) + "0.png")) << "x";
         CHECK(sequencePatternFor((dir / "shot-0002.png").string()) == (dir / "shot-####.png").generic_string());
         CHECK(sequencePatternFor((dir / "render70.png").string()) == (dir / "render##.png").generic_string());
+        // a movie is one file, however many like it sit beside it (#225)
+        for (int f : {1, 2}) std::ofstream(dir / ("clip_000" + std::to_string(f) + ".mov")) << "x";
+        CHECK(sequencePatternFor((dir / "clip_0001.mov").string()) == (dir / "clip_0001.mov").string());
         // from the name alone (a drop from a network share whose folder can't be listed again, #210)
         CHECK(framePatternOf("/mnt/d/shot.0012.exr") == "/mnt/d/shot.####.exr");
         CHECK(frameNumberOf("/mnt/d/shot.0012.exr") == 12);
@@ -4818,6 +4821,44 @@ int main(int argc, char** argv) {
             rr();
             std::printf("  + one %s stroke: %.0f ms\n", tool, ms());
         }
+    });
+
+    if (std::getenv("STRATA_BENCH_PAINT")) test("bench: clones from far away on a 4K plate, fg / bg / bg1 (#225)", [] {
+        json shapes = json::array();
+        unsigned st = 11;
+        auto rnd = [&](double lo, double hi) { st = st * 1664525u + 1013904223u; return lo + (hi - lo) * ((st >> 8) / double(1 << 24)); };
+        for (int i = 0; i < 20; ++i) {
+            const double x = rnd(200, 3600), y = rnd(200, 1900);
+            shapes.push_back({{"name", "P" + std::to_string(i)}, {"kind", "stroke"}, {"tool", "paint"}, {"size", 40}, {"hardness", 0.5},
+                              {"opacity", 1}, {"color", {rnd(0, 1), rnd(0, 1), rnd(0, 1), 1}}, {"points", {{x, y, 1}, {x + rnd(-300, 300), y + rnd(-300, 300), 1}}}});
+        }
+        auto c = comp(json::array({
+            {{"name", "P"}, {"type", "TestPattern"}},
+            {{"name", "Q"}, {"type", "Noise"}},
+            {{"name", "RP"}, {"type", "RotoPaint"}, {"inputs", {"P", "Q"}}, {"params", {{"shapes", shapes}}}},
+        }), 3840, 2160);
+        auto t0 = std::chrono::steady_clock::now();
+        auto ms = [&] { const double v = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); t0 = std::chrono::steady_clock::now(); return v; };
+        Engine eng;
+        Node* rp = c->find("RP");
+        const Box view(800, 600, 2000, 1400);  // (a zoomed-in viewer: the sources are off screen)
+        auto rr = [&] { eng.renderRegion(rp, 1, view); };
+        rr();
+        std::printf("  first render: %.0f ms\n", ms());
+        int n = 0;
+        for (int round = 0; round < 2; ++round)
+            for (const char* src : {"fg", "bg", "bg1"}) {
+                const double far = round == 0 ? 1700 : 300;
+                json s = {{"name", std::string("C") + std::to_string(n++)}, {"kind", "stroke"}, {"tool", "clone"}, {"size", 60}, {"hardness", 0.5},
+                          {"opacity", 1}, {"offset", {-far, far * 0.4}}, {"points", {{1000 + n * 60, 800, 1}, {1300 + n * 60, 1000, 1}, {1500 + n * 60, 900, 1}}}};
+                if (std::string(src) != "bg") s["source"] = src;
+                shapes.push_back(s);
+                rp->params.data["shapes"] = shapes;
+                rp->paramsChanged();
+                ms();
+                rr();
+                std::printf("  + clone from %s, %.0f px away: %.0f ms\n", src, far, ms());
+            }
     });
 
     test("sharpen: no bright rim at the frame edge (#186)", [] {

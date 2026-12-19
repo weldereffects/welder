@@ -382,8 +382,11 @@ void TrackingWorker::run(TrackJob job, FrameSource source, ModelFactory makeMode
     frame.wantLuma = job.refine;
     std::vector<Vec2> xy;
     std::vector<double> vis;
-    double msTotal = 0;
+    double msTotal = 0, msFetch = 0, msModel = 0, msRefine = 0;
     int msCount = 0, refined = 0, tried = 0;
+    auto since = [](std::chrono::steady_clock::time_point t) {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+    };
     for (int dir : dirs) {
         if (cancel_ || !error.empty()) break;
         // per direction: what the model was started from (the seed, or the last cut it re-found the target on)
@@ -418,6 +421,7 @@ void TrackingWorker::run(TrackJob job, FrameSource source, ModelFactory makeMode
                 error = err.empty() ? "tracking failed on frame " + std::to_string((int)f) : err;
                 break;
             }
+            const double fetchMs = since(t0);
             // a hard cut between the last frame and this one?
             bool cut = false;
             if (job.detectCuts) {
@@ -486,10 +490,12 @@ void TrackingWorker::run(TrackJob job, FrameSource source, ModelFactory makeMode
                 status_.frame = f;
                 continue;
             }
+            const auto tModel = std::chrono::steady_clock::now();
             if (!model->step(frame.rgb, xy, vis, &err)) {
                 error = err.empty() ? "tracking failed on frame " + std::to_string((int)f) : err;
                 break;
             }
+            const double modelMs = since(tModel);
             if (xy.size() < seedPos.size() || vis.size() < seedPos.size()) {
                 error = "the model gave " + std::to_string(xy.size()) + " points for " + std::to_string(seedPos.size());
                 break;
@@ -512,6 +518,7 @@ void TrackingWorker::run(TrackJob job, FrameSource source, ModelFactory makeMode
                 std::vector<double> ww(w.begin() + i * per, w.begin() + (i + 1) * per);
                 return solveSimilarity(a, b, ww, true, sim);
             };
+            const auto tRefine = std::chrono::steady_clock::now();
             if (job.refine && !seedPatches.empty() && !frame.luma.empty()) {
                 for (size_t i = 0; i < np; ++i) {
                     if (lost[i]) continue;
@@ -528,8 +535,9 @@ void TrackingWorker::run(TrackJob job, FrameSource source, ModelFactory makeMode
                     }
                 }
             }
-            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            const double ms = since(t0);
             msTotal += ms, ++msCount;
+            msFetch += fetchMs, msModel += modelMs, msRefine += since(tRefine);
             for (size_t i = 0; i < np; ++i) {
                 if (lost[i]) {
                     keyLost(i);
@@ -559,6 +567,9 @@ void TrackingWorker::run(TrackJob job, FrameSource source, ModelFactory makeMode
             status_.done += 1;
             status_.frame = f;
             status_.msPerFrame = msTotal / std::max(1, msCount);
+            status_.msFetch = msFetch / std::max(1, msCount);
+            status_.msModel = msModel / std::max(1, msCount);
+            status_.msRefine = msRefine / std::max(1, msCount);
             status_.refined = refined, status_.refineTried = tried;
         }
     }

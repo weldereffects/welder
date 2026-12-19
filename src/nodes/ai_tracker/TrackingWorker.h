@@ -121,6 +121,7 @@ public:
         std::string device;  // "CUDA" / "CPU"
         std::string note;
         double msPerFrame = 0;
+        double msFetch = 0, msModel = 0, msRefine = 0;  // where a frame's time went (per frame): the picture, the model, Neural Refine
         int refined = 0, refineTried = 0;  // Neural Refine: points polished / looked at
         std::vector<double> cuts;          // frames flagged as hard cuts
         int found = 0, missed = 0;         // AI Target found / not found (seed frame and cuts)
