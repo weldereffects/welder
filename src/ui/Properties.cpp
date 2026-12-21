@@ -2084,12 +2084,14 @@ void knobBody(Ctx& c, const KnobDef& k) {
                                                           ".ccc", ".cdl", ".clf", ".ctf", ".lut", ".itx", ".look", ".mga", ".vf"}
                                : std::vector<std::string>{".exr", ".dpx", ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".hdr",
                                                           ".mov", ".mp4", ".mkv", ".avi", ".mxf", ".m4v", ".webm", ".mts"},
-                           [app, name, key](const std::string& path) {
+                           [app, name, key, ui = &c.ui](const std::string& path) {
                                app->checkpoint();
-                               app->edit([name, key, path](Comp& comp) {
+                               // Picking one frame of a sequence reads the whole sequence, unless the
+                               // browser's "sequences" switch is off: then the file picked is the file read (#225).
+                               const bool seqs = ui->fileDialog.sequences;
+                               app->edit([name, key, path, seqs](Comp& comp) {
                                    if (Node* n = comp.find(name)) {
-                                       // Picking one frame of a sequence reads the whole sequence.
-                                       n->params.data[key] = n->type == "Read" || n->type == "DeepRead" ? sequencePatternFor(path) : path;
+                                       n->params.data[key] = (n->type == "Read" || n->type == "DeepRead") && seqs ? sequencePatternFor(path) : path;
                                        updateReadRange(n);
                                        n->paramsChanged();
                                    }

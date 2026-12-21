@@ -26,6 +26,9 @@ struct DisplayParams {
     float paintRGB[3] = {0, 0, 0};
     float paintFx[3] = {1, 0, 1};
     float paintXfU[3] = {1, 0, 0}, paintXfV[3] = {0, 1, 0};  // clone: destination uv -> source uv
+    // clone / reveal from another picture than the one shown (bg, bg1, another frame, #225): its texture,
+    // which paintXfU/V then index (0: the source is the shown picture itself)
+    unsigned int paintSrcTex = 0;
     // OCIO display transform (working space -> display / view); null: plain sRGB encode
     std::shared_ptr<const color::GpuShader> ocio;
 };

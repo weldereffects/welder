@@ -37,6 +37,7 @@
 #include "nodes/ai_tracker/TrackerOverlay.h"
 #include "Tablet.h"
 #include "core/Crash.h"
+#include "core/Watchdog.h"
 #include "SmokeTest.h"
 #include "core/FrameList.h"
 #include "ViewerGL.h"
@@ -705,7 +706,11 @@ int main(int argc, char** argv) {
     int scanIdx = 0, scanResult = 0;
     std::vector<ImGuiID> conflicts;
     std::string lastTitle;
+    // a window that stops answering for 8 s leaves a freeze report (every thread's stack) next to the
+    // crash reports (core/Watchdog.h); STRATA_WATCHDOG_SECONDS changes the time, 0 turns it off
+    watchdog::start(crash::dir(), 8.0);
     while (true) {
+        watchdog::beat();
         if (glfwWindowShouldClose(win) || ui.requestQuit) {
             ui.requestQuit = false;
             if (app.dirty && opt.screenshot.empty()) {
@@ -723,6 +728,7 @@ int main(int argc, char** argv) {
             glfwPollEvents();
         else glfwWaitEventsTimeout(app.rendering() ? 0.05 : 0.5);
         strata::memory::check();  // (a few times a second at most) the caches within the RAM budget, even while idle
+        watchdog::beat();  // (waiting for events is not a freeze)
         const auto frameWorkStart = std::chrono::steady_clock::now();  // (WELDER_DEBUG_FRAMES)
         // the parts of this frame (the Performance panel and --smoke say which part a slow frame spent its time in)
         auto lastMark = frameWorkStart;
@@ -1675,6 +1681,8 @@ int main(int argc, char** argv) {
                         std::sscanf(arg.c_str(), "%f,%f", &dx, &dy);
                         ui.roto.cloneOffset = ImVec2(dx, dy);
                         ui.roto.cloneOffsetSet = true;
+                    } else if (what == "clonesource") {  // where new clones take their pixels: fg, bg or bg1
+                        ui.roto.cloneSourceInput = arg;
                     } else if (what == "ptrack") {  // tracked paint: the Tracker new strokes follow
                         ui.roto.paintTrack = arg;
                     } else if (what == "pressure") {  // a pen pressing this hard (negative: back to the mouse)
@@ -2790,6 +2798,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    watchdog::stop();  // (shutting down may take a while: not a freeze)
     setCinema(win, ui, false);  // the window as it was before cinema mode, to save
     if (restoreWindow) saveWindowState(win);
     startupDone();

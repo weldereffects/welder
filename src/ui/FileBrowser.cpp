@@ -161,7 +161,8 @@ std::vector<Row> listDir(const std::string& dir, bool sequences, bool split, con
         size_t k = stem.size();
         while (k > 0 && std::isdigit((unsigned char)stem[k - 1])) --k;
         const size_t digits = stem.size() - k;
-        if (!sequences || digits == 0 || digits > 9) {
+        // a movie is one file however its name ends (clip_0042.mov), never a frame of a sequence (#225)
+        if (!sequences || digits == 0 || digits > 9 || movie::isMoviePath(u8(e.path()))) {
             singles.push_back(e);
             continue;
         }
