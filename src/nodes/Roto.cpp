@@ -1285,7 +1285,10 @@ public:
         return c ? all.intersect(*c) : all;
     }
 
-    // Extra background needed around a region: clone sources and blur brushes.
+    // Extra background needed around a region: the brushes that reach past the pixel they change (blur,
+    // sharpen, smear). Not clones: a clone fetches its own source area, from whichever input it takes it.
+    // Padding every tile by the largest clone offset made one stroke cloned from 2600 px away fetch a
+    // 5000-pixel square of the input for every tile of the frame: 12 s for a 4K frame (#225).
     int bgPad(double frame, double sc) const {
         double pad = 0;
         const roto::Layers layers(items());
@@ -1293,8 +1296,6 @@ public:
             if (!roto::isStroke(s) || !roto::shown(layers, s, frame)) continue;
             std::string tool = s.value("tool", std::string("paint"));
             double size = s.value("size", 25.0);
-            if (tool == "clone" && s.contains("offset") && s["offset"].is_array() && s["offset"].size() == 2)
-                pad = std::max(pad, std::hypot(s["offset"][0].get<double>(), s["offset"][1].get<double>()) + size);
             if (tool == "blur" || tool == "sharpen" || tool == "smear") pad = std::max(pad, size * 0.5 + 2);
         }
         return (int)std::ceil(pad * sc);

@@ -91,7 +91,7 @@ void* keepParams(const DisplayParams& d) {
 struct Program {
     GLuint prog = 0;
     bool failed = false;
-    GLint uProj = -1, uTex = -1, uGain = -1, uGamma = -1, uSat = -1, uChannel = -1, uMatte = -1, uRaw = -1, uPaint = -1, uPaintRGB = -1, uPaintFx = -1, uPaintXfU = -1, uPaintXfV = -1;
+    GLint uProj = -1, uTex = -1, uGain = -1, uGamma = -1, uSat = -1, uChannel = -1, uMatte = -1, uRaw = -1, uPaint = -1, uPaintRGB = -1, uPaintFx = -1, uPaintXfU = -1, uPaintXfV = -1, uPaintSrc = -1, uSourceTex = -1;
     std::vector<std::pair<GLuint, GLenum>> luts;  // texture, target (units 1..n)
     std::vector<GLint> lutSamplers;
 };
@@ -131,6 +131,8 @@ uniform vec3 PaintRGB;  // (premultiplied by the brush colour's alpha)
 uniform vec3 PaintFx;   // dodge / burn / blur / sharpen: effect, tone range (0 all 1 shadows 2 mids 3 highs), radius (texels)
 uniform vec3 PaintXfU;  // clone: the source's uv from the destination's, (u, v, 1) . these
 uniform vec3 PaintXfV;
+uniform int PaintSrc;          // clone / reveal: 1 takes the source from SourceTex (bg, bg1, another frame)
+uniform sampler2D SourceTex;
 out vec4 Out_Color;
 )";
 const char* kSrgbDisplay = R"(
@@ -152,7 +154,9 @@ void main() {
         // made a soft or part-opacity clone look different once rendered (#166)
         if (any(lessThan(Frag_UV, vec2(0.0))) || any(greaterThan(Frag_UV, vec2(1.0)))) discard;
         vec3 q = vec3(Frag_UV, 1.0);
-        vec4 s = texture(Texture, vec2(dot(PaintXfU, q), dot(PaintXfV, q)));
+        vec2 su = vec2(dot(PaintXfU, q), dot(PaintXfV, q));
+        vec4 s = PaintSrc != 0 ? texture(SourceTex, su) : texture(Texture, su);
+        if (PaintSrc != 0 && (any(lessThan(su, vec2(0.0))) || any(greaterThan(su, vec2(1.0))))) s = vec4(0.0);  // (off its picture: empty, as the render)
         c.rgb = s.rgb * Frag_A + c.rgb * (1.0 - Frag_A);
         c.a = Frag_A + c.a * (1.0 - Frag_A);
     } else if (Paint >= 2) {  // the effect tools, worked out as the render does them (Roto.cpp), on the viewer's pixels
@@ -285,6 +289,8 @@ Program* program(const std::shared_ptr<const color::GpuShader>& ocio) {
     P.uPaintFx = pGetUniformLocation(p, "PaintFx");
     P.uPaintXfU = pGetUniformLocation(p, "PaintXfU");
     P.uPaintXfV = pGetUniformLocation(p, "PaintXfV");
+    P.uPaintSrc = pGetUniformLocation(p, "PaintSrc");
+    P.uSourceTex = pGetUniformLocation(p, "SourceTex");
     if (ocio) {
         GLint prevTex = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
@@ -330,6 +336,14 @@ void bindDisplayProgram(const ImDrawList*, const ImDrawCmd* cmd) {
             glBindTexture(P->luts[i].second, P->luts[i].first);
             if (P->lutSamplers[i] >= 0) pUniform1i(P->lutSamplers[i], 1 + (GLint)i);
         }
+        pActiveTexture(kTexture0);
+    }
+    if (P->uPaintSrc >= 0) pUniform1i(P->uPaintSrc, g_params.paint == 6 && g_params.paintSrcTex ? 1 : 0);
+    if (P->uSourceTex >= 0) {  // (on the unit after the LUTs)
+        const GLint unit = 1 + (GLint)P->luts.size();
+        pActiveTexture(kTexture0 + (GLenum)unit);
+        glBindTexture(GL_TEXTURE_2D, g_params.paint == 6 && g_params.paintSrcTex ? (GLuint)g_params.paintSrcTex : 0);
+        pUniform1i(P->uSourceTex, unit);
         pActiveTexture(kTexture0);
     }
     if (g_params.ocio)

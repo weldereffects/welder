@@ -807,9 +807,10 @@ void aiTrackerPoll(App& app) {
         if (!st.error.empty()) m += "tracking stopped: " + st.error;
         else if (st.cancelled) m += "tracking cancelled after " + std::to_string(st.done) + " frames (the keys so far stay)";
         else {
-            char b[160];
-            std::snprintf(b, sizeof(b), "tracked %s, %d frames on %s (%.0f ms a frame)", gRun.label.c_str(), st.done,
-                          st.device.c_str(), st.msPerFrame);
+            char b[256];
+            // with where the time went, so a slow track says whether it was the pictures, the model or the polish
+            std::snprintf(b, sizeof(b), "tracked %s, %d frames on %s (%.0f ms a frame: picture %.0f, model %.0f, refine %.0f)",
+                          gRun.label.c_str(), st.done, st.device.c_str(), st.msPerFrame, st.msFetch, st.msModel, st.msRefine);
             m += b;
             if (st.refineTried > 0) m += ", refined " + std::to_string(st.refined) + " of " + std::to_string(st.refineTried) + " point positions";
             if (gRun.smoothSigma > 0) m += ", smoothed";

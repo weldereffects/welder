@@ -661,7 +661,8 @@ void createNode(App& app, UiState& ui, const std::string& type, const json& para
                            if (atValid) ui.graph.createAt.x += 130 * (float)ui.graph.readsCreated;
                            ++ui.graph.readsCreated;
                            app.selection.clear();
-                           createNode(app, ui, "Read", {{"file", sequencePatternFor(path)}}, branch);
+                           // the browser's "sequences" switch off: the file picked is the file read (#225)
+                           createNode(app, ui, "Read", {{"file", ui.fileDialog.sequences ? sequencePatternFor(path) : path}}, branch);
                        },
                        app.compPath.empty() ? "" : std::filesystem::path(app.compPath).parent_path().string());
         ui.fileDialog.allowNext = true;

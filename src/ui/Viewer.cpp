@@ -1333,6 +1333,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     } else if (v.overlays || bareRoto) {
         ViewXf xf{center, v.pan, v.zoom, vpar};
         ui.viewerImage = {res.image && v.tex && !v.texBounds.empty() ? v.tex : 0u, v.texBounds, v.texScale, dp};
+        updatePaintSource(app, ui, v.reqRegion, v.reqScale);  // (a clone from bg / bg1 / another frame: its picture, #225)
         ui.roto.bare = !v.overlays;
         drawRotoViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
     }

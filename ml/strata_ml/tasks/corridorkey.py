@@ -355,6 +355,36 @@ def tolerant_remove(remove, log=lambda s: None):
     return safe_remove
 
 
+def float_inputs(model):
+    """CorridorKey runs its stages under torch.autocast("cuda", bfloat16), and some of what it feeds them is
+    bfloat16 (the hint, the carried matte). Away from CUDA that autocast does nothing, so the float32 model
+    met bfloat16 inputs: "Input type (BFloat16) and bias type (float) should be the same" on the CPU fallback
+    (#225, a Radeon whose DirectML couldn't load the model). Each stage gets its half-precision inputs as
+    float32 there. Returns the hooks (remove() each to undo)."""
+    import torch
+
+    def cast(v):
+        if isinstance(v, torch.Tensor) and v.dtype in (torch.bfloat16, torch.float16):
+            return v.float()
+        if isinstance(v, (list, tuple)):
+            return type(v)(cast(x) for x in v)
+        if isinstance(v, dict):
+            return {k: cast(x) for k, x in v.items()}
+        return v
+
+    def hook(_m, args, kwargs):
+        return cast(args), cast(kwargs)
+
+    hooks = []
+    for _name, m in model.named_modules():
+        if m is model:
+            continue
+        p0 = next(m.parameters(recurse=True), None)
+        if p0 is not None and p0.dtype == torch.float32:  # (a stage kept in half precision is left as it is)
+            hooks.append(m.register_forward_pre_hook(hook, with_kwargs=True))
+    return hooks
+
+
 class cuda_calls_to:
     """While CorridorKey runs, its own .cuda() calls go to `dev` when that isn't a CUDA (or ROCm) GPU.
     Its runtime moves the first stage with model.foundations.cuda(), which on the CPU fallback (and on
@@ -436,6 +466,8 @@ def run_core(ctx, p):
                 raise RuntimeError(f"CorridorKey couldn't load on the GPU ({why}) or on the CPU "
                                    f"({str(e2).strip().splitlines()[0][:200] if str(e2).strip() else type(e2).__name__})") from e2
         ctx.check()
+        if dev.kind not in ("cuda", "rocm"):
+            float_inputs(model)
         cfg = inference_config(p, p.get("fps", 24.0), os.path.join(work, "tmp"), dev)
         out_dir = os.path.join(work, "out")
         state = {"error": None, "done": False}

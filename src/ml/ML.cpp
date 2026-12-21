@@ -805,6 +805,7 @@ struct Launch {
     std::string log;
     std::uintmax_t logStart = 0;
     std::string problem;  // why the last one stopped as it started ("" = it didn't)
+    bool stopAsked = false;  // Stop was pressed after it was started: its ending is no start problem
 };
 std::mutex gLaunchM;
 Launch gLaunch;
@@ -857,6 +858,7 @@ bool launchWorker(std::string* err) {
     gLaunch.problem.clear();
     if (ok && pid > 0) {
         gLaunch.pid = pid;
+        gLaunch.stopAsked = false;
 #ifdef _WIN32
         gLaunch.proc = proc;
 #endif
@@ -873,6 +875,10 @@ bool launchWorker(std::string* err) {
 void stopWorker(bool cancelRunning) {
     {
         std::ofstream f(P(home()) / "stop");
+    }
+    {
+        std::lock_guard<std::mutex> l(gLaunchM);
+        if (gLaunch.pid != 0) gLaunch.stopAsked = true;
     }
     if (!cancelRunning) return;
     // the worker reads "stop" between jobs: cancel the one it's running so it gets there
@@ -1094,6 +1100,10 @@ std::string workerStartProblem() {
     forgetLaunchLocked();
     gLastLaunch = -1e9;  // Start / Generate can try again straight away
     const std::string tail = logLinesSince(gLaunch.log, gLaunch.logStart, 12);
+    // Stopped on request, or it got as far as its job loop (the "Welder ML worker ... tasks:" line) and then
+    // ended cleanly: it started. A worker stopped soon after Start used to be reported as failing to start,
+    // with exit code 0, since it removes its heartbeat file as it ends (#225).
+    if (gLaunch.stopAsked || (code == 0 && tail.find("Welder ML worker ") != std::string::npos)) return gLaunch.problem = "";
     std::string msg = "the ML worker stopped as it started";
 #ifdef _WIN32
     if (code == (long long)0xC0000135 || code == (long long)0xC000007B)
