@@ -91,4 +91,43 @@ RefineResult refinePoint(const std::vector<float>& tmpl, const Plane& cur, Vec2 
     return res;
 }
 
+RefineResult refineFrom(const std::vector<float>& tmpl, const Plane& cur, const std::vector<Vec2>& guesses, const RefineOptions& o) {
+    constexpr double kClearlyBetter = 0.05;
+    RefineResult best;
+    if (!guesses.empty()) best.pos = guesses.front();
+    std::vector<Vec2> seen;  // guesses whose window held a match
+    for (const Vec2& g : guesses) {
+        bool near = false;
+        for (const Vec2& s : seen) near = near || (std::fabs(g.x - s.x) <= o.search * 0.5 && std::fabs(g.y - s.y) <= o.search * 0.5);
+        if (near) continue;
+        const RefineResult r = refinePoint(tmpl, cur, g, o);
+        if (!r.ok) continue;
+        seen.push_back(g);
+        if (!best.ok || r.score > best.score + kClearlyBetter) best = r;
+    }
+    return best;
+}
+
+void fitSeedPatch(const Plane& seed, Vec2 at, const Plane& cur, const RefineOptions& o, SeedFit& fit) {
+    RefineOptions near = o;
+    near.search = 3, near.minScore = 0;
+    fit.score = 0;
+    auto tryAt = [&](double rot, double scl) {
+        if (scl < 0.25 || scl > 4) return false;
+        const RefineResult r = refinePoint(seedPatch(seed, at, o.patch, rot, scl), cur, fit.pos, near);
+        if (!r.ok || r.score <= fit.score + 1e-4) return false;
+        fit = {r.pos, rot, scl, r.score};
+        return true;
+    };
+    tryAt(fit.rotate, fit.scale);
+    double dr = 4, ds = 0.05;
+    for (int i = 0; i < 12 && dr >= 0.5; ++i) {
+        const double rot = fit.rotate, scl = fit.scale;
+        bool better = false;
+        for (const double k : {-1.0, 1.0}) better = tryAt(rot + k * dr, scl) || better;
+        for (const double k : {-1.0, 1.0}) better = tryAt(fit.rotate, scl * (1 + k * ds)) || better;
+        if (!better) dr /= 2, ds /= 2;
+    }
+}
+
 }  // namespace strata::aitrack

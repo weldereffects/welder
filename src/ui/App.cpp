@@ -282,7 +282,7 @@ ChannelSet App::channelsOf(const std::string& node, bool* ready) {
     std::lock_guard<std::mutex> l(infoM_);
     if (frame != chanFrame_) {
         chanFrame_ = frame;
-        chanFresh_.clear();
+        chanFresh_.clear(), infoFresh_.clear();
     }
     bool fresh = chanFresh_.count(node) > 0;
     if (!fresh && chanWant_.insert(node).second) infoCv_.notify_one();
@@ -292,10 +292,14 @@ ChannelSet App::channelsOf(const std::string& node, bool* ready) {
 }
 
 App::NodeInfo App::nodeInfo(const std::string& node, bool* ready) {
-    bool r = false;
-    channelsOf(node, &r);  // asks for it when stale
-    if (ready) *ready = r;
     std::lock_guard<std::mutex> l(infoM_);
+    if (frame != chanFrame_) {
+        chanFrame_ = frame;
+        chanFresh_.clear(), infoFresh_.clear();
+    }
+    const bool fresh = infoFresh_.count(node) > 0;
+    if (!fresh && infoWant_.insert(node).second) infoCv_.notify_one();
+    if (ready) *ready = fresh;
     auto it = infoCache_.find(node);
     return it != infoCache_.end() ? it->second : NodeInfo{};
 }
@@ -305,12 +309,15 @@ void App::infoLoop() {
         std::string name;
         double f;
         uint64_t gen;
+        bool all;  // everything about it (may decode its file), or the channels only
         {
             std::unique_lock<std::mutex> l(infoM_);
-            infoCv_.wait(l, [&] { return infoQuit_ || !chanWant_.empty(); });
+            infoCv_.wait(l, [&] { return infoQuit_ || !chanWant_.empty() || !infoWant_.empty(); });
             if (infoQuit_) return;
-            name = *chanWant_.begin();
-            chanWant_.erase(chanWant_.begin());
+            all = !infoWant_.empty();  // (the panels' nodes before the pipes' labels)
+            auto& want = all ? infoWant_ : chanWant_;
+            name = *want.begin();
+            want.erase(want.begin());
             f = chanFrame_;
             gen = infoGen_;
         }
@@ -323,12 +330,14 @@ void App::infoLoop() {
                 if (n) {
                     infoEngine_->clearMemo();
                     cs = infoEngine_->channels(n, f);
-                    ni.channels = cs;
-                    ni.format = n->format(*infoEngine_, f);
-                    ni.bbox = infoEngine_->dod(n, f);
-                    ni.info = n->info(*infoEngine_, f);
-                    ni.metadata = n->metadata(f);
-                    ni.valid = true;
+                    if (all) {
+                        ni.channels = cs;
+                        ni.format = n->format(*infoEngine_, f);
+                        ni.bbox = infoEngine_->dod(n, f);
+                        ni.info = n->info(*infoEngine_, f);
+                        ni.metadata = n->metadata(f);
+                        ni.valid = true;
+                    }
                 }
             } catch (const std::exception& e) {
                 ni.error = e.what();
@@ -337,8 +346,11 @@ void App::infoLoop() {
         {
             std::lock_guard<std::mutex> l(infoM_);
             chanCache_[name] = cs;
-            infoCache_[name] = ni;
-            if (gen == infoGen_ && f == chanFrame_) chanFresh_.insert(name);
+            if (all) infoCache_[name] = ni;
+            if (gen == infoGen_ && f == chanFrame_) {
+                chanFresh_.insert(name);
+                if (all) infoFresh_.insert(name);
+            }
         }
         if (onResult) onResult();
     }
@@ -785,7 +797,7 @@ void App::applyEdits() {
     {
         std::lock_guard<std::mutex> il(infoM_);
         ++infoGen_;
-        chanFresh_.clear();
+        chanFresh_.clear(), infoFresh_.clear();
     }
     dirty = !cleanAfterApply_ || dirtyAfterApply_;  // (a recovered autosave loads unsaved)
     cleanAfterApply_ = dirtyAfterApply_ = false;

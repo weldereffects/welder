@@ -381,9 +381,9 @@ void forget(const std::string& path) {
 }  // namespace
 
 Info probe(const std::string& path) {
-    auto r = reader(path);
-    std::lock_guard<std::mutex> l(r->m);
-    return r->info;
+    // Set once, when the file is opened. Not under the reader's lock: that is held while a frame
+    // decodes, and asking a 4K H.265 file for its size had to wait for one (#225).
+    return reader(path)->info;
 }
 
 std::shared_ptr<const raster::Raster> readFrame(const std::string& path, int index) {

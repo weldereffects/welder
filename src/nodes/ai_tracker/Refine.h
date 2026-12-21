@@ -1,10 +1,11 @@
 // Neural Refine's sub-pixel polish: the model sees the frame at 256 or 512, so each of its
-// positions is only good to a fraction of a model pixel (several plate pixels at 4K). Where a point
-// is clearly seen, a small window of the full-resolution plate round the model's estimate is
-// matched against the point's own patch from the seed frame (normalized cross-correlation, with a
-// quadratic fit through the best score for the sub-pixel part), and the match replaces the
-// estimate when it is confident and close. The seed patch never changes, so the polish can't
-// drift; with Track Scale it is turned and scaled by the solved similarity before matching.
+// positions is only good to a fraction of a model pixel (several plate pixels at 4K). A small window
+// of the full-resolution plate round the model's estimate, and round where the point's own motion
+// puts it, is matched against the point's patch from the seed frame (normalized cross-correlation,
+// with a quadratic fit through the best score for the sub-pixel part), and a confident match
+// replaces the estimate. The patch is turned and scaled as the feature is (Track Scale's solved
+// similarity, or fitSeedPatch). Where the seed's patch no longer matches, TrackingWorker follows the
+// last match's look instead, and goes back to the seed's as soon as it fits, which takes out the drift.
 #pragma once
 
 #include <vector>
@@ -46,6 +47,20 @@ struct RefineResult {
 std::vector<float> seedPatch(const Plane& seed, Vec2 at, int patch, double rotateDeg = 0, double scale = 1);
 // Match `tmpl` (from seedPatch) in `cur` round `guess`.
 RefineResult refinePoint(const std::vector<float>& tmpl, const Plane& cur, Vec2 guess, const RefineOptions& o);
+// The same from several guesses, the most trusted first (where the point's own motion puts it, then
+// the model's estimate): each window is searched, and a later guess only wins with a clearly better
+// match, so a look-alike near a stray estimate doesn't take the point away. A guess close to one
+// that already matched is skipped (its window has been seen).
+RefineResult refineFrom(const std::vector<float>& tmpl, const Plane& cur, const std::vector<Vec2>& guesses, const RefineOptions& o);
+// How the seed patch lies on the current frame: turned, scaled and placed. fitSeedPatch starts from
+// `fit` and climbs to the best match nearby (a few pixels, degrees and percent); score 0 when it
+// matches nowhere there.
+struct SeedFit {
+    Vec2 pos;
+    double rotate = 0, scale = 1;
+    double score = 0;
+};
+void fitSeedPatch(const Plane& seed, Vec2 at, const Plane& cur, const RefineOptions& o, SeedFit& fit);
 // The search half-size for a model input of S on a W x H plate: a model pixel and a half each way
 // (the estimate's quantisation and a bit), at least 4 pixels, at most 48.
 int refineSearch(int S, double W, double H);

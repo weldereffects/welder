@@ -470,12 +470,16 @@ worker started by hand reads the model folders Welder uses from
   It also fetches ONNX Runtime 1.32 (the CUDA build when the worker's PyTorch has CUDA)
   into `<ML home>/onnxruntime/lib`. CUDA's own libraries (cuDNN, cuBLAS) come from the
   worker's PyTorch. By hand: see `PUT_FILES_HERE.txt` in the model's folder.
-* **Neural Refine** (on by default): where a point is clearly seen (visibility 66% or more),
-  its patch from the seed frame is matched round the model's estimate on the full-resolution
-  plate (normalized cross-correlation in a window of about 1.5 model pixels each way, with a
-  quadratic fit for the sub-pixel part), taking out the jitter of the model's 256 / 512 grid.
-  Not a second network: TAPNext++ has none. It never drifts (the seed patch never changes)
-  and keeps the model's estimate where the match isn't confident.
+* **Neural Refine** (on by default): each point's patch from the seed frame is matched on the
+  full-resolution plate (normalized cross-correlation, with a quadratic fit for the sub-pixel
+  part), round where the point's own motion puts it and round the model's estimate, in a window
+  of about 1.5 model pixels each way. That takes out the jitter of the model's 256 / 512 grid,
+  where a small feature on a 4K plate is less than a pixel. Smaller patches are tried when the
+  whole one doesn't match (the feature sits on an edge, or what's behind it changes), and the
+  patch turns and scales with the feature. When the feature no longer looks like the seed
+  frame, it is followed from its last match, until the seed's patch matches again. Without any
+  match the point keeps the model's estimate, corrected by how far off the model was at the last
+  match, so it doesn't jump. Not a second network: TAPNext++ has none.
 * **Track Scale:** 4 more points in a tight square round each point (2.5% of the frame's long
   side) are tracked with it, and a similarity (rotation, scale) is solved from them each frame:
   keyed as the point's `rotate` / `scale`.
