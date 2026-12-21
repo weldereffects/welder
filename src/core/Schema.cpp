@@ -2623,7 +2623,9 @@ std::vector<NodeDef> build() {
                   Tip(B("track_scale", "Track Scale", false), "Also track 4 points in a tight square round each point and solve its rotation and scale every frame (keyed as the point's rotate / scale; Output uses them)"),
                   F("smooth", "Smooth", 0, 0, 1, "After tracking, smooth the tracked keys (a local fit over up to 6 frames each way; the seed frame's keys stay): 0 keeps every wobble, 1 is the steadiest"),
                   Div("AI Targeting"),
-                  Tip(S("ai_target", "AI Target", ""), "What to follow, in words (\"her nose\", \"the left shoe\"), found by Florence-2 (installed from the ML panel). AI Guide says when; it steers the first point tracked"),
+                  Tip(S("ai_target", "AI Target", ""), "What to follow, in words (\"her nose\", \"the left shoe\"), found by Florence-2 (installed from the ML panel). "
+                      "Enter, or Find on this frame, puts a point on it here; AI Guide finds it again while tracking"),
+                  Same(Btn("ait_find_target", "Find on this frame", "Find the AI Target on this frame (Florence-2, loaded for this frame only) and put a point on it, ready to track"), true),
                   Tip(C("ai_guide", "AI Guide", "Off", {"Off", "Re-center at Cuts", "Find Start + Cuts"}),
                       "Off: the points as placed. Re-center at Cuts: start from the points as placed, find the AI Target again after each hard cut. "
                       "Find Start + Cuts: also find it on the frame you track from (a point is made for it if there is none). After a cut the "

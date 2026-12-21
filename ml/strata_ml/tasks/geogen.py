@@ -18,6 +18,7 @@ object out. Outputs, in out/: <name>.obj / .mtl / _basecolor.png / _metallic_rou
 when trimesh is there, and the base colour again as the "rgba" output (linear RGBA) the node shows.
 """
 
+import contextlib
 import json
 import os
 import shutil
@@ -180,6 +181,52 @@ def vram_mode(p, total_gb):
     return total_gb < 23.0
 
 
+@contextlib.contextmanager
+def _no_weight_init():
+    """torch.nn.init does nothing while the models are built: their checkpoints overwrite the weights anyway.
+    Five 1.3B-parameter transformers drew random weights on the CPU first, which took minutes with nothing
+    happening on the disk or the GPU (#225). 1.3B: 15 s -> 0.7 s here."""
+    import torch.nn.init as I
+    names = ("uniform_", "normal_", "trunc_normal_", "xavier_uniform_", "xavier_normal_", "kaiming_uniform_",
+             "kaiming_normal_", "constant_", "zeros_", "ones_", "orthogonal_", "eye_", "dirac_", "sparse_")
+    saved = {n: getattr(I, n) for n in names if hasattr(I, n)}
+    try:
+        for n in saved:
+            setattr(I, n, lambda t, *a, **k: t)
+        yield
+    finally:
+        for n, f in saved.items():
+            setattr(I, n, f)
+
+
+def fast_model_loader(models_module, log=None):
+    """Swap trellis2.models.from_pretrained for one that builds each model without random initialisation
+    and loads its checkpoint. A checkpoint that leaves a weight out (its load is strict=False) would leave
+    that weight unset, so that model is built again the usual way."""
+    import json as _json
+    original = models_module.from_pretrained
+
+    def from_pretrained(path, **kwargs):
+        if not (os.path.exists(f"{path}.json") and os.path.exists(f"{path}.safetensors")):
+            return original(path, **kwargs)
+        from safetensors.torch import load_file
+        with open(f"{path}.json", encoding="utf-8") as f:
+            config = _json.load(f)
+        cls = getattr(models_module, config["name"])
+        with _no_weight_init():
+            model = cls(**config["args"], **kwargs)
+        missing, _ = model.load_state_dict(load_file(f"{path}.safetensors"), strict=False)
+        params = {n for n, _ in model.named_parameters()}
+        if any(m in params for m in missing):
+            if log:
+                log(f"GeoGen: {os.path.basename(path)} leaves {len(missing)} weights out: built with initialisation")
+            return original(path, **kwargs)
+        return model
+
+    models_module.from_pretrained = from_pretrained
+    return original
+
+
 def _progress_hooks(ctx, pipe):
     """Progress through the pipeline's stages (each sampler runs for a while with no other sign of life)."""
     stages = [("preprocess_image", 0.03, "cutting out the object"), ("get_cond", 0.06, "reading the image"),
@@ -267,7 +314,15 @@ def run_core(ctx, p):
     from ..geogen_compat import stub_nvdiffrast
     stub_nvdiffrast()  # (o_voxel imports it for an exporter Welder doesn't use; see geogen_compat)
     from trellis2.pipelines import Trellis2ImageTo3DPipeline
+    try:
+        import trellis2.models as t2models
+    except ImportError:
+        t2models = None
+    if t2models is not None and hasattr(t2models, "from_pretrained"):
+        fast_model_loader(t2models, ctx.log)
+    t0 = time.time()
     pipe = Trellis2ImageTo3DPipeline.from_pretrained(root, cfg_name)
+    ctx.log(f"GeoGen: TRELLIS.2 loaded in {time.time() - t0:.0f} s")
     pipe.to(torch.device(DEVICE))
     _progress_hooks(ctx, pipe)
     steps = int(p.get("steps", 0))

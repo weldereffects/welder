@@ -40,6 +40,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "../core/Params.h"
@@ -112,10 +113,24 @@ bool alive(const json& item, double frame);
 // any item's "parent" names the layer it sits in (layers nest). The chain of its parents'
 // transforms (outermost last applied), and parents then its own.
 bool isLayer(const json& item);
+// The layers of `items` by name (the last of a name wins). A pass over every item builds one first:
+// looking a stroke's layer up by scanning the items made a layer of 750 strokes cost 750 x 750
+// lookups each time the viewer drew it or the node hashed itself (#225).
+class Layers {
+public:
+    explicit Layers(const json& items);
+    const json* find(const std::string& name) const;
+
+private:
+    std::unordered_map<std::string, const json*> byName_;
+};
 // Drawn at `frame`: a visible, alive shape / stroke whose layers are all visible.
 bool shown(const json& items, const json& item, double frame);
 Xf parentTransformAt(const json& items, const json& item, double frame);
 Xf worldTransformAt(const json& items, const json& item, double frame);
+bool shown(const Layers& layers, const json& item, double frame);
+Xf parentTransformAt(const Layers& layers, const json& item, double frame);
+Xf worldTransformAt(const Layers& layers, const json& item, double frame);
 
 // The curve that renders: B-splines converted to Bezier segments, the transform applied
 // (after `parent`: the layers it's in). Tangents and feather points are mapped as positions,

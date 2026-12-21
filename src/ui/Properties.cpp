@@ -897,6 +897,9 @@ void stringEdit(Ctx& c, const KnobDef& k, const std::string& curVal, float width
         std::string val = buf;
         change(c, k.name, [val](json& j) { j = val; });
     }
+    // AITracker's AI Target: Enter finds it on this frame (as its Find button does), so typing the
+    // words and pressing Enter visibly does something (#225)
+    if (enter && c.node->type == "AITracker" && k.name == "ai_target") startFindTarget(c.app, c.node, buf);
     if (wide.count(wkey)) c.wideText = curVal;  // drawn under the row, after its buttons
 }
 
@@ -2831,15 +2834,16 @@ void infoKnob(Ctx& c, const KnobDef& k) {
             ImGui::AlignTextToFramePadding();
             ImGui::TextDisabled("%s", label);
             ImGui::SameLine(kit::labelWidth());
-            bool first = true;
+            int i = 0;
             for (double v : vals) {
-                if (!first) ImGui::SameLine();
-                first = false;
+                if (i) ImGui::SameLine();
                 char b[48];
                 std::snprintf(b, sizeof(b), fmt, v);
                 ImGui::SetNextItemWidth(90.0f * theme().uiScale);
                 ImGui::BeginDisabled();
-                ImGui::InputText((std::string("##") + label + std::to_string((long long)&v)).c_str(), b, sizeof(b), ImGuiInputTextFlags_ReadOnly);
+                // one id per field: the copy's address was the same for x and y, so translate and
+                // center tripped the duplicate-id warning (#225)
+                ImGui::InputText((std::string("##") + label + std::to_string(i++)).c_str(), b, sizeof(b), ImGuiInputTextFlags_ReadOnly);
                 ImGui::EndDisabled();
             }
         };
@@ -4089,6 +4093,26 @@ bool knobShown(const Node* n, const NodeDef& def, const KnobDef& k) { return whe
 
 void setParamComp(json& v, int n, int k, double val, double frame, const std::vector<double>& defs) {
     setComp(v, n, k, val, frame, defs);
+}
+
+bool exprBlocksHandle(App& app, const Node* n, const std::string& key, int k) {
+    if (!n || !n->params.data.is_object() || !n->params.data.contains(key)) return false;
+    const json& v = n->params.data[key];
+    bool expr = params::isExpr(v);
+    if (!expr && v.is_array()) {
+        if (k >= 0) expr = k < (int)v.size() && params::isExpr(v[k]);
+        else
+            for (auto& e : v) expr = expr || params::isExpr(e);
+    }
+    if (!expr) return false;
+    static double last = -10;
+    const double now = ImGui::GetTime();
+    if (now - last > 1.0) {
+        last = now;
+        app.message(n->name + "." + key + " is set by an expression, so the handle can't move it. Right-click the knob > "
+                    "Remove expression to move it by hand (or edit the expression with =).");
+    }
+    return true;
 }
 
 void drawFloatPanels(App& app, UiState& ui);

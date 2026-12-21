@@ -430,9 +430,6 @@ class TestJob(unittest.TestCase):
             self.assertNotIn("RMBG", models[m]["repo"])  # non-commercial: never
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class NvdiffrastPlaceholderTest(unittest.TestCase):
     """o_voxel's __init__ imports postprocess, which does `import nvdiffrast.torch as dr` at the top. Welder
@@ -468,3 +465,53 @@ class NvdiffrastPlaceholderTest(unittest.TestCase):
                 sys.modules.pop(k, None)
             sys.modules.update(saved)
             shutil.rmtree(tmp, ignore_errors=True)
+
+
+@unittest.skipUnless(HAVE, "needs numpy, torch, OpenCV and Pillow")
+class FastModelLoaderTest(unittest.TestCase):
+    """The models are built without random initialisation and get their checkpoint's weights (#225);
+    a checkpoint that leaves a weight out falls back to the usual build."""
+
+    def test_loads_checkpoint_and_falls_back(self):
+        try:
+            from safetensors.torch import save_file
+        except ImportError:
+            self.skipTest("needs safetensors")
+        from strata_ml.tasks.geogen import fast_model_loader
+
+        class Net(torch.nn.Module):
+            def __init__(self, width):
+                super().__init__()
+                self.a = torch.nn.Linear(width, width)
+                self.b = torch.nn.Linear(width, 3)
+
+        calls = []
+        mod = types.ModuleType("fake_models")
+        mod.Net = Net
+
+        def original(path, **kwargs):
+            calls.append(path)
+            return Net(8)
+        mod.from_pretrained = original
+        d = tempfile.mkdtemp()
+        try:
+            p = os.path.join(d, "net")
+            dump({"name": "Net", "args": {"width": 8}}, p + ".json")
+            ref = Net(8)
+            sd = {k: v.contiguous() for k, v in ref.state_dict().items()}
+            save_file(sd, p + ".safetensors")
+            fast_model_loader(mod)
+            m = mod.from_pretrained(p)
+            for k, v in sd.items():
+                self.assertTrue(torch.equal(m.state_dict()[k], v), k)
+            self.assertEqual(calls, [])
+            self.assertTrue(torch.nn.init.kaiming_uniform_ is not None and Net(4).a.weight.abs().sum() > 0)  # init is back
+            save_file({k: v for k, v in sd.items() if k != "b.bias"}, p + ".safetensors")
+            mod.from_pretrained(p)
+            self.assertEqual(calls, [p])
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
