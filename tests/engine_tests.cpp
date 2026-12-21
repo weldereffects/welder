@@ -4823,6 +4823,28 @@ int main(int argc, char** argv) {
         }
     });
 
+    test("rotopaint: a far clone doesn't pad every tile's input by its offset (#225)", [] {
+        json clone = {{"name", "C"}, {"kind", "stroke"}, {"tool", "clone"}, {"size", 25}, {"source", "bg1"},
+                      {"offset", {-2638, 72}}, {"points", {{520, 1600, 1}, {600, 1650, 1}}}};
+        json blur = {{"name", "B"}, {"kind", "stroke"}, {"tool", "blur"}, {"size", 40}, {"points", {{100, 100, 1}, {140, 120, 1}}}};
+        auto c = comp(json::array({
+            {{"name", "P"}, {"type", "TestPattern"}},
+            {{"name", "Q"}, {"type", "CheckerBoard"}},
+            {{"name", "RP"}, {"type", "RotoPaint"}, {"inputs", {"P", "Q"}}, {"params", {{"shapes", json::array({clone})}}}},
+        }), 4096, 2160);
+        Engine eng;
+        Node* rp = c->find("RP");
+        const Box tile(256, 1536, 512, 1792);
+        CHECK(rp->roi(eng, 0, tile, 1) == tile);  // (it fetches its own source area)
+        rp->params.data["shapes"] = json::array({clone, blur});
+        rp->paramsChanged();
+        const Box padded = rp->roi(eng, 0, tile, 1);
+        CHECK(padded.width() > tile.width() && padded.width() < tile.width() + 100);  // a blur still reaches a little past
+        auto img = render(*c, "RP"), q = render(*c, "Q");  // and the clone still lands: bg1's pixels from 2638 px away
+        CHECK_NEAR(px(img, 560, 1625, "R"), px(q, 560 + 2638, 1625 - 72, "R"), 1e-3);
+        CHECK_NEAR(px(img, 560, 1625, "G"), px(q, 560 + 2638, 1625 - 72, "G"), 1e-3);
+    });
+
     if (std::getenv("STRATA_BENCH_PAINT")) test("bench: clones from far away on a 4K plate, fg / bg / bg1 (#225)", [] {
         json shapes = json::array();
         unsigned st = 11;
