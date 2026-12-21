@@ -12982,6 +12982,13 @@ Connections:  {
     test("memory budget: an engine's tiles give memory back when the process is over budget", [] {
         auto c = comp(json::array({{{"name", "P"}, {"type", "Noise"}}, {{"name", "B"}, {"type", "Blur"}, {"inputs", {"P"}}, {"params", {{"size", 3}}}}}),
                       2048, 1024);
+        // what earlier tests left in other pools (GPU staging buffers, ...) goes first, on the CPU route
+        // so none comes back while this engine renders
+        const auto route = gpu::route();
+        gpu::setRoute(gpu::RouteMode::Cpu);
+        memory::setBudget(1);
+        memory::check(true);
+        memory::setBudget(0);
         Engine e;
         Node* b = c->find("B");
         e.renderRegion(b, 1, c->format.box());
@@ -12994,6 +13001,7 @@ Connections:  {
         if (gpu::available()) std::printf("  %s\n", gpu::memoryStatus().c_str());
         CHECK(after < held * 3 / 4);
         memory::setBudget(0);
+        gpu::setRoute(route);
         // still renders right after giving tiles back
         ImagePtr again = e.renderRegion(b, 1, c->format.box());
         ImagePtr ref = render(*c, "B");
