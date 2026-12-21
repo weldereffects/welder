@@ -88,6 +88,27 @@ jobs:
           name: linux
           path: "dist/*.tar.gz"
 
+  sanitizers:
+    # The engine tests built with AddressSanitizer + UBSan and with ThreadSanitizer: memory errors and
+    # data races in the caches, cancel paths and thread pools (where freezes come from) fail the pull
+    # request with both stacks. Same as tools/sanitize.sh locally.
+    if: github.event_name == 'pull_request' || github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [asan, tsan]
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ninja-build cmake glslang-tools
+      - run: tools/sanitize.sh ${{ matrix.kind }}
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sanitize-${{ matrix.kind }}-log
+          path: build-${{ matrix.kind }}/sanitize.log
+
   macos:
     # Mac minutes cost 10x on private repositories: only for version tags and when run by hand
     # (Actions > build > Run workflow). Free and unlimited once the repository is public.
