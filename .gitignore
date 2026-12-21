@@ -20,3 +20,5 @@ CLAUDE.local.md
 *.pem
 *.p12
 hf_token
+build-*/
+build-*.cmake.log

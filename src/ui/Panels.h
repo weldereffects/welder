@@ -484,6 +484,18 @@ struct UiState {
         double scale = 1;
         DisplayParams dp;
     } viewerImage;
+    // What a clone / reveal stroke takes its pixels from when that isn't the picture the viewer shows
+    // (bg, bg1, or another frame, #225): rendered on the side and kept as a texture for the stroke preview.
+    struct PaintSourceView {
+        std::string want;     // "node@frame" asked for ("" = not needed)
+        std::string key;      // what `tex` holds
+        unsigned int tex = 0;
+        int texW = 0, texH = 0;
+        Box bounds;           // pixels (at scale) the texture covers
+        double scale = 1;
+        uint64_t serial = 0;
+    } paintSource;
+    double paintSourceFrame = 0;  // the frame the stroke previews are drawn on
     PickerState picker;
     std::string pickerToolSeen;  // the viewer tool's node when the viewer last looked: another one taking over puts the picker down
     TrackerState tracker;
@@ -724,6 +736,10 @@ void drawCamTrackerViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVe
 bool camTrackerHotkeys(App& app, UiState& ui);
 // Set component k (-1: all) of an n-component param value; animated components get a key at `frame`.
 void setParamComp(json& v, int n, int k, double val, double frame, const std::vector<double>& defs);
+// A viewer handle about to write component k (-1: all) of a param that is an expression there: true,
+// and says so in Messages (once a second at most). The handle leaves it alone instead of replacing
+// the expression without a word (#225).
+bool exprBlocksHandle(App& app, const Node* n, const std::string& key, int k);
 // 2D transform handles (TransformTool.cpp): Transform, Position, FourPoint
 Node* activeTransform2D(App& app);
 void drawTransformViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1, const ViewXf& xf, bool hovered);
@@ -762,6 +778,8 @@ void drawTrackerPanel(App& app, UiState& ui, Node* n);
 std::vector<std::pair<double, json>> trackerMatchMove(Node* tracker, double ref);
 void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1, const ViewXf& xf, bool hovered);
 bool rotoBrushActive(App& app, UiState& ui);  // a RotoPaint's brush is the roto tool
+// A clone / reveal from bg, bg1 or another frame: render its source beside the viewer for the stroke preview (#225).
+void updatePaintSource(App& app, UiState& ui, const Box& region, double scale);
 bool rotoHotkeys(App& app, UiState& ui);
 // The viewer's roto tool settings row (new shapes' colour / blend / opacity / lifetime, onion skin,
 // what's shown, lock / keys for the selection), under the viewer toolbar while a Roto is open.

@@ -75,6 +75,8 @@
 #include "core/CacheDir.h"
 #include "nodes/Splat.h"
 #include "gpu/Gpu.h"
+#include "core/Memory.h"
+#include "core/Watchdog.h"
 #include "core/Brand.h"
 #include "nodes/Stabilize.h"
 #include "nodes/PrecompNode.h"
@@ -230,6 +232,56 @@ int main(int argc, char** argv) {
     NodeRegistry::instance().add("TestTexture", [] { return std::make_unique<synth::TestTexture>(); });
     auto tmp = std::filesystem::temp_directory_path() / "welder_tests";
     std::filesystem::create_directories(tmp);
+
+    test("GPU router: gpu-bench puts back what the router had learnt (#225)", [] {
+        const auto before = gpu::routeSummary();
+        auto kept = gpu::saveRoutes();
+        gpu::resetRoutes();
+        if (gpu::available()) {
+            gpu::Routed r("bench_only_kind", 0, 1 << 16);
+            r.done(r.gpu());
+        }
+        gpu::restoreRoutes(kept);
+        CHECK(gpu::routeSummary() == before);
+        for (auto& l : gpu::routeSummary()) CHECK(l.find("bench_only_kind") == std::string::npos);
+    });
+
+    test("Roto: strokes in a layer find it through an index, with the same answers (#225)", [] {
+        json items = json::array();
+        items.push_back({{"kind", "layer"}, {"name", "L"}, {"transform", {{"translate", {5, 0}}}}});
+        items.push_back({{"kind", "layer"}, {"name", "In"}, {"parent", "L"}, {"transform", {{"translate", {0, 3}}}}});
+        items.push_back({{"kind", "layer"}, {"name", "L"}, {"transform", {{"translate", {7, 0}}}}});  // a second "L": the last wins
+        const int N = 3000;
+        for (int i = 0; i < N; ++i)
+            items.push_back({{"kind", "stroke"}, {"name", "s" + std::to_string(i)}, {"parent", i % 2 ? "In" : "L"},
+                             {"points", json::array({json::array({i, 0, 1}), json::array({i + 1, 1, 1})})}});
+        items.push_back({{"kind", "layer"}, {"name", "Hidden"}, {"visible", false}});
+        items.push_back({{"kind", "stroke"}, {"name", "h"}, {"parent", "Hidden"}, {"points", json::array({json::array({0, 0, 1})})}});
+        const roto::Layers layers(items);
+        for (int i : {3, 4, 50, N + 2, N + 4}) {
+            const json& it = items[i];
+            CHECK(roto::shown(layers, it, 1) == roto::shown(items, it, 1));
+            const roto::V2 a = roto::worldTransformAt(layers, it, 1).apply(1, 1), b = roto::worldTransformAt(items, it, 1).apply(1, 1);
+            CHECK_NEAR(a.x, b.x, 1e-12);
+            CHECK_NEAR(a.y, b.y, 1e-12);
+        }
+        CHECK_NEAR(roto::parentTransformAt(layers, items[3], 1).apply(0, 0).x, 7, 1e-12);  // in the last "L"
+        CHECK_NEAR(roto::parentTransformAt(layers, items[4], 1).apply(0, 0).y, 3, 1e-12);   // "In", inside "L"
+        CHECK(!roto::shown(layers, items.back(), 1));                                       // in a hidden layer
+        // every stroke, as the viewer and the node's hash go over them: well under a frame's time
+        const auto t0 = std::chrono::steady_clock::now();
+        int on = 0;
+        const roto::Layers again(items);
+        for (auto& it : items)
+            if (roto::shown(again, it, 1)) {
+                roto::worldTransformAt(again, it, 1);
+                ++on;
+            }
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        std::printf("  %d strokes in layers: %.1f ms\n", on, ms);
+        CHECK(on == N);
+        CHECK(ms < 50);
+    });
 
     test("GPU router: a slow GPU gets few jobs once it's timed, even with many threads starting at once", [] {
         if (!gpu::available()) {
@@ -1830,7 +1882,7 @@ int main(int argc, char** argv) {
         };
         // a uv launcher: code, the resource names (UTF-16), then the path's bytes
         const std::string gone = "C:\\Users\\someone\\AppData\\Local\\Welder\\ml\\python\\cpython-3.12-windows-x86_64-none\\python.exe";
-        const std::string launcher = std::string("MZ\x90\0code \x01\x02 more", 18) + u16("UV_TRAMPOLINE_KIND") + std::string(4, '\0') +
+        const std::string launcher = std::string("MZ\x90\0code \x01\x02 more", 16) + u16("UV_TRAMPOLINE_KIND") + std::string(4, '\0') +
                                      u16("UV_PYTHON_PATH") + std::string(6, '\0') + "\x02" + std::string(3, '\0') + gone + std::string(8, '\0');
         CHECK(ml::uvLauncherTarget(launcher) == gone);
         CHECK(ml::uvLauncherTarget("MZ plain python.exe C:\\x\\python.exe") == "");  // no uv resource: not one of uv's
@@ -3835,6 +3887,9 @@ int main(int argc, char** argv) {
         for (int f : {7, 8}) std::ofstream(dir / ("render" + std::to_string(f) + "0.png")) << "x";
         CHECK(sequencePatternFor((dir / "shot-0002.png").string()) == (dir / "shot-####.png").generic_string());
         CHECK(sequencePatternFor((dir / "render70.png").string()) == (dir / "render##.png").generic_string());
+        // a movie is one file, however many like it sit beside it (#225)
+        for (int f : {1, 2}) std::ofstream(dir / ("clip_000" + std::to_string(f) + ".mov")) << "x";
+        CHECK(sequencePatternFor((dir / "clip_0001.mov").string()) == (dir / "clip_0001.mov").string());
         // from the name alone (a drop from a network share whose folder can't be listed again, #210)
         CHECK(framePatternOf("/mnt/d/shot.0012.exr") == "/mnt/d/shot.####.exr");
         CHECK(frameNumberOf("/mnt/d/shot.0012.exr") == 12);
@@ -4768,6 +4823,66 @@ int main(int argc, char** argv) {
             rr();
             std::printf("  + one %s stroke: %.0f ms\n", tool, ms());
         }
+    });
+
+    test("rotopaint: a far clone doesn't pad every tile's input by its offset (#225)", [] {
+        json clone = {{"name", "C"}, {"kind", "stroke"}, {"tool", "clone"}, {"size", 25}, {"source", "bg1"},
+                      {"offset", {-2638, 72}}, {"points", {{520, 1600, 1}, {600, 1650, 1}}}};
+        json blur = {{"name", "B"}, {"kind", "stroke"}, {"tool", "blur"}, {"size", 40}, {"points", {{100, 100, 1}, {140, 120, 1}}}};
+        auto c = comp(json::array({
+            {{"name", "P"}, {"type", "TestPattern"}},
+            {{"name", "Q"}, {"type", "CheckerBoard"}},
+            {{"name", "RP"}, {"type", "RotoPaint"}, {"inputs", {"P", "Q"}}, {"params", {{"shapes", json::array({clone})}}}},
+        }), 4096, 2160);
+        Engine eng;
+        Node* rp = c->find("RP");
+        const Box tile(256, 1536, 512, 1792);
+        CHECK(rp->roi(eng, 0, tile, 1) == tile);  // (it fetches its own source area)
+        rp->params.data["shapes"] = json::array({clone, blur});
+        rp->paramsChanged();
+        const Box padded = rp->roi(eng, 0, tile, 1);
+        CHECK(padded.width() > tile.width() && padded.width() < tile.width() + 100);  // a blur still reaches a little past
+        auto img = render(*c, "RP"), q = render(*c, "Q");  // and the clone still lands: bg1's pixels from 2638 px away
+        CHECK_NEAR(px(img, 560, 1625, "R"), px(q, 560 + 2638, 1625 - 72, "R"), 1e-3);
+        CHECK_NEAR(px(img, 560, 1625, "G"), px(q, 560 + 2638, 1625 - 72, "G"), 1e-3);
+    });
+
+    if (std::getenv("STRATA_BENCH_PAINT")) test("bench: clones from far away on a 4K plate, fg / bg / bg1 (#225)", [] {
+        json shapes = json::array();
+        unsigned st = 11;
+        auto rnd = [&](double lo, double hi) { st = st * 1664525u + 1013904223u; return lo + (hi - lo) * ((st >> 8) / double(1 << 24)); };
+        for (int i = 0; i < 20; ++i) {
+            const double x = rnd(200, 3600), y = rnd(200, 1900);
+            shapes.push_back({{"name", "P" + std::to_string(i)}, {"kind", "stroke"}, {"tool", "paint"}, {"size", 40}, {"hardness", 0.5},
+                              {"opacity", 1}, {"color", {rnd(0, 1), rnd(0, 1), rnd(0, 1), 1}}, {"points", {{x, y, 1}, {x + rnd(-300, 300), y + rnd(-300, 300), 1}}}});
+        }
+        auto c = comp(json::array({
+            {{"name", "P"}, {"type", "TestPattern"}},
+            {{"name", "Q"}, {"type", "Noise"}},
+            {{"name", "RP"}, {"type", "RotoPaint"}, {"inputs", {"P", "Q"}}, {"params", {{"shapes", shapes}}}},
+        }), 3840, 2160);
+        auto t0 = std::chrono::steady_clock::now();
+        auto ms = [&] { const double v = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); t0 = std::chrono::steady_clock::now(); return v; };
+        Engine eng;
+        Node* rp = c->find("RP");
+        const Box view(800, 600, 2000, 1400);  // (a zoomed-in viewer: the sources are off screen)
+        auto rr = [&] { eng.renderRegion(rp, 1, view); };
+        rr();
+        std::printf("  first render: %.0f ms\n", ms());
+        int n = 0;
+        for (int round = 0; round < 2; ++round)
+            for (const char* src : {"fg", "bg", "bg1"}) {
+                const double far = round == 0 ? 1700 : 300;
+                json s = {{"name", std::string("C") + std::to_string(n++)}, {"kind", "stroke"}, {"tool", "clone"}, {"size", 60}, {"hardness", 0.5},
+                          {"opacity", 1}, {"offset", {-far, far * 0.4}}, {"points", {{1000 + n * 60, 800, 1}, {1300 + n * 60, 1000, 1}, {1500 + n * 60, 900, 1}}}};
+                if (std::string(src) != "bg") s["source"] = src;
+                shapes.push_back(s);
+                rp->params.data["shapes"] = shapes;
+                rp->paramsChanged();
+                ms();
+                rr();
+                std::printf("  + clone from %s, %.0f px away: %.0f ms\n", src, far, ms());
+            }
     });
 
     test("sharpen: no bright rim at the frame edge (#186)", [] {
@@ -12821,6 +12936,117 @@ Connections:  {
                 CHECK(gpu::routedGpuJobs("deep_flatten") > jobs);
                 CHECK(worst < 1e-5);
             }
+    });
+    test("memory budget: over budget, the pools cheapest to refill give memory back first", [] {
+        size_t cheap = 300, decode = 300, shown = 300;  // (MB)
+        int cheapTrims = 0, shownTrims = 0;
+        {
+            memory::Pool a("test cheap", memory::Refill::Cheap, [&] { return cheap << 20; }, [&](size_t w) {
+                ++cheapTrims;
+                const size_t f = std::min(cheap, (w >> 20) + 1);
+                cheap -= f;
+                return f << 20;
+            });
+            memory::Pool b("test decode", memory::Refill::Decode, [&] { return decode << 20; }, [&](size_t w) {
+                const size_t f = std::min(decode, (w >> 20) + 1);
+                decode -= f;
+                return f << 20;
+            });
+            memory::Pool c("test shown", memory::Refill::Shown, [&] { return shown << 20; }, [&](size_t w) {
+                ++shownTrims;
+                const size_t f = std::min(shown, (w >> 20) + 1);
+                shown -= f;
+                return f << 20;
+            });
+            const size_t others = memory::total() - (size_t(900) << 20);  // whatever else this process holds
+            memory::setBudget(others + (size_t(700) << 20));             // 200 MB too much
+            memory::check(true);
+            std::printf("  after a 200 MB excess: cheap %zu, decode %zu, shown %zu MB\n", cheap, decode, shown);
+            CHECK(cheap <= 101 && cheap >= 99);  // all of it from the cheap pool
+            CHECK(decode == 300 && shown == 300);
+            CHECK(shownTrims == 0);
+            memory::setBudget(others + (size_t(350) << 20));  // 349 MB too much now: the rest of cheap, then decode
+            memory::check(true);
+            CHECK(cheap == 0);
+            CHECK(decode < 300 && decode > 0);
+            CHECK(shown == 300);
+            bool listed = false;
+            for (auto& l : memory::summary()) listed |= l.find("test decode") != std::string::npos;
+            CHECK(listed);
+        }
+        memory::setBudget(0);
+        for (auto& l : memory::summary()) CHECK(l.find("test decode") == std::string::npos);  // gone with its owner
+        CHECK(cheapTrims >= 1);
+    });
+
+    test("memory budget: an engine's tiles give memory back when the process is over budget", [] {
+        auto c = comp(json::array({{{"name", "P"}, {"type", "Noise"}}, {{"name", "B"}, {"type", "Blur"}, {"inputs", {"P"}}, {"params", {{"size", 3}}}}}),
+                      2048, 1024);
+        Engine e;
+        Node* b = c->find("B");
+        e.renderRegion(b, 1, c->format.box());
+        const size_t held = e.cacheStats().bytes;
+        CHECK(held > (size_t(16) << 20));
+        memory::setBudget(memory::total() - held * 9 / 10);  // (the shared input image goes first, then tiles)
+        memory::check(true);
+        const size_t after = e.cacheStats().bytes;
+        std::printf("  tiles: %zu MB, then %zu MB\n", held >> 20, after >> 20);
+        if (gpu::available()) std::printf("  %s\n", gpu::memoryStatus().c_str());
+        CHECK(after < held * 3 / 4);
+        memory::setBudget(0);
+        // still renders right after giving tiles back
+        ImagePtr again = e.renderRegion(b, 1, c->format.box());
+        ImagePtr ref = render(*c, "B");
+        double worst = 0;
+        for (size_t k = 0; k < ref->data.size(); ++k) worst = std::max(worst, (double)std::fabs(ref->data[k] - again->data[k]));
+        CHECK(worst == 0);
+    });
+
+    test("freeze watchdog: a stalled UI thread leaves a report with every thread's stack; quiet time doesn't count", [] {
+        const auto dir = std::filesystem::temp_directory_path() / "welder_tests" / "freezes";
+        std::filesystem::remove_all(dir);
+        const int before = watchdog::reports();
+        std::atomic<bool> workerGo{true};
+        std::thread worker([&] {  // another thread, busy, to be seen in the report
+            while (workerGo) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        });
+        std::thread ui([&] {
+            watchdog::start(dir.string(), 0.6);
+            for (int i = 0; i < 20; ++i) {  // a healthy second: no report
+                watchdog::beat();
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+            CHECK(watchdog::reports() == before);
+            {
+                watchdog::Quiet q;  // busy on purpose
+                std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+            }
+            CHECK(watchdog::reports() == before);
+            watchdog::beat();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1800));  // frozen
+            watchdog::beat();
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));  // back: the report says so
+            watchdog::stop();
+        });
+        ui.join();
+        workerGo = false;
+        worker.join();
+        CHECK(watchdog::reports() == before + 1);
+        const std::string path = watchdog::lastReport();
+        std::ifstream in(path);
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        int threads = 0;
+        for (size_t p = text.find("\nThread "); p != std::string::npos; p = text.find("\nThread ", p + 1)) ++threads;
+        std::printf("  %s: %zu bytes, %d threads\n", path.c_str(), text.size(), threads);
+        CHECK(text.find("stopped answering") != std::string::npos);
+        CHECK(text.find("<- the UI thread") != std::string::npos);
+        CHECK(text.find("answered again after") != std::string::npos);
+#if defined(__linux__) || defined(_WIN32)
+        CHECK(threads >= 3);  // this one, the UI thread, the worker
+#if !defined(__SANITIZE_THREAD__)  // (TSan holds a signal back until a sleeping thread wakes: past the 200 ms wait)
+        CHECK(text.find("couldn't be read") == std::string::npos);
+#endif
+#endif
     });
     test("GPU big tiles: GPU nodes render in big tiles once their work goes to the GPU; same pixels as the CPU", [] {
         if (!gpu::available() || gpu::tileSize() <= 256) {

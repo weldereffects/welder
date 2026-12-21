@@ -28,6 +28,7 @@ double num2(const Node* n, const char* key, int i, double f, double def) {
 // Write one component (k = -1: all) of a param, keyed when animated.
 void writeParam(App& app, const std::string& name, const std::string& key, int ncomp, int k, double val, double frame,
                 std::vector<double> defs) {
+    if (exprBlocksHandle(app, app.node(name), key, k)) return;
     val = std::round(val * 1e4) / 1e4;
     app.edit([name, key, ncomp, k, val, frame, defs](Comp& c) {
         Node* x = c.find(name);

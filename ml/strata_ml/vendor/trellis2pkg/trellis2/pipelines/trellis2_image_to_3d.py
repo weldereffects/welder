@@ -150,6 +150,22 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         output_np = np.array(output)
         alpha = output_np[:, :, 3]
         bbox = np.argwhere(alpha > 0.8 * 255)
+        # (Welder, #225) the cut-out can come back with nothing surely in it (a faint mask, or none at
+        # all): the bounds then failed with "zero-size array". Take what the mask has at a lower
+        # threshold, else the whole picture, rather than stop.
+        for t in (0.5, 0.1):
+            if len(bbox):
+                break
+            bbox = np.argwhere(alpha > t * 255)
+        if not len(bbox):
+            print(f"[geogen] the cut-out found no object (mask max {int(alpha.max())}/255): using the whole picture",
+                  flush=True)
+            output = input.convert('RGBA')
+            output.putalpha(255)
+            alpha = np.full(alpha.shape, 255, np.uint8)
+            bbox = np.argwhere(alpha > 0)
+        elif not np.any(alpha > 0.8 * 255):
+            print(f"[geogen] the cut-out's mask is faint (max {int(alpha.max())}/255): using it anyway", flush=True)
         bbox = np.min(bbox[:, 1]), np.min(bbox[:, 0]), np.max(bbox[:, 1]), np.max(bbox[:, 0])
         center = (bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2
         size = max(bbox[2] - bbox[0], bbox[3] - bbox[1])

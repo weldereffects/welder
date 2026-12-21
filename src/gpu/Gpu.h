@@ -104,6 +104,10 @@ struct Stats {
 };
 Stats stats();
 std::string transferSummary();  // "N frames kept on the card (X MB), Y sent back; Z MB up, W MB down so far"
+// GPU memory in use and allowed ("" without a GPU): for the Performance panel. The slots keep to the
+// budget (a quarter of the card, at most 2 GB; STRATA_GPU_BUDGET_MB) and, where the driver tells
+// (VK_EXT_memory_budget), to what the card has free right now; a job that doesn't fit goes to the CPU.
+std::string memoryStatus();
 
 // CPU or GPU, for jobs that only sometimes pay for the trip to the card: cheap per-pixel maths on a
 // tile (Grade, Merge, ...), where uploading and reading back can cost more than the sums. Each kind of
@@ -159,6 +163,11 @@ struct TileVerdict {
 };
 TileVerdict& tileVerdict();
 void resetRoutes();
+// What the router has learnt, kept aside and put back: gpu-bench forces jobs onto each side and
+// times a synthetic plate, which isn't what the comp's own jobs should be routed by (#225).
+struct RouteState;
+std::shared_ptr<RouteState> saveRoutes();
+void restoreRoutes(const std::shared_ptr<RouteState>& state);
 // Jobs of this kind that ran on the GPU so far (tests).
 uint64_t routedGpuJobs(const std::string& name);
 

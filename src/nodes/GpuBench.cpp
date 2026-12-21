@@ -88,12 +88,16 @@ GpuBenchResult runGpuBench(const GpuBenchOptions& o) {
     e.renderRegion(comp->find("Src"), f, box);
     e.renderRegion(comp->find("Fg"), f, box);
     // put back whatever the GPU switch and routing were (the editor keeps rendering meanwhile)
+    // and what the router had learnt: the comp's jobs go back to being routed by their own timings, and
+    // Viewer > Performance doesn't keep listing the benchmark's forced runs (#225)
     struct Restore {
         bool enabled = gpu::enabled();
         gpu::RouteMode mode = gpu::route();
+        std::shared_ptr<gpu::RouteState> routes = gpu::saveRoutes();
         ~Restore() {
             gpu::setEnabled(enabled);
             gpu::setRoute(mode);
+            gpu::restoreRoutes(routes);
         }
     } restore;
     gpu::resetRoutes();  // (the router lines at the end are this run's)

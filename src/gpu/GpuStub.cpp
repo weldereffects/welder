@@ -11,6 +11,7 @@ bool built() { return false; }
 bool run(const char*, const std::vector<In>&, const std::vector<Out>&, const void*, size_t, uint32_t, uint32_t, uint32_t) { return false; }
 bool runSequence(const char*, const std::vector<Buffer>&, const std::vector<Dispatch>&) { return false; }
 Stats stats() { return {}; }
+std::string memoryStatus() { return ""; }
 }  // namespace strata::gpu
 namespace strata::gpu {
 Resident::~Resident() {}

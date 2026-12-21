@@ -1,5 +1,5 @@
 #include "Engine.h"
-
+#include "Memory.h"
 #include "gpu/Gpu.h"
 #include "Deep.h"
 
@@ -166,6 +166,34 @@ bool TileCache::contains(const Key& k) {
 }
 
 void TileCache::put(const Key& k, ImagePtr img, double costMs) {
+    putLocked(k, std::move(img), costMs);
+    memory::check();  // (rate-limited) the process's caches together within the RAM budget
+}
+
+size_t TileCache::bytes() {
+    std::lock_guard<std::mutex> l(m_);
+    return stats_.bytes;
+}
+
+size_t TileCache::trim(size_t want) {
+    std::lock_guard<std::mutex> l(m_);
+    size_t freed = 0;
+    while (freed < want && !order_.empty()) {  // the least valuable first, as eviction does
+        auto low = order_.begin();
+        L_ = low->first;
+        auto it = map_.find(low->second);
+        const size_t b = it->second.img->bytes();
+        stats_.bytes -= b;
+        freed += b;
+        map_.erase(it);
+        order_.erase(low);
+        ++stats_.evictions;
+    }
+    stats_.entries = map_.size();
+    return freed;
+}
+
+void TileCache::putLocked(const Key& k, ImagePtr img, double costMs) {
     std::lock_guard<std::mutex> l(m_);
     if (map_.count(k)) return;
     size_t b = img->bytes();
@@ -230,7 +258,11 @@ struct EngineScope {
 };
 }  // namespace
 
-Engine::Engine(EngineOptions o) : cache_(o.cacheBytes), tile_(o.tileSize) {
+Engine::Engine(EngineOptions o)
+    : cache_(o.cacheBytes),
+      tile_(o.tileSize),
+      tilePool_("render tiles", memory::Refill::Render, [this] { return cache_.bytes(); }, [this](size_t w) { return cache_.trim(w); }),
+      asmPool_("shared input images", memory::Refill::Cheap, [this] { return assembledBytes(); }, [this](size_t w) { return trimAssembled(w); }) {
     profile_ = o.profile;
     finalRender_ = o.finalRender;
     asmBudget_ = std::max(size_t(256) << 20, o.cacheBytes / 6);
@@ -665,6 +697,39 @@ ImagePtr Engine::request(Node* n, double frame, const Box& box) {
     }
     if (big) return keepAssembled(h, box, out);
     return out;
+}
+
+size_t Engine::assembledBytes() {
+    size_t b = 0;
+    {
+        std::lock_guard<std::mutex> l(asmM_);
+        b += asmBytes_;
+    }
+    std::lock_guard<std::mutex> l(deepM_);
+    return b + deepBytes_;
+}
+
+size_t Engine::trimAssembled(size_t want) {
+    size_t freed = 0;
+    {
+        std::lock_guard<std::mutex> l(asmM_);
+        while (freed < want && !asm_.empty()) {  // the least recently used first
+            const size_t b = asm_.back().img->bytes();
+            asmBytes_ -= b;
+            freed += b;
+            asm_.pop_back();
+        }
+    }
+    std::lock_guard<std::mutex> l(deepM_);
+    while (freed < want && !deepOrder_.empty()) {
+        auto it = deepCache_.find(deepOrder_.back());
+        const size_t b = it->second.img->bytes();
+        deepBytes_ -= b;
+        freed += b;
+        deepCache_.erase(it);
+        deepOrder_.pop_back();
+    }
+    return freed;
 }
 
 void Engine::clearAssembled() {

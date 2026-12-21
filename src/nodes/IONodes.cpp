@@ -11,6 +11,7 @@
 
 #include "../color/Color.h"
 #include "../core/Expr.h"
+#include "../core/Memory.h"
 #include "../core/Platform.h"
 #include "../io/ExrIO.h"
 #include "../io/ImageIO.h"
@@ -441,6 +442,7 @@ public:
             }
         }
         mine.set_value(r);
+        memory::check();  // (rate-limited) every Read's files, the render caches: within the RAM budget
         return r;
     }
 
@@ -579,6 +581,27 @@ private:
     std::map<std::string, std::chrono::steady_clock::time_point> evicted_;  // recently let go (for extra_)
     size_t extra_ = 0;  // budget added because files were decoded again soon after going
     std::map<std::string, ExrHeader> headers_;  // path@mtime -> what its headers say (peek)
+
+    // In the process's memory budget: under pressure the least recently used files go first (the
+    // last two stay: the frame being rendered and the next).
+    size_t heldBytes() {
+        std::lock_guard<std::mutex> l(m_);
+        size_t b = 0;
+        for (auto& [k, f] : files_) b += f && f->image ? f->image->bytes() : 0;
+        return b;
+    }
+    size_t trimFiles(size_t want) {
+        std::lock_guard<std::mutex> l(m_);
+        size_t freed = 0;
+        while (freed < want && files_.size() > 2) {
+            auto& f = files_.back().second;
+            freed += f && f->image ? f->image->bytes() : 0;
+            files_.pop_back();
+        }
+        extra_ = 0;  // (no growing back past what's free)
+        return freed;
+    }
+    memory::Pool pool_{"Read files", memory::Refill::Decode, [this] { return heldBytes(); }, [this](size_t w) { return trimFiles(w); }};
 };
 
 // ------------------------------------------------------------------ DeepRead
@@ -655,14 +678,17 @@ public:
             return nullptr;
         };
         auto keep = [&](const std::string& k, DeepPtr d) {
-            std::lock_guard<std::mutex> l(dm_);
-            frames_.emplace_front(k, d);
-            size_t bytes = 0, n = 0;
-            for (auto it = frames_.begin(); it != frames_.end();) {
-                bytes += it->second->bytes();
-                if (++n > 2 && (bytes > fileCacheBytes() || n > 8)) it = frames_.erase(it);
-                else ++it;
+            {
+                std::lock_guard<std::mutex> l(dm_);
+                frames_.emplace_front(k, d);
+                size_t bytes = 0, n = 0;
+                for (auto it = frames_.begin(); it != frames_.end();) {
+                    bytes += it->second->bytes();
+                    if (++n > 2 && (bytes > fileCacheBytes() || n > 8)) it = frames_.erase(it);
+                    else ++it;
+                }
             }
+            memory::check();
         };
         if (DeepPtr hit = find(key)) return hit;
         std::lock_guard<std::mutex> once(loadM_);  // one decode at a time: deep frames are big
@@ -756,6 +782,22 @@ private:
     std::mutex dm_, loadM_;
     std::list<std::pair<std::string, DeepPtr>> frames_;
     std::map<std::string, DeepExrHeader> dheaders_;
+    memory::Pool deepPool_{"DeepRead frames", memory::Refill::Decode,
+                           [this] {
+                               std::lock_guard<std::mutex> l(dm_);
+                               size_t b = 0;
+                               for (auto& [k, d] : frames_) b += d->bytes();
+                               return b;
+                           },
+                           [this](size_t want) {
+                               std::lock_guard<std::mutex> l(dm_);
+                               size_t freed = 0;
+                               while (freed < want && frames_.size() > 2) {
+                                   freed += frames_.back().second->bytes();
+                                   frames_.pop_back();
+                               }
+                               return freed;
+                           }};
 };
 
 // ------------------------------------------------------------------ Write

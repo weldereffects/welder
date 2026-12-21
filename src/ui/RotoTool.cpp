@@ -291,18 +291,20 @@ Pts rectangleSmooth(double x1, double y1, double x2, double y2) {
 }
 
 // Locked: the item, or a layer it's in.
-bool lockedItem(const json& items, const json& s) {
+bool lockedItem(const roto::Layers& layers, const json& s) {
     if (s.value("locked", false)) return true;
     std::string p = s.value("parent", std::string());
     for (int guard = 0; !p.empty() && guard < 64; ++guard) {
-        const json* up = nullptr;
-        for (auto& it : items)
-            if (roto::isLayer(it) && it.value("name", std::string()) == p) up = &it;
+        const json* up = layers.find(p);
         if (!up) break;
         if (up->value("locked", false)) return true;
         p = up->value("parent", std::string());
     }
     return false;
+}
+bool lockedItem(const json& items, const json& s) {
+    if (s.value("locked", false)) return true;
+    return s.value("parent", std::string()).empty() ? false : lockedItem(roto::Layers(items), s);
 }
 
 // What a new shape starts with (the tool settings bar).
@@ -505,6 +507,20 @@ json newStrokeJson(const RotoState& r, const json& items, double frame, bool nam
     return s;
 }
 
+// Where a clone / reveal stroke takes its pixels, as "bg@1001" (which picture, which frame), or "" when
+// that is the picture the viewer shows (the painted picture, fg, on this frame) or the stroke takes none.
+std::string paintSourceOf(const json& s, double frame) {
+    const std::string tool = s.value("tool", std::string("paint"));
+    if (tool != "clone" && tool != "reveal") return "";
+    const std::string src = s.value("source", std::string(tool == "reveal" ? "bg1" : "bg"));
+    const double off = s.value("time_offset", 0.0);
+    const double f = s.value("time_mode", std::string("relative")) == "absolute" ? off : frame + off;
+    if (src == "fg" && f == frame) return "";
+    char b[96];
+    std::snprintf(b, sizeof b, "%s@%.6g", src.c_str(), f);
+    return b;
+}
+
 // The live preview of a stroke being painted (the classic paint feedback): a mesh over the stroke
 // whose vertices carry the brush's coverage, worked out as the renderer does it (soft edge, spacing,
 // pressure, no dab pile-up). A clone shows the viewer's own pixels from its source - through the
@@ -521,9 +537,10 @@ void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, cons
     double x1 = 1e30, y1 = 1e30, x2 = -1e30, y2 = -1e30;
     for (auto& q : pts) x1 = std::min(x1, q.x), y1 = std::min(y1, q.y), x2 = std::max(x2, q.x), y2 = std::max(y2, q.y);
     x1 -= reach, y1 -= reach, x2 += reach, y2 += reach;
-    // the coverage grid: a vertex every ~3 screen pixels (coarser for a huge stroke)
-    double g = xf.zoom / 3.0;
-    while ((x2 - x1) * (y2 - y1) * g * g > 90000) g *= 0.8;
+    // the coverage grid: a vertex every ~1.5 screen pixels (coarser for a huge stroke). At 3 px a hard
+    // brush's edge was stepped while it was painted and turned smooth when the render landed (#225).
+    double g = xf.zoom / 1.5;
+    while ((x2 - x1) * (y2 - y1) * g * g > 250000) g *= 0.8;
     const int gx1 = (int)std::floor(x1 * g), gy1 = (int)std::floor(y1 * g), gx2 = (int)std::ceil(x2 * g) + 1, gy2 = (int)std::ceil(y2 * g) + 1;
     const int W = gx2 - gx1, H = gy2 - gy1;
     if (W < 2 || H < 2) return;
@@ -541,7 +558,12 @@ void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, cons
                            s["color"].size() >= 4;
     const int fxMode = tool == "dodge" ? 2 : tool == "burn" ? 3 : tool == "blur" ? 4 : tool == "sharpen" ? 5 : 0;
     const bool fxLive = fxMode && vi.tex && !vi.bounds.empty() && vi.scale > 0;
-    const bool textured = (tool == "clone" || paintLive || fxLive) && vi.tex && !vi.bounds.empty();
+    // clone / reveal: from the viewed picture, or from the source rendered beside it (bg, bg1, another frame, #225)
+    const std::string srcKey = paintSourceOf(s, ui.paintSourceFrame);
+    const auto& ps = ui.paintSource;
+    const bool fromSource = !srcKey.empty() && ps.tex && ps.key == srcKey && !ps.bounds.empty() && ps.scale > 0;
+    const bool cloneLive = tool == "clone" || fromSource;  // (a clone's source not rendered yet: the viewed picture meanwhile)
+    const bool textured = (cloneLive || paintLive || fxLive) && vi.tex && !vi.bounds.empty();
     // clone: destination -> source (rotate / scale about the stroke's start, then the offset), as the renderer
     double m00 = 1, m01 = 0, m10 = 0, m11 = 1, mtx = 0, mty = 0;
     if (textured && !paintLive && !fxLive) {
@@ -560,15 +582,20 @@ void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, cons
         for (int k = 0; k < 3; ++k) dp.paintRGB[k] = s["color"][k].get<float>() * a;
         dp.paint = 1;
         ca = 1;  // (the vertex alpha is the coverage x opacity: the shader does the rest)
-    } else if (textured && tool == "clone" && vi.scale > 0 && vi.bounds.width() > 0 && vi.bounds.height() > 0) {
+    } else if (textured && cloneLive && vi.scale > 0 && vi.bounds.width() > 0 && vi.bounds.height() > 0) {
         // clone: the shader blends the source over the destination in the working space, as the render
-        // does (#166). The vertices carry the destination's uv; the source's is a uv -> uv transform.
+        // does (#166). The vertices carry the destination's uv; the source's is a uv -> uv transform,
+        // into the viewed picture or the source's own texture (its region and scale, #225).
         const double bw = vi.bounds.width(), bh = vi.bounds.height(), bx = vi.bounds.x1, by = vi.bounds.y1, sc = vi.scale;
+        const Box& sb = fromSource ? ps.bounds : vi.bounds;
+        const double ss = fromSource ? ps.scale : sc, sw = sb.width(), sh = sb.height();
+        const double k = ss / sc;  // (destination pixels -> source texture pixels)
         dp.paint = 6;
-        dp.paintXfU[0] = (float)m00, dp.paintXfU[1] = (float)(m01 * bh / bw);
-        dp.paintXfU[2] = (float)((m00 * bx + m01 * by + sc * mtx - bx) / bw);
-        dp.paintXfV[0] = (float)(m10 * bw / bh), dp.paintXfV[1] = (float)m11;
-        dp.paintXfV[2] = (float)((m10 * bx + m11 * by + sc * mty - by) / bh);
+        dp.paintSrcTex = fromSource ? ps.tex : 0;
+        dp.paintXfU[0] = (float)(k * m00 * bw / sw), dp.paintXfU[1] = (float)(k * m01 * bh / sw);
+        dp.paintXfU[2] = (float)((k * (m00 * bx + m01 * by) + ss * mtx - sb.x1) / sw);
+        dp.paintXfV[0] = (float)(k * m10 * bw / sh), dp.paintXfV[1] = (float)(k * m11 * bh / sh);
+        dp.paintXfV[2] = (float)((k * (m10 * bx + m11 * by) + ss * mty - sb.y1) / sh);
         m00 = 1, m01 = 0, m10 = 0, m11 = 1, mtx = 0, mty = 0;
         ca = 1;
     } else if (fxLive) {  // the effect on the viewer's own pixels, as the render will work it out (Roto.cpp)
@@ -959,7 +986,7 @@ struct Disp {
     std::vector<ImVec2> widthH, featherH, nrm;
 };
 
-Disp makeDisp(const json& items, const json& s, double frame, const ViewXf& xf) {
+Disp makeDisp(const roto::Layers& items, const json& s, double frame, const ViewXf& xf) {
     Disp d;
     if (roto::isLayer(s)) {  // a layer has nothing of its own to draw or pick
         d.visible = false;
@@ -1377,6 +1404,50 @@ void snapSelectedToEdges(App& app, UiState& ui, Node* n) {
 
 }  // namespace
 
+// The clone / reveal preview's source when it isn't the viewed picture: the RotoPaint's bg or bg1 input
+// (or the painted picture on another frame), rendered beside the viewer over the same region and kept
+// as a texture. Before, the preview always showed the viewed (painted, fg) picture, so a clone from bg
+// or bg1 changed when its render landed (#225).
+void updatePaintSource(App& app, UiState& ui, const Box& region, double scale) {
+    auto& ps = ui.paintSource;
+    ps.want.clear();
+    ui.paintSourceFrame = app.frame;
+    Node* n = activeRoto(app);
+    const RotoState& r = ui.roto;
+    if (!n || !paintNode(n) || region.empty() || scale <= 0) return;
+    // the newest stroke waiting for its render, else what the next stroke takes
+    json s;
+    if (!r.pendingStrokes.empty()) s = r.pendingStrokes.back();
+    else if (r.tool == Tool::Clone || r.tool == Tool::Reveal) s = newStrokeJson(r, json::array(), app.frame, false);
+    else return;
+    const std::string want = paintSourceOf(s, app.frame);
+    if (want.empty()) return;
+    const size_t at = want.rfind('@');
+    const std::string src = want.substr(0, at);
+    const double f = std::atof(want.c_str() + at + 1);
+    Node* in = src == "fg" ? n : n->input(src == "bg1" ? 1 : 0);
+    if (!in) return;  // (nothing connected: the render has nothing to take either)
+    ps.want = want;
+    app.requestAuxView("#paint-source", in->name, "", f, region, scale);
+    ViewResult res = app.auxResult("#paint-source");
+    if (!res.image || res.serial == ps.serial || res.node != in->name || res.frame != f) return;
+    ps.serial = res.serial;
+    const Image& img = pixels(res);
+    const int W = img.bounds.width(), H = img.bounds.height(), nc = img.nch();
+    if (W <= 0 || H <= 0) return;
+    const int m[4] = {img.ch("R"), img.ch("G"), img.ch("B"), img.ch("A")};
+    static std::vector<float> buf;
+    buf.resize((size_t)W * H * 4);
+    const float* sp = img.data.data();
+    for (size_t i = 0; i < (size_t)W * H; ++i, sp += nc)
+        for (int k = 0; k < 4; ++k) buf[i * 4 + k] = m[k] >= 0 ? sp[m[k]] : (k == 3 ? 1.0f : 0.0f);
+    viewerUploadFloat(ps.tex, ps.texW, ps.texH, W, H, buf.data());
+    ps.key = want;
+    ps.bounds = img.bounds;
+    ps.scale = res.scale;
+}
+
+
 static bool hasViewerTools(const Node* n) {
     const std::string& t = n->type;
     return t == "Roto" || t == "RotoPaint" || t == "PowerRoto" || t == "SplineWarp" || t == "SplineFlow" || t == "Tracker" || t == "PlanarTracker" ||
@@ -1440,13 +1511,14 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
     if (n->type == "SplineWarp") {
         const bool editB = n->params.flag("edit_b", false);
         const ImU32 other = editB ? IM_COL32(110, 200, 255, 150) : IM_COL32(120, 255, 160, 150);
+        const roto::Layers layers(items);
         for (auto& s : items) {
-            if (roto::isLayer(s) || roto::isStroke(s) || !roto::shown(items, s, frame)) continue;
+            if (roto::isLayer(s) || roto::isStroke(s) || !roto::shown(layers, s, frame)) continue;
             json o = s;
             if (s.contains("points_b")) o["points"] = s["points_b"];
             if (s.contains("anim_b")) o["anim"] = s["anim_b"];
             else if (s.contains("points_b")) o.erase("anim");
-            const roto::Xf par = roto::parentTransformAt(items, s, frame);
+            const roto::Xf par = roto::parentTransformAt(layers, s, frame);
             const bool closed = s.value("closed", true);
             auto po = roto::flatten(roto::curveAt(o, frame, par), closed, 1.0);
             auto pe = roto::flatten(roto::curveAt(s, frame, par), closed, 1.0);
@@ -1468,7 +1540,10 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
     // Drop selections that no longer exist (undo, deleted items).
     std::vector<Disp> ds;
     ds.reserve(items.size());
-    for (auto& s : items) ds.push_back(makeDisp(items, s, frame, xf));
+    {
+        const roto::Layers layers(items);  // (looked up once, not once per stroke: #225)
+        for (auto& s : items) ds.push_back(makeDisp(layers, s, frame, xf));
+    }
     for (auto* set : {&r.sel, &r.fsel})
         for (auto it = set->begin(); it != set->end();) {
             bool ok = it->first < (int)ds.size() && it->second < (int)ds[it->first].ctrlS.size();
@@ -1581,12 +1656,13 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
             const int span = k < 0 ? back : ahead;
             const float fade = r.onionAmount * (1.0f - (std::abs(k) / step - 1) / (float)(span + 1));
             const ImU32 c = k < 0 ? IM_COL32(255, 80, 80, (int)(255 * fade)) : IM_COL32(90, 230, 110, (int)(255 * fade));
+            const roto::Layers layers(items);
             for (size_t i = 0; i < items.size(); ++i) {
                 if (!selItems.empty() && !selItems.count((int)i)) continue;
                 const json& s = items[i];
-                if (roto::isLayer(s) || roto::isStroke(s) || !roto::shown(items, s, f)) continue;
+                if (roto::isLayer(s) || roto::isStroke(s) || !roto::shown(layers, s, f)) continue;
                 const bool closed = s.value("closed", true);
-                auto line = roto::flatten(toScreenPts(roto::curveAt(s, f, roto::parentTransformAt(items, s, f)), xf), closed, 1.0);
+                auto line = roto::flatten(toScreenPts(roto::curveAt(s, f, roto::parentTransformAt(layers, s, f)), xf), closed, 1.0);
                 polyline(dl, line, c, closed, 1.0f);
             }
         }

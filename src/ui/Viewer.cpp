@@ -14,6 +14,7 @@
 
 #include "GL.h"
 #include "Panels.h"
+#include "nodes/ai_tracker/AITrackerNode.h"
 #include "nodes/ai_tracker/TrackerOverlay.h"
 #include "PanelKit.h"
 #include "nodes/Cryptomatte.h"
@@ -534,6 +535,27 @@ static void wipeHandles(App& app, Node* vn, ViewerState& v, ImDrawList* dl, cons
 
 // One viewer panel: `vn` is its Viewer node (may be null: nothing to look through yet); `active`:
 // it is the active viewer (main renderer, overlays, tools).
+// Follow: where the tracked area has moved to since the tracker's reference frame, whatever the
+// node does to the picture. A Tracker set to "none" or to stabilise used to give no motion, or the
+// motion backwards; an AITracker wasn't offered at all (#225). False: nothing to follow here.
+static bool followable(const Node* n) { return n && (n->type == "Tracker" || n->type == "AITracker"); }
+static bool followMatrix(const App& app, const Node* n, double frame, track::H9& M) {
+    if (!followable(n)) return false;
+    json p = n->params.data;
+    if (!p.is_object()) return false;
+    if (n->type == "AITracker") {
+        p["output"] = "MatchMove";
+        double m[9];
+        if (!aitrack::outputMatrix(p, frame, m, app.comp ? app.comp->firstFrame : 1.0)) return false;
+        for (int i = 0; i < 9; ++i) M.m[i] = m[i];
+        return true;
+    }
+    const std::string mode = p.value("transform", std::string("none"));
+    p["transform"] = mode.rfind("corner pin", 0) == 0 ? "corner pin match-move" : "match-move";
+    M = track::trackerMatrix(p, frame);
+    return true;
+}
+
 static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, bool active, const std::string& winName) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::Begin(winName.c_str(), nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
@@ -852,15 +874,17 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
             if (ImGui::BeginCombo("##follow", cur.c_str(), ImGuiComboFlags_HeightLarge)) {
                 if (ImGui::Selectable("off", v.follow.empty())) v.follow.clear();
                 for (auto& up : app.comp->nodes)
-                    if (up->type == "Tracker" && ImGui::Selectable(up->name.c_str(), v.follow == up->name)) {
+                    if (followable(up.get()) && ImGui::Selectable(up->name.c_str(), v.follow == up->name)) {
                         v.follow = up->name;
-                        const track::H9 M = track::trackerMatrix(up->params.data, app.frame).inverse();
-                        M.apply(v.pan.x, v.pan.y, v.followRef[0], v.followRef[1]);
+                        track::H9 M;
+                        if (!followMatrix(app, up.get(), app.frame, M)) M = track::H9();
+                        M.inverse().apply(v.pan.x, v.pan.y, v.followRef[0], v.followRef[1]);
                     }
                 ImGui::EndCombo();
             }
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Follow a Tracker: the view moves with the track, so the tracked area holds still while you paint");
+                ImGui::SetTooltip("Follow a Tracker or AITracker: the view moves with its tracks, so the tracked area holds still while you paint\n"
+                                  "(whatever the tracker's own transform is set to; the picture itself isn't changed)");
         }
     };
     auto pauseButton = [&] {
@@ -1060,9 +1084,9 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     // Following a Tracker: the view centre rides along with the track
     if (!v.follow.empty()) {
         Node* tn = app.node(v.follow);
-        if (!tn || tn->type != "Tracker") v.follow.clear();
-        else {
-            const track::H9 M = track::trackerMatrix(tn->params.data, app.frame);
+        track::H9 M;
+        if (!followable(tn)) v.follow.clear();
+        else if (followMatrix(app, tn, app.frame, M)) {  // (no points on this frame: the view stays put)
             double x, y;
             M.apply(v.followRef[0], v.followRef[1], x, y);
             if (std::isfinite(x) && std::isfinite(y)) v.pan = ImVec2((float)x, (float)y);
@@ -1309,6 +1333,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     } else if (v.overlays || bareRoto) {
         ViewXf xf{center, v.pan, v.zoom, vpar};
         ui.viewerImage = {res.image && v.tex && !v.texBounds.empty() ? v.tex : 0u, v.texBounds, v.texScale, dp};
+        updatePaintSource(app, ui, v.reqRegion, v.reqScale);  // (a clone from bg / bg1 / another frame: its picture, #225)
         ui.roto.bare = !v.overlays;
         drawRotoViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
     }

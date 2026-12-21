@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -193,6 +194,24 @@ uint64_t routedGpuJobs(const std::string& name) {
 void resetRoutes() {
     std::lock_guard<std::mutex> l(gM);
     gRoutes.clear();
+}
+
+struct RouteState {
+    std::map<std::pair<std::string, uint64_t>, Entry> routes;
+};
+
+std::shared_ptr<RouteState> saveRoutes() {
+    std::lock_guard<std::mutex> l(gM);
+    auto s = std::make_shared<RouteState>();
+    s->routes = gRoutes;
+    for (auto& [k, e] : s->routes) e.probing[0] = e.probing[1] = 0;  // (no job of the old map is still running when it's back)
+    return s;
+}
+
+void restoreRoutes(const std::shared_ptr<RouteState>& state) {
+    if (!state) return;
+    std::lock_guard<std::mutex> l(gM);
+    gRoutes = state->routes;
 }
 
 }  // namespace strata::gpu

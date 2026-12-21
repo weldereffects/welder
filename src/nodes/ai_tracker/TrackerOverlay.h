@@ -44,6 +44,10 @@ bool aiTrackerTracking();
 // Auto-Detect Subjects (the ait_auto_detect button): RT-DETR on the current frame on its own thread;
 // aiTrackerPoll spawns a point on each subject it finds.
 bool startAutoDetect(App& app, Node* n);
+// Find on this frame (the ait_find_target button, or Enter in AI Target): Florence-2 finds the AI
+// Target on the current frame and aiTrackerPoll puts a point on it, so the words do something
+// without a tracking run (#225).
+bool startFindTarget(App& app, Node* n, const std::string& typed = std::string());  // typed: the words just typed (the param lands a frame later)
 bool aiTrackerDetecting();
 
 // (UI tests) the screen position of an image position, as last drawn; whether Add Point is armed

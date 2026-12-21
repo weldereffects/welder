@@ -24,6 +24,7 @@
 #include "core/CacheDir.h"
 #include "core/Brand.h"
 #include "core/Crash.h"
+#include "core/Memory.h"
 #include "core/Platform.h"
 #include "gpu/Gpu.h"
 #include "core/FrameList.h"
@@ -2427,7 +2428,9 @@ static void drawPerformance(App& app, UiState& ui) {
     }
     std::snprintf(b, sizeof b, "%.0f MB of %.0f free", platform::availableRamGB() * 1024, platform::physicalRamGB() * 1024);
     line("memory", b);
+    for (auto& r : memory::summary()) line("  memory", r);  // every cache against the one budget (core/Memory.h)
     line("GPU", gpu::status());
+    if (const std::string g = gpu::memoryStatus(); !g.empty()) line("  GPU memory", g);
     for (auto& r : gpu::routeSummary()) line("  CPU or GPU", r);  // what the router has measured (Gpu.h)
     if (gpu::available()) line("  GPU transfers", gpu::transferSummary());
     line("disk cache", app.diskCache() ? "on" : "off");

@@ -948,6 +948,12 @@ def run(ctx, p):
                               + (f" ({warnings[0]})" if warnings else ""))
 
 
+def vae_decode_bytes(height, width, dtype_bytes):
+    """About the most GPU memory a FLUX VAE decode of a height x width image takes: its last blocks work
+    on 128 full-resolution channels, a few of those tensors alive at once."""
+    return int(height) * int(width) * 128 * dtype_bytes * 4
+
+
 def decode(pipe, packed, h, w):
     """Packed tokens (1, h*w, C) -> H x W x 3 display-referred [0,1] numpy."""
     import torch
@@ -956,7 +962,29 @@ def decode(pipe, packed, h, w):
         bn_mean = pipe.vae.bn.running_mean.view(1, -1, 1, 1).to(lat.device, lat.dtype)
         bn_std = torch.sqrt(pipe.vae.bn.running_var.view(1, -1, 1, 1) + pipe.vae.config.batch_norm_eps).to(lat.device, lat.dtype)
         lat = pipe._unpatchify_latents(lat * bn_std + bn_mean)
-        lat = lat.to(_vae_device(pipe), pipe.vae.dtype)
-        img = pipe.vae.decode(lat, return_dict=False)[0]
+        dev = _vae_device(pipe)
+        lat = lat.to(dev, pipe.vae.dtype)
+        # The decode is the run's biggest burst of GPU memory, on top of the transformer still on the card.
+        # On a 16 GB card it went past what was free and Windows started paging the card's memory, which
+        # showed as flickering garbage on screen as each image finished (#225). Hand back the sampler's
+        # leftovers first, and decode in tiles when the whole image still wouldn't fit.
+        tiled = False
+        if getattr(dev, "type", str(dev)) == "cuda" and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+            try:
+                free, _ = torch.cuda.mem_get_info(dev)
+            except Exception:  # noqa: BLE001
+                free = None
+            vae = pipe.vae
+            need = vae_decode_bytes(lat.shape[-2] * 8, lat.shape[-1] * 8, torch.finfo(vae.dtype).bits // 8)
+            if free is not None and need > free * 0.8 and hasattr(vae, "enable_tiling") \
+                    and not getattr(vae, "use_tiling", False):
+                vae.enable_tiling()
+                tiled = True
+        try:
+            img = pipe.vae.decode(lat, return_dict=False)[0]
+        finally:
+            if tiled and hasattr(pipe.vae, "disable_tiling"):
+                pipe.vae.disable_tiling()
     img = (img[0].float().clamp(-1, 1) * 0.5 + 0.5).permute(1, 2, 0).cpu().numpy()
     return img.astype(np.float32)
