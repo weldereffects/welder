@@ -17,6 +17,7 @@
 #include <mutex>
 #include <unordered_map>
 
+#include "Memory.h"
 #include "Node.h"
 
 namespace strata {
@@ -57,8 +58,12 @@ public:
     void clear();
     void setBudget(size_t bytes);  // evicts down to it
     CacheStats stats();
+    size_t bytes();
+    // Give back about `want` bytes, the least valuable tiles first (memory::check); returns what went.
+    size_t trim(size_t want);
 
 private:
+    void putLocked(const Key& k, ImagePtr img, double costMs);
     struct Entry {
         ImagePtr img;
         double cost = 0;
@@ -226,6 +231,12 @@ private:
     size_t asmBytes_ = 0, asmBudget_ = 0;
     ImagePtr findAssembled(uint64_t h, const Box& box);
     ImagePtr keepAssembled(uint64_t h, const Box& box, ImagePtr img);
+    size_t assembledBytes();  // the shared large-request images and the deep tiles
+    size_t trimAssembled(size_t want);
+
+    // In the process's memory budget (core/Memory.h); last, so they go first.
+    memory::Pool tilePool_;
+    memory::Pool asmPool_;
 };
 
 }  // namespace strata

@@ -24,6 +24,7 @@
 #include <atomic>
 #include <thread>
 
+#include "core/Memory.h"
 #include "core/Process.h"
 #include "GL.h"
 #include "Keymap.h"
@@ -726,6 +727,7 @@ int main(int argc, char** argv) {
         if (app.playing || app.editsPending() || ui::ScriptRunner::instance().running() || ui::ScriptRunner::callbacks().needsFrames() || ui::McpService::instance().busy() || ui.graph.autoPanning || !opt.screenshot.empty() || smoke::active() || GImGui->InputEventsQueue.Size > 0)
             glfwPollEvents();
         else glfwWaitEventsTimeout(app.rendering() ? 0.05 : 0.5);
+        strata::memory::check();  // (a few times a second at most) the caches within the RAM budget, even while idle
         watchdog::beat();  // (waiting for events is not a freeze)
         const auto frameWorkStart = std::chrono::steady_clock::now();  // (WELDER_DEBUG_FRAMES)
         // the parts of this frame (the Performance panel and --smoke say which part a slow frame spent its time in)

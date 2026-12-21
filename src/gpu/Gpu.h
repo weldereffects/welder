@@ -67,6 +67,10 @@ struct Stats {
     uint64_t runs = 0, failures = 0;
 };
 Stats stats();
+// GPU memory in use and allowed ("" without a GPU): for the Performance panel. The slots keep to the
+// budget (a quarter of the card, at most 2 GB; STRATA_GPU_BUDGET_MB) and, where the driver tells
+// (VK_EXT_memory_budget), to what the card has free right now; a job that doesn't fit goes to the CPU.
+std::string memoryStatus();
 
 // CPU or GPU, for jobs that only sometimes pay for the trip to the card: cheap per-pixel maths on a
 // tile (Grade, Merge, ...), where uploading and reading back can cost more than the sums. Each kind of

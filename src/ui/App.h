@@ -12,6 +12,7 @@
 #pragma once
 
 #include "core/HalfImage.h"
+#include "core/Memory.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -732,6 +733,16 @@ private:
     std::atomic<bool> batchCancel_{false};
     std::mutex batchM_;
     BatchStatus batchStatus_;
+
+    // The viewer's cached frames in the process's memory budget (core/Memory.h): the last to give
+    // memory back, oldest frames first, never the one shown last.
+    size_t trimFrames(size_t want);
+    memory::Pool framePool_{"viewer frames", memory::Refill::Shown,
+                            [this] {
+                                std::lock_guard<std::mutex> l(resM_);
+                                return frameBytes_;
+                            },
+                            [this](size_t want) { return trimFrames(want); }};
 };
 
 }  // namespace strata::ui
