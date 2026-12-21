@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -125,6 +126,11 @@ struct TileVerdict {
 };
 TileVerdict& tileVerdict();
 void resetRoutes();
+// What the router has learnt, kept aside and put back: gpu-bench forces jobs onto each side and
+// times a synthetic plate, which isn't what the comp's own jobs should be routed by (#225).
+struct RouteState;
+std::shared_ptr<RouteState> saveRoutes();
+void restoreRoutes(const std::shared_ptr<RouteState>& state);
 // Jobs of this kind that ran on the GPU so far (tests).
 uint64_t routedGpuJobs(const std::string& name);
 

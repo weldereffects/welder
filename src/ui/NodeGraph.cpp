@@ -608,24 +608,35 @@ std::string nodeCategoryMenuItems(const std::string& category) {
         cols.back().push_back(&s);
         inCol += h;
     }
+    // Column widths worked out here, not left to the table: an auto-fit table settles over a frame or
+    // two, so the menu opened at one size and jumped to another (#225).
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float indent = 4.0f * theme().uiScale;
+    std::vector<float> colW(cols.size(), 0.0f);
+    for (size_t c = 0; c < cols.size(); ++c)
+        for (const MenuSection* s : cols[c]) {
+            colW[c] = std::max(colW[c], ImGui::CalcTextSize(s->title.c_str()).x);
+            for (auto& t : s->types) colW[c] = std::max(colW[c], indent + ImGui::CalcTextSize(t.c_str()).x + st.ItemSpacing.x * 2);
+        }
     const ImU32 hdr = themeAccent();
     if (ImGui::BeginTable("##sections", (int)cols.size(), ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoSavedSettings,
                           ImVec2(0, 0))) {
+        for (size_t c = 0; c < cols.size(); ++c) ImGui::TableSetupColumn(nullptr, ImGuiTableColumnFlags_WidthFixed, colW[c]);
         ImGui::TableNextRow();
         for (size_t c = 0; c < cols.size(); ++c) {
             ImGui::TableSetColumnIndex((int)c);
             ImGui::PushID((int)c);
             bool first = true;
             for (const MenuSection* s : cols[c]) {
-                if (!first) ImGui::Dummy(ImVec2(0, ImGui::GetStyle().ItemSpacing.y));
+                if (!first) ImGui::Dummy(ImVec2(0, st.ItemSpacing.y));
                 first = false;
                 ImGui::PushStyleColor(ImGuiCol_Text, hdr);
                 ImGui::TextUnformatted(s->title.c_str());
                 ImGui::PopStyleColor();
                 for (auto& t : s->types) {
-                    ImGui::Indent(4.0f * theme().uiScale);
-                    if (ImGui::MenuItem(t.c_str())) picked = t;
-                    ImGui::Unindent(4.0f * theme().uiScale);
+                    ImGui::Indent(indent);
+                    if (ImGui::Selectable(t.c_str(), false, ImGuiSelectableFlags_None, ImVec2(colW[c] - indent, 0))) picked = t;
+                    ImGui::Unindent(indent);
                 }
             }
             ImGui::PopID();

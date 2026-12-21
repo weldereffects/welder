@@ -232,6 +232,56 @@ int main(int argc, char** argv) {
     auto tmp = std::filesystem::temp_directory_path() / "welder_tests";
     std::filesystem::create_directories(tmp);
 
+    test("GPU router: gpu-bench puts back what the router had learnt (#225)", [] {
+        const auto before = gpu::routeSummary();
+        auto kept = gpu::saveRoutes();
+        gpu::resetRoutes();
+        if (gpu::available()) {
+            gpu::Routed r("bench_only_kind", 0, 1 << 16);
+            r.done(r.gpu());
+        }
+        gpu::restoreRoutes(kept);
+        CHECK(gpu::routeSummary() == before);
+        for (auto& l : gpu::routeSummary()) CHECK(l.find("bench_only_kind") == std::string::npos);
+    });
+
+    test("Roto: strokes in a layer find it through an index, with the same answers (#225)", [] {
+        json items = json::array();
+        items.push_back({{"kind", "layer"}, {"name", "L"}, {"transform", {{"translate", {5, 0}}}}});
+        items.push_back({{"kind", "layer"}, {"name", "In"}, {"parent", "L"}, {"transform", {{"translate", {0, 3}}}}});
+        items.push_back({{"kind", "layer"}, {"name", "L"}, {"transform", {{"translate", {7, 0}}}}});  // a second "L": the last wins
+        const int N = 3000;
+        for (int i = 0; i < N; ++i)
+            items.push_back({{"kind", "stroke"}, {"name", "s" + std::to_string(i)}, {"parent", i % 2 ? "In" : "L"},
+                             {"points", json::array({json::array({i, 0, 1}), json::array({i + 1, 1, 1})})}});
+        items.push_back({{"kind", "layer"}, {"name", "Hidden"}, {"visible", false}});
+        items.push_back({{"kind", "stroke"}, {"name", "h"}, {"parent", "Hidden"}, {"points", json::array({json::array({0, 0, 1})})}});
+        const roto::Layers layers(items);
+        for (int i : {3, 4, 50, N + 2, N + 4}) {
+            const json& it = items[i];
+            CHECK(roto::shown(layers, it, 1) == roto::shown(items, it, 1));
+            const roto::V2 a = roto::worldTransformAt(layers, it, 1).apply(1, 1), b = roto::worldTransformAt(items, it, 1).apply(1, 1);
+            CHECK_NEAR(a.x, b.x, 1e-12);
+            CHECK_NEAR(a.y, b.y, 1e-12);
+        }
+        CHECK_NEAR(roto::parentTransformAt(layers, items[3], 1).apply(0, 0).x, 7, 1e-12);  // in the last "L"
+        CHECK_NEAR(roto::parentTransformAt(layers, items[4], 1).apply(0, 0).y, 3, 1e-12);   // "In", inside "L"
+        CHECK(!roto::shown(layers, items.back(), 1));                                       // in a hidden layer
+        // every stroke, as the viewer and the node's hash go over them: well under a frame's time
+        const auto t0 = std::chrono::steady_clock::now();
+        int on = 0;
+        const roto::Layers again(items);
+        for (auto& it : items)
+            if (roto::shown(again, it, 1)) {
+                roto::worldTransformAt(again, it, 1);
+                ++on;
+            }
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        std::printf("  %d strokes in layers: %.1f ms\n", on, ms);
+        CHECK(on == N);
+        CHECK(ms < 50);
+    });
+
     test("GPU router: a slow GPU gets few jobs once it's timed, even with many threads starting at once", [] {
         if (!gpu::available()) {
             std::printf("  (no GPU: skipped)\n");
