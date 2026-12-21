@@ -212,6 +212,7 @@ std::array<double, 2> scale2(const Ctx& c, const std::string& key) {
 
 // Write one component (k = -1: a scalar) of a param, keyed when animated.
 void write(Ctx& c, const std::string& key, int ncomp, int k, double val) {
+    if (exprBlocksHandle(c.app, c.n, key, k)) return;
     val = std::round(val * 1e4) / 1e4;
     const std::vector<double> d = defs(c, key, ncomp);
     const std::string name = c.n->name;

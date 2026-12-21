@@ -291,18 +291,20 @@ Pts rectangleSmooth(double x1, double y1, double x2, double y2) {
 }
 
 // Locked: the item, or a layer it's in.
-bool lockedItem(const json& items, const json& s) {
+bool lockedItem(const roto::Layers& layers, const json& s) {
     if (s.value("locked", false)) return true;
     std::string p = s.value("parent", std::string());
     for (int guard = 0; !p.empty() && guard < 64; ++guard) {
-        const json* up = nullptr;
-        for (auto& it : items)
-            if (roto::isLayer(it) && it.value("name", std::string()) == p) up = &it;
+        const json* up = layers.find(p);
         if (!up) break;
         if (up->value("locked", false)) return true;
         p = up->value("parent", std::string());
     }
     return false;
+}
+bool lockedItem(const json& items, const json& s) {
+    if (s.value("locked", false)) return true;
+    return s.value("parent", std::string()).empty() ? false : lockedItem(roto::Layers(items), s);
 }
 
 // What a new shape starts with (the tool settings bar).
@@ -521,9 +523,10 @@ void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, cons
     double x1 = 1e30, y1 = 1e30, x2 = -1e30, y2 = -1e30;
     for (auto& q : pts) x1 = std::min(x1, q.x), y1 = std::min(y1, q.y), x2 = std::max(x2, q.x), y2 = std::max(y2, q.y);
     x1 -= reach, y1 -= reach, x2 += reach, y2 += reach;
-    // the coverage grid: a vertex every ~3 screen pixels (coarser for a huge stroke)
-    double g = xf.zoom / 3.0;
-    while ((x2 - x1) * (y2 - y1) * g * g > 90000) g *= 0.8;
+    // the coverage grid: a vertex every ~1.5 screen pixels (coarser for a huge stroke). At 3 px a hard
+    // brush's edge was stepped while it was painted and turned smooth when the render landed (#225).
+    double g = xf.zoom / 1.5;
+    while ((x2 - x1) * (y2 - y1) * g * g > 250000) g *= 0.8;
     const int gx1 = (int)std::floor(x1 * g), gy1 = (int)std::floor(y1 * g), gx2 = (int)std::ceil(x2 * g) + 1, gy2 = (int)std::ceil(y2 * g) + 1;
     const int W = gx2 - gx1, H = gy2 - gy1;
     if (W < 2 || H < 2) return;
@@ -959,7 +962,7 @@ struct Disp {
     std::vector<ImVec2> widthH, featherH, nrm;
 };
 
-Disp makeDisp(const json& items, const json& s, double frame, const ViewXf& xf) {
+Disp makeDisp(const roto::Layers& items, const json& s, double frame, const ViewXf& xf) {
     Disp d;
     if (roto::isLayer(s)) {  // a layer has nothing of its own to draw or pick
         d.visible = false;
@@ -1440,13 +1443,14 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
     if (n->type == "SplineWarp") {
         const bool editB = n->params.flag("edit_b", false);
         const ImU32 other = editB ? IM_COL32(110, 200, 255, 150) : IM_COL32(120, 255, 160, 150);
+        const roto::Layers layers(items);
         for (auto& s : items) {
-            if (roto::isLayer(s) || roto::isStroke(s) || !roto::shown(items, s, frame)) continue;
+            if (roto::isLayer(s) || roto::isStroke(s) || !roto::shown(layers, s, frame)) continue;
             json o = s;
             if (s.contains("points_b")) o["points"] = s["points_b"];
             if (s.contains("anim_b")) o["anim"] = s["anim_b"];
             else if (s.contains("points_b")) o.erase("anim");
-            const roto::Xf par = roto::parentTransformAt(items, s, frame);
+            const roto::Xf par = roto::parentTransformAt(layers, s, frame);
             const bool closed = s.value("closed", true);
             auto po = roto::flatten(roto::curveAt(o, frame, par), closed, 1.0);
             auto pe = roto::flatten(roto::curveAt(s, frame, par), closed, 1.0);
@@ -1468,7 +1472,10 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
     // Drop selections that no longer exist (undo, deleted items).
     std::vector<Disp> ds;
     ds.reserve(items.size());
-    for (auto& s : items) ds.push_back(makeDisp(items, s, frame, xf));
+    {
+        const roto::Layers layers(items);  // (looked up once, not once per stroke: #225)
+        for (auto& s : items) ds.push_back(makeDisp(layers, s, frame, xf));
+    }
     for (auto* set : {&r.sel, &r.fsel})
         for (auto it = set->begin(); it != set->end();) {
             bool ok = it->first < (int)ds.size() && it->second < (int)ds[it->first].ctrlS.size();
@@ -1581,12 +1588,13 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
             const int span = k < 0 ? back : ahead;
             const float fade = r.onionAmount * (1.0f - (std::abs(k) / step - 1) / (float)(span + 1));
             const ImU32 c = k < 0 ? IM_COL32(255, 80, 80, (int)(255 * fade)) : IM_COL32(90, 230, 110, (int)(255 * fade));
+            const roto::Layers layers(items);
             for (size_t i = 0; i < items.size(); ++i) {
                 if (!selItems.empty() && !selItems.count((int)i)) continue;
                 const json& s = items[i];
-                if (roto::isLayer(s) || roto::isStroke(s) || !roto::shown(items, s, f)) continue;
+                if (roto::isLayer(s) || roto::isStroke(s) || !roto::shown(layers, s, f)) continue;
                 const bool closed = s.value("closed", true);
-                auto line = roto::flatten(toScreenPts(roto::curveAt(s, f, roto::parentTransformAt(items, s, f)), xf), closed, 1.0);
+                auto line = roto::flatten(toScreenPts(roto::curveAt(s, f, roto::parentTransformAt(layers, s, f)), xf), closed, 1.0);
                 polyline(dl, line, c, closed, 1.0f);
             }
         }
