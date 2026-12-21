@@ -61,6 +61,11 @@ struct SeedFit {
     double score = 0;
 };
 void fitSeedPatch(const Plane& seed, Vec2 at, const Plane& cur, const RefineOptions& o, SeedFit& fit);
+// The patch half-size to follow a point with: the smallest of `sizes` (ascending) that looks like
+// nothing else within `search` pixels of itself on the seed frame. A big patch can be mostly what's
+// round a small feature: a button on a strap matches all along the strap, so it takes a small one.
+// If none stands out (a soft picture), the biggest.
+int distinctPatch(const Plane& seed, Vec2 at, const std::vector<int>& sizes, int search);
 // The search half-size for a model input of S on a W x H plate: a model pixel and a half each way
 // (the estimate's quantisation and a bit), at least 4 pixels, at most 48.
 int refineSearch(int S, double W, double H);

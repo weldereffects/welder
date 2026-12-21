@@ -474,9 +474,11 @@ worker started by hand reads the model folders Welder uses from
   full-resolution plate (normalized cross-correlation, with a quadratic fit for the sub-pixel
   part), round where the point's own motion puts it and round the model's estimate, in a window
   of about 1.5 model pixels each way. That takes out the jitter of the model's 256 / 512 grid,
-  where a small feature on a 4K plate is less than a pixel. Smaller patches are tried when the
-  whole one doesn't match (the feature sits on an edge, or what's behind it changes), and the
-  patch turns and scales with the feature. When the feature no longer looks like the seed
+  where a small feature on a 4K plate is less than a pixel. The patch's size is chosen per point
+  on the seed frame: the smallest one that looks like nothing else nearby, so a button on a
+  strap is matched as the button, and a soft picture gets a big patch. A smaller one is tried
+  when that one doesn't match (the feature sits on an edge, or what's behind it changes), and
+  the patch turns and scales with the feature. When the feature no longer looks like the seed
   frame, it is followed from its last match, until the seed's patch matches again. Without any
   match the point keeps the model's estimate, corrected by how far off the model was at the last
   match, so it doesn't jump. Not a second network: TAPNext++ has none.

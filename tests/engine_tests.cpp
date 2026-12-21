@@ -6447,6 +6447,31 @@ int main(int argc, char** argv) {
             CHECK(r.ok && std::hypot(r.pos.x - real.x, r.pos.y - real.y) < 0.12);
         }
         CHECK(!refineFrom(patchAt, cur, {}, ro).ok);
+        // a small button on a strap: a big patch is mostly strap and matches all along it, so a small one
+        // is picked, and it finds the button from 12 px further along (#225)
+        auto strap = [](double bx, double by) {
+            Plane p;
+            p.w = p.h = 220, p.v.resize(220 * 220);
+            for (int y = 0; y < 220; ++y)
+                for (int x = 0; x < 220; ++x) {
+                    const double d = std::hypot(x + 0.5 - bx, y + 0.5 - by), e = x + 0.5 - bx;
+                    p.v[y * 220 + x] = (float)(d < 4 ? 0.7 : e < -15 ? 0.9 : e < 15 ? 0.35 : 0.1);
+                }
+            return p;
+        };
+        const Plane s0 = strap(110, 110), s1 = strap(110, 122);
+        const int pick = distinctPatch(s0, {110, 110}, {8, 10, 16, 32}, 24);
+        CHECK(pick <= 10);
+        RefineOptions so;
+        so.patch = pick, so.search = 24;
+        r = refinePoint(seedPatch(s0, {110, 110}, pick), s1, {110, 110}, so);
+        CHECK(r.ok && std::hypot(r.pos.x - 110, r.pos.y - 122) < 0.3);
+        // a size that sees only flat picture is passed over, however unlike the rest it scores
+        Plane disc;
+        disc.w = disc.h = 120, disc.v.resize(120 * 120);
+        for (int y = 0; y < 120; ++y)
+            for (int x = 0; x < 120; ++x) disc.v[y * 120 + x] = std::hypot(x + 0.5 - 60, y + 0.5 - 60) < 14 ? 0.8f : 0.2f;
+        CHECK(distinctPatch(disc, {60, 60}, {6, 20}, 12) == 20);
         // a flat patch: nothing to match, the estimate stays
         Plane flat;
         flat.w = flat.h = 64, flat.v.assign(64 * 64, 0.5f);

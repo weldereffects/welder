@@ -35,6 +35,14 @@ int refineSearch(int S, double W, double H) {
     return std::clamp((int)std::ceil(1.5 * modelPx), 4, 48);
 }
 
+static double contrast(const std::vector<float>& t) {  // the standard deviation
+    double m = 0, v = 0;
+    for (float x : t) m += x;
+    m /= (double)std::max<size_t>(1, t.size());
+    for (float x : t) v += (x - m) * (x - m);
+    return std::sqrt(v / (double)std::max<size_t>(1, t.size()));
+}
+
 RefineResult refinePoint(const std::vector<float>& tmpl, const Plane& cur, Vec2 guess, const RefineOptions& o) {
     RefineResult res;
     res.pos = guess;
@@ -106,6 +114,27 @@ RefineResult refineFrom(const std::vector<float>& tmpl, const Plane& cur, const 
         if (!best.ok || r.score > best.score + kClearlyBetter) best = r;
     }
     return best;
+}
+
+int distinctPatch(const Plane& seed, Vec2 at, const std::vector<int>& sizes, int search) {
+    constexpr double kDistinct = 0.7;
+    for (const int P : sizes) {
+        const std::vector<float> t = seedPatch(seed, at, P);
+        if (contrast(t) < 3 * RefineOptions{}.minContrast) continue;  // nearly flat: nothing to hold on to
+        // the best match away from the point itself: eight windows round it, the point's own peak left out
+        const int away = std::max(3, P / 2), r = std::max(2, (search - away) / 2);
+        RefineOptions o;
+        o.patch = P, o.search = r, o.minScore = -1;
+        double alike = -1;
+        for (int j = -1; j <= 1; ++j)
+            for (int i = -1; i <= 1; ++i)
+                if (i || j) {
+                    const RefineResult m = refinePoint(t, seed, {at.x + i * (away + r), at.y + j * (away + r)}, o);
+                    alike = std::max(alike, m.score);
+                }
+        if (alike < kDistinct) return P;
+    }
+    return sizes.empty() ? 16 : sizes.back();
 }
 
 void fitSeedPatch(const Plane& seed, Vec2 at, const Plane& cur, const RefineOptions& o, SeedFit& fit) {
