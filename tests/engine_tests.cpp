@@ -6436,12 +6436,107 @@ int main(int argc, char** argv) {
             }
         r = refinePoint(seedPatch(seed, at, ro.patch, 12, 1.1), cur, {at.x + sx - 2, at.y + sy + 2}, ro);
         CHECK(r.ok && std::hypot(r.pos.x - (at.x + sx), r.pos.y - (at.y + sy)) < 0.2);
+        // several guesses: an estimate gone astray doesn't take the point from where its motion puts it,
+        // and a guess far from the point doesn't hide the good one
+        for (int y = 0; y < 160; ++y)
+            for (int x = 0; x < 200; ++x) cur.v[y * 200 + x] = (float)texture(x + 0.5 - sx, y + 0.5 - sy);
+        const auto patchAt = seedPatch(seed, at, ro.patch);
+        const Vec2 real{at.x + sx, at.y + sy}, astray{at.x + 60, at.y + 40};
+        for (const auto& g : {std::vector<Vec2>{{real.x + 1, real.y}, astray}, std::vector<Vec2>{astray, {real.x + 1, real.y}}}) {
+            r = refineFrom(patchAt, cur, g, ro);
+            CHECK(r.ok && std::hypot(r.pos.x - real.x, r.pos.y - real.y) < 0.12);
+        }
+        CHECK(!refineFrom(patchAt, cur, {}, ro).ok);
+        // a small button on a strap: a big patch is mostly strap and matches all along it, so a small one
+        // is picked, and it finds the button from 12 px further along (#225)
+        auto strap = [](double bx, double by) {
+            Plane p;
+            p.w = p.h = 220, p.v.resize(220 * 220);
+            for (int y = 0; y < 220; ++y)
+                for (int x = 0; x < 220; ++x) {
+                    const double d = std::hypot(x + 0.5 - bx, y + 0.5 - by), e = x + 0.5 - bx;
+                    p.v[y * 220 + x] = (float)(d < 4 ? 0.7 : e < -15 ? 0.9 : e < 15 ? 0.35 : 0.1);
+                }
+            return p;
+        };
+        const Plane s0 = strap(110, 110), s1 = strap(110, 122);
+        const int pick = distinctPatch(s0, {110, 110}, {8, 10, 16, 32}, 24);
+        CHECK(pick <= 10);
+        RefineOptions so;
+        so.patch = pick, so.search = 24;
+        r = refinePoint(seedPatch(s0, {110, 110}, pick), s1, {110, 110}, so);
+        CHECK(r.ok && std::hypot(r.pos.x - 110, r.pos.y - 122) < 0.3);
+        // a size that sees only flat picture is passed over, however unlike the rest it scores
+        Plane disc;
+        disc.w = disc.h = 120, disc.v.resize(120 * 120);
+        for (int y = 0; y < 120; ++y)
+            for (int x = 0; x < 120; ++x) disc.v[y * 120 + x] = std::hypot(x + 0.5 - 60, y + 0.5 - 60) < 14 ? 0.8f : 0.2f;
+        CHECK(distinctPatch(disc, {60, 60}, {6, 20}, 12) == 20);
         // a flat patch: nothing to match, the estimate stays
         Plane flat;
         flat.w = flat.h = 64, flat.v.assign(64 * 64, 0.5f);
         r = refinePoint(seedPatch(flat, {32, 32}, 8), flat, {33, 31}, ro);
         CHECK(!r.ok && r.pos.x == 33);
         CHECK(refineSearch(256, 1920, 1080) == 12 && refineSearch(512, 1920, 1080) == 6);
+    });
+
+    test("AITracker: a small feature on a big plate doesn't jump when the model strays (#225)", [] {
+        using namespace aitrack;
+        const int W = 2048, H = 1080;  // a model pixel is 8 x 4.2 plate pixels
+        auto truth = [](double f) { return Vec2{600.5 + 7 * f, 500.5 + 2 * f}; };
+        auto noise = [](int x, int y) {
+            uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u;
+            h = (h ^ (h >> 13)) * 1274126177u;
+            return ((h ^ (h >> 16)) & 255) / 255.0;
+        };
+        auto source = [&](double frame, int S, FrameData& fd, std::string*) {
+            fd.rgb.assign(size_t(S) * S * 3, 0.f);
+            const Vec2 c = truth(frame);
+            fd.luma.w = W, fd.luma.h = H, fd.luma.v.resize((size_t)W * H);
+            for (int y = 0; y < H; ++y)
+                for (int x = 0; x < W; ++x) {
+                    const int dx = (int)std::floor(x + 0.5 - c.x), dy = (int)std::floor(y + 0.5 - c.y);
+                    double v = 0.4 + 0.2 * noise(dx >> 2, dy >> 2);  // moves with the feature
+                    if (dx * dx + dy * dy < 36) v = 0.95;
+                    if (frame == 5) v = 0.3 + 0.5 * noise(x >> 1, y >> 1);  // something else covers it all: no match to be had
+                    fd.luma.v[(size_t)y * W + x] = (float)v;
+                }
+            return true;
+        };
+        // steadily 14 px off, and 90 px off on frames 3 and 7
+        struct Stray : PointModel {
+            std::function<Vec2(double)> truth;
+            int n = 0;
+            int inputSize() const override { return 256; }
+            void reset(const std::vector<Vec2>&) override { n = 0; }
+            bool step(const std::vector<float>&, std::vector<Vec2>& xy, std::vector<double>& vis, std::string*) override {
+                Vec2 p = truth(n);
+                p.x += 14, p.y -= 6;
+                if (n == 3 || n == 7) p.x += 90;
+                xy = {pixelToModel(p, 2048, 1080)}, vis = {n == 7 ? 0.6 : 0.95};
+                ++n;
+                return true;
+            }
+            std::string device() const override { return "CPU"; }
+        };
+        TrackJob job;
+        job.points = {0}, job.seedPx = {truth(0)}, job.seed = 0, job.first = 0, job.last = 9;
+        job.W = W, job.H = H, job.refine = true;
+        TrackingWorker w;
+        CHECK(w.start(job, source, [&](const TrackJob&, std::string*) {
+            auto m = std::make_unique<Stray>();
+            m->truth = truth;
+            return std::unique_ptr<PointModel>(std::move(m));
+        }));
+        w.join();
+        const auto got = w.take();
+        CHECK(got.size() == 9);
+        for (const auto& s : got) {
+            const Vec2 t = truth(s.frame);
+            const double e = std::hypot(s.x - t.x, s.y - t.y);
+            CHECK(e < 1.0);  // frame 5 too: nothing matched, but the model's steady offset is known
+            if (e >= 1.0) std::printf("    frame %g: %.2f px off\n", s.frame, e);
+        }
     });
 
     test("AITracker: MatchMove / Stabilize from the points, Smooth over the keys", [] {
@@ -9650,6 +9745,18 @@ Connections:  {
                 worst = std::max(worst, e);
             }
             CHECK(worst < cs.tol);
+            {  // a Read says what the movie holds from the open file, as decoding a frame would (#225)
+                auto c = comp(json::array({{{"name", "R"}, {"type", "Read"}, {"params", {{"file", p}, {"first", 1}, {"last", N}}}}}));
+                Engine e;
+                for (double scale : {1.0, 0.5}) {
+                    e.setScale(scale);
+                    Node* rd = c->find("R");
+                    const Format f = rd->format(e, 3);
+                    ImagePtr im = e.renderRegion(rd, 3, f.box());
+                    CHECK(f.width == (int)(W * scale) && f.height == (int)(H * scale) && rd->dod(e, 3).width() == f.width);
+                    CHECK(im && rd->channels(e, 3) == im->channels && (int)im->channels.size() == (cs.alpha ? 4 : 3));
+                }
+            }
             std::printf("    %-15s %-4s max error %.4f\n", cs.codec, cs.ext, worst);
         }
         for (std::string pr : {"prores 422 lt", "prores 422 proxy", "prores 422", "prores 4444 xq"}) {  // each profile is what it says

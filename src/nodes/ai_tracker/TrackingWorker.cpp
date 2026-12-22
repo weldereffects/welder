@@ -371,6 +371,10 @@ void TrackingWorker::run(TrackJob job, FrameSource source, ModelFactory makeMode
     RefineOptions ro;
     ro.patch = std::clamp((int)std::lround(std::max(job.W, job.H) / 80.0), 12, 32);
     ro.search = refineSearch(S, job.W, job.H);
+    // the patch sizes to choose from, per point (distinctPatch)
+    std::vector<int> patches;
+    for (const int k : {4, 3, 2, 1})
+        if (const int P = std::max(6, ro.patch / k); patches.empty() || P > patches.back()) patches.push_back(P);
     auto seedRot = [&](size_t i) { return i < job.seedRotate.size() ? job.seedRotate[i] : 0.0; };
     auto seedScl = [&](size_t i) { return i < job.seedScale.size() && job.seedScale[i] > 0 ? job.seedScale[i] : 1.0; };
 
@@ -395,12 +399,40 @@ void TrackingWorker::run(TrackJob job, FrameSource source, ModelFactory makeMode
         for (size_t i = 0; i < np; ++i) baseRot[i] = lastRot[i] = seedRot(i), baseScl[i] = lastScl[i] = seedScl(i);
         std::vector<bool> lost(np, false);  // after a cut: no idea where it is (keyed hidden)
         Plane seedPlane;
-        std::vector<std::vector<float>> seedPatches;
+        // Neural Refine's memory of each query: how far the model's estimate sits from the real point
+        // (a small feature is a fraction of a model pixel, so the model is off by a steady few plate
+        // pixels), and where the last match was and how it moved. A frame without a match keeps the
+        // offset instead of falling back to the bare estimate, which made points jump away and back.
+        std::vector<Vec2> offset(seedPos.size()), motion(seedPos.size()), matched = seedPos;
+        std::vector<double> warpRot(seedPos.size(), 0.0), warpScl(seedPos.size(), 1.0);  // the feature since the seed frame
+        std::vector<std::vector<RefineOptions>> fits(seedPos.size());                    // the patches it's matched with
+        std::vector<std::vector<std::vector<float>>> recent(seedPos.size());             // its look at the last match, per size
+        std::vector<bool> followed(seedPos.size(), false);  // matched on the last frame: matched + motion predicts this one
+        const Vec2 modelPx{job.W / kModelSpace, job.H / kModelSpace};
+        auto learnOffset = [&](size_t q, const Vec2& at, const Vec2& est) {
+            const Vec2 d{at.x - est.x, at.y - est.y};
+            if (std::fabs(d.x) <= 4 * modelPx.x && std::fabs(d.y) <= 4 * modelPx.y) offset[q] = d;  // (more: the model strayed)
+        };
         auto takePatches = [&](Plane& plane) {
-            seedPatches.clear();
+            seedPlane = Plane();
             if (!job.refine || plane.empty()) return;
             seedPlane = std::move(plane);
-            for (const Vec2& p : seedPos) seedPatches.push_back(seedPatch(seedPlane, p, ro.patch));
+            for (size_t q = 0; q < seedPos.size(); ++q) {
+                recent[q].clear();
+                // the patch that tells this point from what's round it, then a smaller one, for when what's
+                // behind the feature changes: fewer pixels ask for a surer match
+                RefineOptions main = ro, small = ro;
+                // (Track Scale's satellites sit on whatever is there: the whole patch holds best)
+                if (q % per == 0) main.patch = distinctPatch(seedPlane, seedPos[q], patches, ro.search);
+                small.patch = std::max(5, main.patch * 2 / 3), small.minScore = 0.85;
+                fits[q] = {main};
+                if (q % per == 0) fits[q].push_back(small);
+                for (const RefineOptions& o : fits[q]) recent[q].push_back(seedPatch(seedPlane, seedPos[q], o.patch));
+                warpRot[q] = 0, warpScl[q] = 1;
+                offset[q] = motion[q] = Vec2{0, 0};
+                matched[q] = seedPos[q], followed[q] = true;
+                if (q < xy.size()) learnOffset(q, seedPos[q], modelToPixel(xy[q], job.W, job.H));
+            }
         };
         auto queriesOf = [&](const std::vector<Vec2>& v) {
             std::vector<Vec2> q;
@@ -512,26 +544,57 @@ void TrackingWorker::run(TrackJob job, FrameSource source, ModelFactory makeMode
                 w[q] = vis[q] >= job.hiddenBelow ? vis[q] : 0.0;
             }
             std::vector<bool> polished(seedPos.size(), false);
-            auto solve = [&](size_t i, Sim2& sim) {
+            auto solve = [&](const std::vector<Vec2>& pos, size_t i, Sim2& sim) {
                 std::vector<Vec2> a(seedPos.begin() + i * per, seedPos.begin() + (i + 1) * per);
                 std::vector<Vec2> b(pos.begin() + i * per, pos.begin() + (i + 1) * per);
                 std::vector<double> ww(w.begin() + i * per, w.begin() + (i + 1) * per);
                 return solveSimilarity(a, b, ww, true, sim);
             };
             const auto tRefine = std::chrono::steady_clock::now();
-            if (job.refine && !seedPatches.empty() && !frame.luma.empty()) {
+            if (job.refine && !seedPlane.empty() && !frame.luma.empty()) {
+                const std::vector<Vec2> est = pos;  // the model's own
+                for (size_t q = 0; q < pos.size(); q += per) pos[q] = {est[q].x + offset[q].x, est[q].y + offset[q].y};
                 for (size_t i = 0; i < np; ++i) {
                     if (lost[i]) continue;
                     Sim2 sim;
-                    const bool rs = job.trackScale && solve(i, sim);
+                    const bool rs = job.trackScale && solve(est, i, sim);  // (the model's own: a wrong match can't feed the next)
                     for (int c = 0; c < per; ++c) {
                         const size_t q = i * per + c;
-                        if (vis[q] < kVisAmber) continue;  // only where the point is clearly seen
-                        ++tried;
-                        const std::vector<float> tmpl = rs ? seedPatch(seedPlane, seedPos[q], ro.patch, sim.rotateDeg(), sim.scale())
-                                                           : seedPatches[q];
-                        const RefineResult r = refinePoint(tmpl, frame.luma, pos[q], ro);
-                        if (r.ok) pos[q] = r.pos, polished[q] = true, ++refined;
+                        const bool seen = vis[q] >= kVisAmber;
+                        // (Track Scale's satellites: the seed's patch round the model's estimate, no following,
+                        // as a drift in one would turn the point)
+                        const bool predicted = followed[q] && c == 0;
+                        const Vec2 before = matched[q];
+                        followed[q] = false;
+                        std::vector<Vec2> guesses;
+                        if (predicted) guesses.push_back({before.x + motion[q].x, before.y + motion[q].y});
+                        if (seen) guesses.push_back(pos[q]), guesses.push_back(est[q]);
+                        if (guesses.empty()) continue;  // not clearly seen, and nothing to go on
+                        if (seen) ++tried;
+                        // against the seed's patch, then (it no longer looks alike) the last match's
+                        RefineResult r;
+                        const double rot = rs ? sim.rotateDeg() : warpRot[q], scl = rs ? sim.scale() : warpScl[q];
+                        bool bySeed = false;
+                        for (size_t z = 0; z < fits[q].size() && !r.ok; ++z) {
+                            RefineOptions o = fits[q][z];
+                            if (!seen) o.minScore = 0.92;  // the model doubts it's there: only a near-exact match says otherwise
+                            r = refineFrom(seedPatch(seedPlane, seedPos[q], o.patch, rot, scl), frame.luma, guesses, o);
+                            bySeed = r.ok;
+                            if (!r.ok && predicted && seen) r = refineFrom(recent[q][z], frame.luma, guesses, o);
+                        }
+                        if (r.ok && !rs && (!bySeed || r.score < 0.97)) {
+                            // the feature turned or changed size: the seed's patch turned and scaled to match,
+                            // which also takes out what following frame to frame has drifted
+                            SeedFit fit{r.pos, warpRot[q], warpScl[q], bySeed ? r.score : 0};
+                            fitSeedPatch(seedPlane, seedPos[q], frame.luma, fits[q][0], fit);
+                            if (fit.score >= fits[q][0].minScore) r.pos = fit.pos, warpRot[q] = fit.rotate, warpScl[q] = fit.scale;
+                        }
+                        if (!r.ok) continue;
+                        pos[q] = r.pos, polished[q] = true, refined += seen ? 1 : 0;
+                        learnOffset(q, r.pos, est[q]);
+                        motion[q] = predicted ? Vec2{r.pos.x - before.x, r.pos.y - before.y} : Vec2{0, 0};
+                        matched[q] = r.pos, followed[q] = true;
+                        for (size_t z = 0; z < fits[q].size(); ++z) recent[q][z] = seedPatch(frame.luma, r.pos, fits[q][z].patch);
                     }
                 }
             }
@@ -552,7 +615,7 @@ void TrackingWorker::run(TrackJob job, FrameSource source, ModelFactory makeMode
                 s.position = !(job.pauseWhenHidden && vis[q] < job.hiddenBelow);
                 s.refined = polished[q];
                 Sim2 sim;
-                if (job.trackScale && solve(i, sim)) {
+                if (job.trackScale && solve(pos, i, sim)) {
                     s.rotScale = s.position;
                     s.rotate = baseRot[i] + sim.rotateDeg();
                     s.scale = baseScl[i] * sim.scale();

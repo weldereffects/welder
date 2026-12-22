@@ -197,17 +197,17 @@ public:
     }
 
     // A frame's format, bounds and channels without decoding it, for an EXR on disk (the common
-    // case): from the decoded file when it is cached, else from the headers alone. Asking a big
+    // case) or a movie: from the headers alone. Asking a big
     // multi-layer EXR sequence for its formats (the timeline's disk cache scan, connecting a
     // noodle, the info panel) decoded every frame and pushed the viewed one out of the cache:
-    // constant CPU and network use while idle (#83). Null: ask load() (movies, proxies, other
+    // constant CPU and network use while idle (#83). Null: ask load() (proxies, other
     // formats, missing frames).
     std::optional<ExrHeader> peek(double frame, double scale) {
         auto ffo = fileFrame(frame);
         if (!ffo) return std::nullopt;
         if (scale < 1.0 && !params.str("proxy", "").empty()) return std::nullopt;
         const std::string p = path(*ffo);
-        if (movie::isMoviePath(p)) return std::nullopt;
+        if (movie::isMoviePath(p)) return peekMovie(p, scale);
         std::string e = std::filesystem::path(p).extension().string();
         for (auto& c : e) c = (char)std::tolower((unsigned char)c);
         if (e != ".exr") return std::nullopt;
@@ -231,6 +231,27 @@ public:
             if (headers_.size() > 20000) headers_.clear();
             headers_[hk] = h;
         }
+        return finishPeek(std::move(h), scale);
+    }
+    // A movie's frames all have the file's own size and channels, known once it's open. Asking for
+    // them on every frame of playback (channels on the pipes, the info panel) decoded each one: over
+    // 200 ms a frame for 4K H.265, on the UI thread (#225).
+    std::optional<ExrHeader> peekMovie(const std::string& p, double scale) const {
+        if (!fileStat(p).exists) return std::nullopt;
+        try {
+            const movie::Info i = movie::probe(p);
+            if (i.width <= 0 || i.height <= 0) return std::nullopt;
+            ExrHeader h;
+            h.format.width = i.width, h.format.height = i.height, h.format.pixelAspect = i.aspect;
+            h.bounds = h.format.box();
+            h.channels = i.alpha ? rgbaChannels() : ChannelSet{"R", "G", "B"};
+            return finishPeek(std::move(h), scale);
+        } catch (const std::exception&) {
+            return std::nullopt;  // load() reports it
+        }
+    }
+    // Auto alpha and the proxy scale, as load() applies them.
+    ExrHeader finishPeek(ExrHeader h, double scale) const {
         if (params.flag("auto_alpha", false) && channelIndex(h.channels, "A") < 0) h.channels.push_back("A");
         const int f = std::max(1, (int)std::lround(1.0 / scale));
         if (scale != 1.0) {  // as load() + downsample() give

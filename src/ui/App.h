@@ -665,7 +665,8 @@ private:
     double chanFrame_ = 1;
     std::map<std::string, ChannelSet> chanCache_;
     std::map<std::string, NodeInfo> infoCache_;
-    std::set<std::string> chanFresh_, chanWant_;
+    std::set<std::string> chanFresh_, chanWant_;  // channels only (cheap: the pipes' labels ask for every node)
+    std::set<std::string> infoFresh_, infoWant_;  // the whole NodeInfo
 
     struct TrackResult {
         int op = 0;  // 0: set this key; 1: clear the tracked (not hand-placed) keys between frame and f2
