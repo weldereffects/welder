@@ -1763,7 +1763,7 @@ static void drawPreferences(App& app, UiState& ui) {
     }
     static int page = 0;  // kPrefsPages
     if (ui.prefsTab >= 0) {
-        page = ui.prefsTab == 1 ? 0 : std::min(ui.prefsTab, 11);
+        page = ui.prefsTab == 1 ? 0 : ui.prefsTab == 4 ? 5 : std::min(ui.prefsTab, 11);  // (4: Edit mode, gone)
         ui.prefsTab = -1;
     }
     const float footH = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y * 2 + 6;

@@ -57,7 +57,7 @@ ok "outline and underline tiles stick" \
    'echo "$out" | grep "look " | sed -n 1p | grep -q "\"tiles\":\"outline\"" && echo "$out" | grep "look " | sed -n 2p | grep -q "\"tiles\":\"underline\""'
 ok "the two-row viewer toolbar is every theme's default" 'echo "$out" | grep "look " | sed -n 1p | grep -q "\"viewer_rows\":true"'
 pages_ok=1
-for pg in 0 1 2 3 4 5 6 7 8 9 10 11; do
+for pg in 0 1 2 3 5 6 7 8 9 10 11; do
   run "prefs=$pg" "prefs$pg" >/dev/null
   [ -s "$WORK/shot.png" ] || pages_ok=0
   rm -f "$WORK/shot.png"
