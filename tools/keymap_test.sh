@@ -49,8 +49,8 @@ ok "M makes no Merge" 'echo "$out" | grep "pos Bg" | sed -n 1p | grep -q " 2 nod
 ok "Shift+A opens the node search" 'echo "$out" | grep "selected" | sed -n 2p | grep -q "popup 1"'
 ok "back to Welder: L only" 'echo "$out" | grep -q "keymap playback.forward: '"'"'L'"'"' preset '"'"'Welder'"'"'"'
 
-# the editor: click Ctrl+N's key and press Ctrl+Shift+N; + on Ctrl+O and press F2; Esc while recording
-out=$(run "$WORK/h3" "showkeys;click=397,450;key=ctrl+shift+n;keymap=global.new;click=435,469;key=f2;keymap=global.open;click=397,488;key=esc;keymap=global.save;pos=Bg;exportsettings=$WORK/setup.json" editor)
+# the editor (Preferences > Keyboard and mouse): click Ctrl+N's key and press Ctrl+Shift+N; + on Ctrl+O and press F2; Esc while recording
+out=$(run "$WORK/h3" "showkeys;click=425,563;key=ctrl+shift+n;keymap=global.new;click=464,582;key=f2;keymap=global.open;click=425,601;key=esc;keymap=global.save;pos=Bg;exportsettings=$WORK/setup.json" editor)
 ok "recorded Ctrl+Shift+N" 'echo "$out" | grep -q "keymap global.new: '"'"'Ctrl+Shift+N'"'"'"'
 ok "added F2" 'echo "$out" | grep -q "keymap global.open: '"'"'Ctrl+O / F2'"'"'"'
 ok "Esc cancels the recording" 'echo "$out" | grep -q "keymap global.save: '"'"'Ctrl+S'"'"'"'

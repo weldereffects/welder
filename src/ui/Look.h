@@ -24,20 +24,26 @@ struct Look {
     bool buttonsRight = false; // OK / Cancel in the dialog's right corner
     // Node graph
     bool gridDots = true;
-    std::string tiles = "strip";    // "strip": the node's colour along its top; "solid": the whole tile
+    std::string tiles = "strip";    // "strip": the node's colour along its top; "underline": along its bottom;
+                                    // "solid": the whole tile; "outline": its edge
     std::string shape = "rounded";  // rounded, square, pill, bevel
     std::string nodeText = "auto";  // auto (dark on light tiles), light, dark
     bool tintPipes = true;          // pipes take the colour of the node they come from
     int pipe = -1, maskPipe = -1;   // 0xRRGGBB when not tinted; -1: light grey
     std::map<std::string, int> nodeColors;  // a category ("Merge") or a node type ("Read") -> 0xRRGGBB
     // Viewer and panels
-    bool viewerRows = false;  // the viewer toolbar as two rows: channels / display left, proxy / res / pause right,
+    bool viewerRows = true;   // the viewer toolbar as two rows (every theme's default): channels / display left, proxy / res / pause right,
                               // then gain / gamma / saturation sliders
     bool fitPanels = false;   // floating property windows open wide and tall enough for all their knobs
+    bool raised = false;       // fields and buttons drawn raised (a light edge, a dark shadow): old-desktop 3D frames
+    std::string font = "default";  // "pixel": the blocky bitmap font everywhere
+    bool curvedPipes = false;  // picking the theme turns on Node Graph > Curved pipes (App::curvedPipes)
 
     bool operator==(const Look& o) const;
 };
 
+// What picking a built-in theme also sets outside the look (Linux: new nodes join on A; a theme with
+// curved pipes: Node Graph > Curved pipes). Defined in Shell.cpp, where the App is.
 // The look in use (applyTheme / applyLook set the ImGui style and theme() from it).
 Look& look();
 // A built-in theme's look ("graphite" when unknown).
