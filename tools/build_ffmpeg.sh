@@ -43,7 +43,7 @@ HWARGS=(--enable-ffnvcodec --enable-nvenc --enable-amf --enable-vulkan)
 DMX=mov,matroska,avi,mxf,mpegts,mpegps,m4v,h264,hevc,rawvideo,image2
 MUX=mov,mp4,matroska,avi,mxf
 PAR=h264,hevc,mpeg4video,mpegvideo,mjpeg,dnxhd,vp9,png,dvd_nav,prores
-BSF=h264_mp4toannexb,hevc_mp4toannexb,vp9_superframe_split
+BSF=h264_mp4toannexb,hevc_mp4toannexb,hevc_metadata,vp9_superframe_split
 
 ARGS=(--prefix="$OUT" --disable-everything --enable-static --disable-shared --enable-pic
       --disable-programs --disable-doc --disable-network --disable-autodetect --disable-debug

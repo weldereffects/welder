@@ -10,6 +10,7 @@
 #include <optional>
 
 #include "../color/Color.h"
+#include "../color/Hdr.h"
 #include "../core/Expr.h"
 #include "../core/Memory.h"
 #include "../core/Platform.h"
@@ -828,7 +829,7 @@ private:
 //         10 | 12 | 16 | "32 float"; DPX / TIFF / PNG), tiff_compression,
 //         raw (skip linear->sRGB for 8-bit formats), disable; movies: codec, quality,
 //         and for h.264 / h.265 encoder, rate_control, bitrate, h264_profile /
-//         h265_profile, encoder_speed, keyframes; deep (EXR: the input's deep samples as a
+//         h265_profile, encoder_speed, keyframes, hdr with hdr_white / hdr_peak (nits); deep (EXR: the input's deep samples as a
 //         deep scanline EXR, see writeDeepFrame)
 class WriteNode : public Node {
 public:
@@ -916,11 +917,21 @@ public:
             bool fl = writesFloat(path, wo);
             std::string cs = params.str(csKnob, "default");
             std::string working = color::workingOf(comp);
-            if (cs == "default") cs = fl ? working : color::defaultIntegerSpace(comp);
+            // an HDR movie with the default Output Transform: Welder encodes PQ / HLG itself. With one picked
+            // (a config's own Rec.2100 space, say) or raw data on, the pixels go in as they are and are only tagged.
+            const color::Hdr hdr = cs == "default" && movie::isMoviePath(path) ? movieHdr() : color::Hdr::None;
+            if (hdr != color::Hdr::None) cs = color::kLinearRec709;
+            else if (cs == "default") cs = fl ? working : color::defaultIntegerSpace(comp);
             std::string err;
             auto t = color::convert(color::configOf(comp), working, cs, &err);
             if (!t) throw RenderError(name + ": " + err);
-            if (fl) color::apply(*t, im, false);
+            if (hdr != color::Hdr::None) {
+                const double white = std::max(1.0, params.num("hdr_white", frame, 203)), peak = params.num("hdr_peak", frame, 1000);
+                wo.encode = [=](float* rgb, long n, int stride) {
+                    if (!t->identity) t->apply(rgb, n, stride);
+                    color::encodeHdr(hdr, white, peak, rgb, n, stride);
+                };
+            } else if (fl) color::apply(*t, im, false);
             else wo.encode = [t](float* rgb, long n, int stride) { t->apply(rgb, n, stride); };
         };
         encodeFor(p, sel, o, "colorspace");
@@ -942,6 +953,12 @@ private:
     }
     std::string lastType_, lastFile_;
 
+    color::Hdr movieHdr() const {
+        if (params.str("codec", "prores 422 hq") != "h.265") return color::Hdr::None;
+        const std::string h = params.str("hdr", "off");
+        return h == "hdr10 (pq)" ? color::Hdr::PQ : h == "hlg" ? color::Hdr::HLG : color::Hdr::None;
+    }
+
     void writeMovie(const std::string& p, const Image& sel, const Format& fmt, const WriteOptions& o, double frame) {
         bool alpha = sel.ch("A") >= 0;
         raster::Raster r = toRaster(sel, fmt, o, alpha, true);
@@ -958,6 +975,9 @@ private:
             mo.profile = mo.codec == "h.265" ? params.str("h265_profile", "main") : params.str("h264_profile", "high");
             mo.speed = params.str("encoder_speed", "balanced");
             mo.keyframes = (int)params.num("keyframes", frame, 0);
+            const color::Hdr hdr = movieHdr();
+            mo.hdr = hdr == color::Hdr::PQ ? "pq" : hdr == color::Hdr::HLG ? "hlg" : "off";
+            mo.hdrPeak = params.num("hdr_peak", frame, 1000);
             movie_ = std::make_unique<movie::Writer>(p, fmt.width, fmt.height, alpha, mo);
         }
         try {
