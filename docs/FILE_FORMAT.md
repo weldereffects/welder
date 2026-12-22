@@ -221,9 +221,9 @@ the layer's space.
 | Switch | any | `which` |
 | Dissolve | any | `which` (fractional values blend) |
 
-Merge operations: over, under, plus, minus, from, multiply, screen, max, min,
-difference, divide, in, out, atop, xor, mask, stencil, copy, average, hypot,
-overlay, hard-light, conjoint-over, disjoint-over, geometric.
+Merge operations: atop, average, conjoint-over, copy, difference, disjoint-over,
+divide, from, geometric, hard-light, hypot, in, mask, max, min, minus, multiply,
+out, over, overlay, plus, screen, stencil, under, xor.
 
 ### Colour
 | Node | Params |

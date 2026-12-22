@@ -359,7 +359,10 @@ void Engine::setCacheBudget(size_t bytes) {
 uint64_t Engine::hash(Node* n, double frame) {
     if (!n) return 0;
     Node* to = nullptr;
-    if (n->redirect(*this, frame, to)) return to ? hash(to, frame) : 0x5ca1ab1eULL;
+    if (n->redirect(*this, frame, to)) {
+        if (n->bypassed(frame)) to = n->input(0);  // a disabled group is its input, as in request()
+        return to ? hash(to, frame) : 0x5ca1ab1eULL;
+    }
     uint64_t g0 = 0;
     {
         std::lock_guard<std::mutex> l(memoM_);
