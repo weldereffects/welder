@@ -35,6 +35,14 @@ int refineSearch(int S, double W, double H) {
     return std::clamp((int)std::ceil(1.5 * modelPx), 4, 48);
 }
 
+static double contrast(const std::vector<float>& t) {  // the standard deviation
+    double m = 0, v = 0;
+    for (float x : t) m += x;
+    m /= (double)std::max<size_t>(1, t.size());
+    for (float x : t) v += (x - m) * (x - m);
+    return std::sqrt(v / (double)std::max<size_t>(1, t.size()));
+}
+
 RefineResult refinePoint(const std::vector<float>& tmpl, const Plane& cur, Vec2 guess, const RefineOptions& o) {
     RefineResult res;
     res.pos = guess;
@@ -89,6 +97,66 @@ RefineResult refinePoint(const std::vector<float>& tmpl, const Plane& cur, Vec2 
     res.pos = {guess.x + (bx - R) + sx, guess.y + (by - R) + sy};
     res.ok = true;
     return res;
+}
+
+RefineResult refineFrom(const std::vector<float>& tmpl, const Plane& cur, const std::vector<Vec2>& guesses, const RefineOptions& o) {
+    constexpr double kClearlyBetter = 0.05;
+    RefineResult best;
+    if (!guesses.empty()) best.pos = guesses.front();
+    std::vector<Vec2> seen;  // guesses whose window held a match
+    for (const Vec2& g : guesses) {
+        bool near = false;
+        for (const Vec2& s : seen) near = near || (std::fabs(g.x - s.x) <= o.search * 0.5 && std::fabs(g.y - s.y) <= o.search * 0.5);
+        if (near) continue;
+        const RefineResult r = refinePoint(tmpl, cur, g, o);
+        if (!r.ok) continue;
+        seen.push_back(g);
+        if (!best.ok || r.score > best.score + kClearlyBetter) best = r;
+    }
+    return best;
+}
+
+int distinctPatch(const Plane& seed, Vec2 at, const std::vector<int>& sizes, int search) {
+    constexpr double kDistinct = 0.7;
+    for (const int P : sizes) {
+        const std::vector<float> t = seedPatch(seed, at, P);
+        if (contrast(t) < 3 * RefineOptions{}.minContrast) continue;  // nearly flat: nothing to hold on to
+        // the best match away from the point itself: eight windows round it, the point's own peak left out
+        const int away = std::max(3, P / 2), r = std::max(2, (search - away) / 2);
+        RefineOptions o;
+        o.patch = P, o.search = r, o.minScore = -1;
+        double alike = -1;
+        for (int j = -1; j <= 1; ++j)
+            for (int i = -1; i <= 1; ++i)
+                if (i || j) {
+                    const RefineResult m = refinePoint(t, seed, {at.x + i * (away + r), at.y + j * (away + r)}, o);
+                    alike = std::max(alike, m.score);
+                }
+        if (alike < kDistinct) return P;
+    }
+    return sizes.empty() ? 16 : sizes.back();
+}
+
+void fitSeedPatch(const Plane& seed, Vec2 at, const Plane& cur, const RefineOptions& o, SeedFit& fit) {
+    RefineOptions near = o;
+    near.search = 3, near.minScore = 0;
+    fit.score = 0;
+    auto tryAt = [&](double rot, double scl) {
+        if (scl < 0.25 || scl > 4) return false;
+        const RefineResult r = refinePoint(seedPatch(seed, at, o.patch, rot, scl), cur, fit.pos, near);
+        if (!r.ok || r.score <= fit.score + 1e-4) return false;
+        fit = {r.pos, rot, scl, r.score};
+        return true;
+    };
+    tryAt(fit.rotate, fit.scale);
+    double dr = 4, ds = 0.05;
+    for (int i = 0; i < 12 && dr >= 0.5; ++i) {
+        const double rot = fit.rotate, scl = fit.scale;
+        bool better = false;
+        for (const double k : {-1.0, 1.0}) better = tryAt(rot + k * dr, scl) || better;
+        for (const double k : {-1.0, 1.0}) better = tryAt(fit.rotate, scl * (1 + k * ds)) || better;
+        if (!better) dr /= 2, ds /= 2;
+    }
 }
 
 }  // namespace strata::aitrack

@@ -2297,24 +2297,28 @@ void drawNodeGraph(App& app, UiState& ui) {
                     if (!o->isPlaceholder() && brokenBy.emplace(o, up->name).second) todo.push_back(o);
             }
         }
-    // Channels down each pipe (Preferences), worked out again only after an edit.
+    // Channels down each pipe (Preferences). Worked out on the info thread: some files have to be
+    // decoded to say, which held the whole editor up on every frame of playback (#225). The last
+    // answer shows meanwhile, and playback keeps the ones it started with.
     static std::map<std::string, std::string> chanText;
     static uint64_t chanGen = ~0ull;
     static double chanFrame = -1e9;
-    if (app.pipeChannels && (chanGen != app.editGeneration() || chanFrame != app.frame)) {
-        chanText.clear();
+    static std::set<std::string> chanDone;  // up to date for chanGen / chanFrame
+    if (app.pipeChannels && (chanGen != app.editGeneration() || (chanFrame != app.frame && !app.playing))) {
+        chanDone.clear();
         chanGen = app.editGeneration();
         chanFrame = app.frame;
     }
     auto channelsOf = [&](Node* src) -> const std::string& {
-        auto it = chanText.find(src->name);
-        if (it != chanText.end()) return it->second;
-        std::string t;
-        try {
-            t = channelSummary(app.uiEngine().channels(src, app.frame));
-        } catch (...) {
+        std::string& t = chanText[src->name];
+        if (chanDone.count(src->name) || (app.playing && !t.empty())) return t;
+        bool ready = false;
+        const ChannelSet cs = app.channelsOf(src->name, &ready);
+        if (ready) {
+            t = channelSummary(cs);
+            chanDone.insert(src->name);
         }
-        return chanText[src->name] = t;
+        return t;
     };
 
     // ---- pipes

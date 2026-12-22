@@ -206,8 +206,6 @@ void drawProjectPanel(App& app, UiState& ui, bool* keepOpen) {
             });
     }
 
-    ImGui::PopID();
-
     ImGui::SeparatorText("audio");
     ImGui::PushID("audio");
     drawAudioSection(app, ui);

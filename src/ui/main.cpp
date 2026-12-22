@@ -573,6 +573,8 @@ int main(int argc, char** argv) {
     // settings (the disk cache size); screenshots run without a disk cache
     app.settingsPath = (fs::path(configDir()) / "settings.json").string();
     if (opt.screenshot.empty()) app.loadSettings();
+    // STRATA_TEST_PIPE_CHANNELS=1: Preferences > Channels on pipes on (settings are not read for screenshots)
+    if (const char* pc = std::getenv("STRATA_TEST_PIPE_CHANNELS"); pc && *pc == '1') app.pipeChannels = true;
     // STRATA_TEST_CLOSED_PANELS=Properties,Scopes: those panels closed, as from their tab's menu (#105, screenshots)
     if (const char* cp = std::getenv("STRATA_TEST_CLOSED_PANELS"); cp && *cp) {
         std::stringstream ss(cp);
