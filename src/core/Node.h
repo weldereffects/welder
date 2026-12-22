@@ -59,6 +59,9 @@ struct RenderArgs {
     // Pull `box` of `input` at `frame` (defaults to this frame).
     ImagePtr fetch(Node* input, const Box& box) const;
     ImagePtr fetch(Node* input, const Box& box, double atFrame) const;
+    // fetch(), for a GPU node: the image may still be on the GPU (Image::resident, its `data` not
+    // filled): the node passes it to a GPU job as is (gpu::Buffer::from), or calls imageToHost first.
+    ImagePtr fetchResident(Node* input, const Box& box) const;
     // Pull `box` of `input` as deep samples (a flat input becomes one sample per pixel: core/Deep.h).
     DeepPtr fetchDeep(Node* input, const Box& box) const;
     DeepPtr fetchDeep(Node* input, const Box& box, double atFrame) const;

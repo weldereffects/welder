@@ -51,10 +51,18 @@ bool run(const char* kernel, const std::vector<In>& in, const std::vector<Out>& 
 // one before wrote): for iterative solvers, without a round trip per step. A buffer is uploaded
 // first when `in` is set and read back at the end when `out` is set (both: the same memory may
 // be both); one with neither is GPU scratch, its contents undefined until a dispatch writes it.
+class Resident;
+using ResidentPtr = std::shared_ptr<Resident>;
 struct Buffer {
     const void* in = nullptr;
     void* out = nullptr;
     size_t bytes = 0;
+    // GPU-resident frames (below): the buffer's first bytes come from this one, copied on the card,
+    // instead of being uploaded from `in`.
+    const Resident* from = nullptr;
+    // When set, the result stays on the card in a new Resident put here, and nothing is read back:
+    // `out` is where its pixels go when someone wants them on the CPU (Resident::host).
+    ResidentPtr* keep = nullptr;
 };
 struct Dispatch {
     unsigned char push[128] = {};
@@ -62,11 +70,41 @@ struct Dispatch {
 };
 bool runSequence(const char* kernel, const std::vector<Buffer>& buffers, const std::vector<Dispatch>& dispatches);
 
+// GPU-resident frames. A GPU node's output can stay on the card (Buffer::keep), so the next GPU node
+// takes it from there (Buffer::from) instead of the CPU reading it back and uploading it again: a
+// chain of GPU nodes moves its pixels across once each way, not once per node. The pixels reach the
+// CPU only when something there asks (host()). Residents count against the GPU budget; when there
+// are too many, the oldest go back to the CPU (spill) and their GPU memory is freed. Off with
+// STRATA_GPU_RESIDENT=0.
+class Resident {
+public:
+    ~Resident();
+    // Its pixels are in the CPU copy (downloaded now if they weren't); false: the GPU failed, and the
+    // CPU copy is unchanged.
+    bool host();
+    bool onHost() const;
+    size_t bytes() const { return bytes_; }
+    // The CPU copy is going away (its image is): never write there.
+    void detach();
+
+    struct Impl;
+    Impl* impl = nullptr;  // (Gpu.cpp)
+    size_t bytes_ = 0;
+};
+bool residentEnabled();
+void setResident(bool on);
+bool residentSetting();  // (what setResident / STRATA_GPU_RESIDENT asked for, GPU or not)  // (tests: STRATA_GPU_RESIDENT=0 turns it off for good)
+// The GPU memory budget, in bytes (STRATA_GPU_BUDGET_MB); returns the old one. For tests.
+size_t setBudget(size_t bytes);
+
 // Counters, for tests and the status line.
 struct Stats {
     uint64_t runs = 0, failures = 0;
+    uint64_t uploadBytes = 0, downloadBytes = 0;  // across the bus (residents' copies on the card don't count)
+    uint64_t residents = 0, residentBytes = 0, spills = 0;
 };
 Stats stats();
+std::string transferSummary();  // "N frames kept on the card (X MB), Y sent back; Z MB up, W MB down so far"
 // GPU memory in use and allowed ("" without a GPU): for the Performance panel. The slots keep to the
 // budget (a quarter of the card, at most 2 GB; STRATA_GPU_BUDGET_MB) and, where the driver tells
 // (VK_EXT_memory_budget), to what the card has free right now; a job that doesn't fit goes to the CPU.
@@ -123,7 +161,11 @@ struct TileVerdict {
     bool bigTile = false;  // set by the engine: the tile is a big one (its jobs are timed apart from small tiles')
     bool routed = false;
     bool big = false;
+    bool onCard = false;  // the tile's routed job read a frame still on the GPU (kOnCard)
 };
+// Or'ed into a Routed variant when the job's main input is still on the GPU (gpu::Resident): there
+// the GPU side skips the upload and the CPU side pays the readback, so it's timed apart.
+constexpr uint64_t kOnCard = 1ull << 62;
 TileVerdict& tileVerdict();
 void resetRoutes();
 // What the router has learnt, kept aside and put back: gpu-bench forces jobs onto each side and

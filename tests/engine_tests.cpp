@@ -13089,6 +13089,13 @@ Connections:  {
     test("memory budget: an engine's tiles give memory back when the process is over budget", [] {
         auto c = comp(json::array({{{"name", "P"}, {"type", "Noise"}}, {{"name", "B"}, {"type", "Blur"}, {"inputs", {"P"}}, {"params", {{"size", 3}}}}}),
                       2048, 1024);
+        // what earlier tests left in other pools (GPU staging buffers, ...) goes first, on the CPU route
+        // so none comes back while this engine renders
+        const auto route = gpu::route();
+        gpu::setRoute(gpu::RouteMode::Cpu);
+        memory::setBudget(1);
+        memory::check(true);
+        memory::setBudget(0);
         Engine e;
         Node* b = c->find("B");
         e.renderRegion(b, 1, c->format.box());
@@ -13101,6 +13108,7 @@ Connections:  {
         if (gpu::available()) std::printf("  %s\n", gpu::memoryStatus().c_str());
         CHECK(after < held * 3 / 4);
         memory::setBudget(0);
+        gpu::setRoute(route);
         // still renders right after giving tiles back
         ImagePtr again = e.renderRegion(b, 1, c->format.box());
         ImagePtr ref = render(*c, "B");
@@ -13207,6 +13215,80 @@ Connections:  {
         double worstBack = 0;
         for (size_t k = 0; k < ref->data.size(); ++k) worstBack = std::max(worstBack, (double)std::fabs(ref->data[k] - back->data[k]));
         CHECK(worstBack == 0);
+        gpu::setRoute(gpu::RouteMode::Auto);
+    });
+    test("GPU-resident chains: frames stay on the card between GPU nodes; same pixels, fewer trips", [] {
+        if (!gpu::residentEnabled()) {
+            std::printf("  (no GPU, or residency off: skipped)\n");
+            return;
+        }
+        auto c = comp(json::array({
+                          {{"name", "Plate"}, {"type", "Noise"}, {"params", {{"size", 30}}}},
+                          {{"name", "G"}, {"type", "Grade"}, {"inputs", {"Plate"}}, {"params", {{"multiply", 1.3}, {"gamma", 0.8}}}},
+                          {{"name", "S"}, {"type", "Saturation"}, {"inputs", {"G"}}, {"params", {{"saturation", 0.6}}}},
+                          {{"name", "Off"}, {"type", "Grade"}, {"inputs", {"S"}}, {"params", {{"disable", true}}}},  // passes it on
+                          {{"name", "CC"}, {"type", "ColorCorrect"}, {"inputs", {"Off"}}, {"params", {{"gain", 1.1}}}},
+                          {{"name", "M"}, {"type", "Merge"}, {"inputs", {"CC", "G"}}, {"params", {{"operation", "screen"}}}},
+                          {{"name", "Cpu"}, {"type", "Crop"}, {"inputs", {"M"}}},  // not a GPU node: gets it on the CPU
+                      }),
+                      1200, 700);
+        gpu::setRoute(gpu::RouteMode::Cpu);
+        ImagePtr ref = render(*c, "M");
+        gpu::setRoute(gpu::RouteMode::Gpu);
+        auto run = [&](bool resident, const char* out, uint64_t& up, uint64_t& down) {
+            gpu::setResident(resident);
+            const auto s0 = gpu::stats();
+            ImagePtr r = render(*c, out);
+            const auto s1 = gpu::stats();
+            up = s1.uploadBytes - s0.uploadBytes, down = s1.downloadBytes - s0.downloadBytes;
+            return r;
+        };
+        uint64_t upOff, downOff, upOn, downOn;
+        ImagePtr off = run(false, "M", upOff, downOff);
+        ImagePtr on = run(true, "M", upOn, downOn);
+        double worstOff = 0, worstOn = 0, worstSame = 0;
+        for (size_t k = 0; k < ref->data.size(); ++k) {
+            worstOff = std::max(worstOff, (double)std::fabs(ref->data[k] - off->data[k]));
+            worstOn = std::max(worstOn, (double)std::fabs(ref->data[k] - on->data[k]));
+            worstSame = std::max(worstSame, (double)std::fabs(off->data[k] - on->data[k]));
+        }
+        std::printf("  chain of 4 GPU nodes, 1200x700: up %.1f / down %.1f MB per frame each node apart, %.1f / %.1f MB kept on the card;"
+                    " max |cpu - gpu| %.2g\n",
+                    upOff / 1048576.0, downOff / 1048576.0, upOn / 1048576.0, downOn / 1048576.0, worstOn);
+        CHECK(worstOff < 2e-3);
+        CHECK(worstOn < 2e-3);
+        CHECK(worstSame < 1e-6);
+        CHECK(upOn * 2 < upOff);      // only the plate (and Merge's second look at G) goes up
+        CHECK(downOn * 2 < downOff);  // only what the CPU asks for comes back
+        CHECK(gpu::stats().residents == 0 && gpu::stats().residentBytes == 0);  // the engine's gone: so are its frames on the card
+        // a CPU node downstream reads the same pixels out of frames still on the card
+        ImagePtr cpu = render(*c, "Cpu");
+        double worstCpu = 0;
+        for (int y = 0; y < 700; y += 3)
+            for (int x = 0; x < 1200; x += 5) worstCpu = std::max(worstCpu, (double)std::fabs(px(cpu, x, y, "G") - px(on, x, y, "G")));
+        CHECK(worstCpu < 1e-6);
+        // a tiny budget: frames go back to the CPU (spilled) and the chain still gives the same pixels
+        const auto spills0 = gpu::stats().spills;
+        const size_t was = gpu::setBudget(size_t(24) << 20);
+        c->find("G")->params.data["multiply"] = 1.31;  // (new hashes: render it all again)
+        ImagePtr refSmall;
+        {
+            gpu::setRoute(gpu::RouteMode::Cpu);
+            refSmall = render(*c, "M");
+            gpu::setRoute(gpu::RouteMode::Gpu);
+        }
+        gpu::setResident(true);
+        Engine keep;  // (alive: its frames stay held)
+        ImagePtr small = keep.renderRegion(c->find("M"), 1, c->find("M")->format(keep, 1).box());
+        double worstSmall = 0;
+        for (size_t k = 0; k < refSmall->data.size(); ++k) worstSmall = std::max(worstSmall, (double)std::fabs(refSmall->data[k] - small->data[k]));
+        std::printf("  24 MB budget: %llu frames spilled, max |cpu - gpu| %.2g, %llu MB held\n",
+                    (unsigned long long)(gpu::stats().spills - spills0), worstSmall, (unsigned long long)(gpu::stats().residentBytes >> 20));
+        CHECK(worstSmall < 2e-3);
+        CHECK(gpu::stats().spills > spills0);
+        CHECK(gpu::stats().residents > 0);
+        CHECK(gpu::stats().residentBytes <= (size_t(24) << 20));
+        gpu::setBudget(was);
         gpu::setRoute(gpu::RouteMode::Auto);
     });
     std::printf("\n%d checks, %d failed\n", g_checks, g_failed);

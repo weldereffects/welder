@@ -94,6 +94,7 @@ Routed::Routed(const char* name, uint64_t variant, size_t work) : name_(name), v
         verdict_ = true;
         std::lock_guard<std::mutex> l(gM);
         t_verdict.big = bigOk(name, variant & ~kBigBit);
+        t_verdict.onCard = (variant & kOnCard) != 0;
     }
     const RouteMode m = route();
     if (m == RouteMode::Cpu || !available()) return;
@@ -169,8 +170,9 @@ std::vector<std::string> routeSummary() {
         char b[256];
         auto ms = [&](int s) { return e.rate[s] * e.work * 1e3; };
         const bool bigT = (key.second & kBigBit) != 0;
-        const std::string nm = key.first + (bigT ? " (big tiles)" : "");
-        const unsigned long long var = (unsigned long long)(key.second & ~kBigBit);
+        const bool onC = (key.second & kOnCard) != 0;
+        const std::string nm = key.first + (bigT ? " (big tiles)" : "") + (onC ? " (input on the GPU)" : "");
+        const unsigned long long var = (unsigned long long)(key.second & ~(kBigBit | kOnCard));
         if (e.samples[0] && e.samples[1])
             std::snprintf(b, sizeof b, "%s/%llu: GPU %.2f ms, CPU %.2f ms a job (GPU %.1fx); %llu on the GPU, %llu on the CPU", nm.c_str(),
                           var, ms(1), ms(0), e.rate[1] > 0 ? e.rate[0] / e.rate[1] : 0.0,

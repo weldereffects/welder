@@ -69,7 +69,32 @@ uint64_t Node::localHash(double frame) const {
     return h;
 }
 
+namespace {
+thread_local bool t_allowResident = false;  // the next request may return an image still on the GPU
+}
+
+void imageToHost(const Image& img) {
+    if (img.resident && !img.resident->host()) throw RenderError("the GPU couldn't give back a frame it held (it may have been reset)");
+}
+
+void Image::dropResident() {
+    if (!resident) return;
+    resident->detach();
+    resident.reset();
+}
+
 ImagePtr RenderArgs::fetch(Node* in, const Box& box) const { return engine.request(in, frame, box); }
+ImagePtr RenderArgs::fetchResident(Node* in, const Box& box) const {
+    t_allowResident = true;
+    try {
+        ImagePtr r = engine.request(in, frame, box);
+        t_allowResident = false;
+        return r;
+    } catch (...) {
+        t_allowResident = false;
+        throw;
+    }
+}
 ImagePtr RenderArgs::fetch(Node* in, const Box& box, double atFrame) const {
     return engine.request(in, atFrame, box);
 }
@@ -384,10 +409,25 @@ thread_local double t_upCost = 0;
 }  // namespace
 
 int Engine::tileFor(Node* n, double frame) {
-    if (!n || !n->gpuTileCandidate() || n->gpuTileState.load(std::memory_order_relaxed) != 2 || n->bypassed(frame)) return tile_;
+    // a disabled node hands over its input: asked in its input's tiles, the request goes straight
+    // through to that input's cached tiles (and frames on the GPU stay there)
+    for (int hops = 0; n && hops < 64 && n->bypassed(frame); ++hops) n = n->input(0);
     const int g = gpu::tileSize();
-    if (g <= tile_) return tile_;
-    return (g + tile_ - 1) / tile_ * tile_;  // whole small tiles, so the grids line up
+    if (!n || !n->gpuTileCandidate() || g <= tile_) return tile_;
+    const int big = (g + tile_ - 1) / tile_ * tile_;  // whole small tiles, so the grids line up
+    // A GPU node after a GPU node: in the same big tiles, so its input's frames can stay on the GPU
+    // and the router times it with them there (cheap on the GPU, a readback on the CPU) -- until
+    // that says the CPU still wins (state 3).
+    for (int depth = 0; n && depth < 16; ++depth) {
+        const int st = n->gpuTileState.load(std::memory_order_relaxed);
+        if (st == 2) return big;
+        if (st == 3 || !gpu::residentEnabled()) return tile_;
+        Node* in = n->input(0);
+        for (int hops = 0; in && hops < 64 && in->bypassed(frame); ++hops) in = in->input(0);
+        if (!in || !in->gpuTileCandidate()) return tile_;
+        n = in;
+    }
+    return tile_;
 }
 
 void Engine::prefetchInputs(Node* n, double frame, const Box& region) {
@@ -423,6 +463,7 @@ void Engine::prefetchInputs(Node* n, double frame, const Box& region) {
             const size_t i = next++;
             if (i >= jobs.size() || stop || cancel_) return;
             try {
+                t_allowResident = true;  // (only warming the cache: a frame on the GPU can stay there)
                 request(jobs[i].in, jobs[i].t, jobs[i].b);  // into the cache: the render's fetch finds it there
             } catch (...) {
                 stop = true;  // the render's own fetch reports it
@@ -519,11 +560,15 @@ ImagePtr Engine::tile(Node* n, double frame, uint64_t h, int tx, int ty, const B
         struct Verdict {
             Node* n;
             gpu::TileVerdict saved = gpu::tileVerdict();
-            Verdict(Node* node, bool big) : n(node) { gpu::tileVerdict() = {big, false, false}; }
+            Verdict(Node* node, bool big) : n(node) { gpu::tileVerdict() = {big, false, false, false}; }
             ~Verdict() {
                 const gpu::TileVerdict v = gpu::tileVerdict();
                 gpu::tileVerdict() = saved;
-                if (n && !std::uncaught_exceptions()) n->gpuTileState.store(v.routed && v.big ? 2 : 1, std::memory_order_relaxed);
+                if (!n || std::uncaught_exceptions()) return;
+                // 3: small even with its input on the GPU (it stops following a GPU input's big tiles)
+                int st = v.routed && v.big ? 2 : v.routed && v.onCard ? 3 : 1;
+                if (st == 1 && n->gpuTileState.load(std::memory_order_relaxed) == 3) st = 3;
+                n->gpuTileState.store(st, std::memory_order_relaxed);
             }
         } verdict(n->gpuTileCandidate() ? n : nullptr, bigTile);
         const double savedUp = t_upCost;
@@ -591,22 +636,30 @@ ImagePtr Engine::tile(Node* n, double frame, uint64_t h, int tx, int ty, const B
 }
 
 ImagePtr Engine::request(Node* n, double frame, const Box& box) {
+    const bool allowResident = std::exchange(t_allowResident, false);  // (only this request: not the ones it makes)
     EngineScope scope(this);
     if (cancel_) throw RenderCancelled();
     if (!n) return std::make_shared<Image>(box, rgbaChannels());
     if (n->bypassed(frame)) {  // a disabled node passes its main input through (sources give black)
         Node* in = n->input(0);
-        return in ? request(in, frame, box) : std::make_shared<Image>(box, rgbaChannels());
+        if (!in) return std::make_shared<Image>(box, rgbaChannels());
+        t_allowResident = allowResident;
+        return request(in, frame, box);
     }
     {  // groups: a Group is its Output, a group's Input is the group's input
         Node* to = nullptr;
-        if (n->redirect(*this, frame, to)) return to ? request(to, frame, box) : std::make_shared<Image>(box, rgbaChannels());
+        if (n->redirect(*this, frame, to)) {
+            if (!to) return std::make_shared<Image>(box, rgbaChannels());
+            t_allowResident = allowResident;
+            return request(to, frame, box);
+        }
     }
 
     int id = n->identityInput(frame);
     if (id >= 0) {
         Node* in = n->input(id);
         if (!in) return std::make_shared<Image>(box, rgbaChannels());
+        t_allowResident = allowResident;
         return request(in, n->inputTime(id, frame), box);
     }
 
@@ -627,7 +680,10 @@ ImagePtr Engine::request(Node* n, double frame, const Box& box) {
     if (tx0 == tx1 && ty0 == ty1) {
         ImagePtr t = tile(n, frame, h, tx0, ty0, d, true, ts);
         reused(t);
-        if (t->bounds == box) return t;  // exact match: share the cached tile, no copy
+        if (t->bounds == box) {  // exact match: share the cached tile, no copy
+            if (!allowResident) imageToHost(*t);  // (on the GPU still: only a GPU node asking takes it so)
+            return t;
+        }
         auto out = std::make_shared<Image>(box, t->channels);
         out->copyFrom(*t);
         return out;

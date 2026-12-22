@@ -74,6 +74,12 @@ GpuBenchResult runGpuBench(const GpuBenchOptions& o) {
         json in = cases[i].twoInputs ? json::array({"Src", "Fg"}) : json::array({"Src"});
         nodes.push_back({{"name", "N" + std::to_string(i)}, {"type", cases[i].type}, {"inputs", in}, {"params", cases[i].params}});
     }
+    // a chain of GPU nodes, timed as a whole: with frames kept on the card between them (STRATA_GPU_RESIDENT),
+    // only the plate goes up and the result comes back
+    nodes.push_back({{"name", "C0"}, {"type", "Grade"}, {"inputs", {"Src"}}, {"params", {{"multiply", 1.2}, {"gamma", 0.9}}}});
+    nodes.push_back({{"name", "C1"}, {"type", "Saturation"}, {"inputs", {"C0"}}, {"params", {{"saturation", 0.8}}}});
+    nodes.push_back({{"name", "C2"}, {"type", "ColorCorrect"}, {"inputs", {"C1"}}, {"params", {{"contrast", 1.1}, {"shadows.gain", 1.1}}}});
+    nodes.push_back({{"name", "C3"}, {"type", "Merge"}, {"inputs", {"C2", "Fg"}}, {"params", {{"operation", "screen"}}}});
     json j = {{"strata", 1}, {"format", {{"width", W}, {"height", H}}}, {"frame_range", {1, 10}}, {"nodes", nodes}};
     auto comp = Comp::fromJson(j, std::filesystem::current_path());
     Engine e(o.engine);
@@ -88,9 +94,11 @@ GpuBenchResult runGpuBench(const GpuBenchOptions& o) {
         bool enabled = gpu::enabled();
         gpu::RouteMode mode = gpu::route();
         std::shared_ptr<gpu::RouteState> routes = gpu::saveRoutes();
+        bool resident = gpu::residentSetting();
         ~Restore() {
             gpu::setEnabled(enabled);
             gpu::setRoute(mode);
+            gpu::setResident(resident);
             gpu::restoreRoutes(routes);
         }
     } restore;
@@ -98,37 +106,45 @@ GpuBenchResult runGpuBench(const GpuBenchOptions& o) {
     const bool hadGpu = gpu::available();
     res.hadGpu = hadGpu;
     int edit = 0;
-    auto timeNode = [&](Node* n) {  // a fresh render of n alone (its inputs are cached)
-        n->params.data["__bench"] = ++edit;
-        n->paramsChanged();
+    auto timeNode = [&](Node* n, Node* from = nullptr) {  // a fresh render of n alone (its inputs are cached), or from `from` down
+        if (!from) from = n;
+        from->params.data["__bench"] = ++edit;
+        from->paramsChanged();
         e.clearMemo();
         auto t0 = std::chrono::steady_clock::now();
         e.renderRegion(n, f, box);
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     };
-    auto best = [&](Node* n, int runs) {
+    auto best = [&](Node* n, Node* from, int runs) {
         double b = 1e30;
-        for (int r = 0; r < runs; ++r) b = std::min(b, timeNode(n));
+        for (int r = 0; r < runs; ++r) b = std::min(b, timeNode(n, from));
         return b;
     };
-    for (size_t i = 0; i < cases.size(); ++i) {
-        if (o.progress && !o.progress((int)i, (int)cases.size(), cases[i].label)) {
+    // the chain twice: frames kept on the GPU between its nodes, then each node's sent back
+    const int total = (int)cases.size() + 2;
+    for (int i = 0; i < total; ++i) {
+        const bool chain = i >= (int)cases.size();
+        const bool kept = i == (int)cases.size();
+        if (chain) gpu::setResident(kept);
+        const char* label = !chain ? cases[i].label : kept ? "Chain, frames kept on GPU" : "Chain, frames sent back";
+        if (o.progress && !o.progress(i, total, label)) {
             res.cancelled = true;
             break;
         }
-        Node* n = comp->find("N" + std::to_string(i));
+        Node* n = comp->find(chain ? std::string("C3") : "N" + std::to_string(i));
+        Node* from = chain ? comp->find("C0") : nullptr;
         GpuBenchRow row;
-        row.label = cases[i].label;
+        row.label = label;
         gpu::setEnabled(false);
-        row.cpuMs = best(n, 3);
+        row.cpuMs = best(n, from, 3);
         gpu::setEnabled(true);
         if (hadGpu) {
             gpu::setRoute(gpu::RouteMode::Gpu);
-            timeNode(n);  // the first builds the pipeline
-            row.gpuMs = best(n, 3);
+            timeNode(n, from);  // the first builds the pipeline
+            row.gpuMs = best(n, from, 3);
             gpu::setRoute(gpu::RouteMode::Auto);
-            timeNode(n);  // the router learns on the first tiles
-            row.autoMs = best(n, 3);
+            timeNode(n, from);  // the router learns on the first tiles
+            row.autoMs = best(n, from, 3);
         }
         res.rows.push_back(row);
         if (o.onRow) o.onRow(row);

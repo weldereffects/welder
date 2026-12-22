@@ -79,6 +79,7 @@ struct Stack {
     std::string name;
     void* pc[kFrames] = {};
     int n = 0;
+    bool blocksSignals = false;  // (Linux: a thread that blocks the stack signal, like some GPU driver threads)
 };
 
 #if defined(_WIN32)
@@ -256,6 +257,26 @@ std::string threadName(long tid) {
     return {};
 }
 
+#if defined(__linux__)
+// Whether the thread blocks `sig` (its SigBlk mask in /proc): asking it would only wait out the timeout.
+bool blocks(long tid, int sig) {
+    char p[64];
+    std::snprintf(p, sizeof p, "/proc/self/task/%ld/status", tid);
+    FILE* f = std::fopen(p, "r");
+    if (!f) return false;
+    char line[256];
+    bool r = false;
+    while (std::fgets(line, sizeof line, f))
+        if (std::strncmp(line, "SigBlk:", 7) == 0) {
+            const unsigned long long m = std::strtoull(line + 7, nullptr, 16);
+            r = sig >= 1 && sig <= 64 && ((m >> (sig - 1)) & 1ull);
+            break;
+        }
+    std::fclose(f);
+    return r;
+}
+#endif
+
 bool ask(Stack& s, long tid, pthread_t* pt) {
     gAnswered = 0;
     gAskTid = tid;
@@ -290,7 +311,8 @@ std::vector<Stack> capture() {
         s.id = (uint64_t)tid;
         s.watched = tid == gWatchedTid.load();
         s.name = threadName(tid);
-        if (!ask(s, tid, nullptr)) s.n = 0;
+        s.blocksSignals = blocks(tid, stackSignal());
+        if (s.blocksSignals || !ask(s, tid, nullptr)) s.n = 0;
         out.push_back(s);
     }
 #else
@@ -330,7 +352,8 @@ std::string writeReport(double stuckSeconds) {
     for (const Stack* s : order) {
         std::fprintf(f, "\nThread %llu%s%s%s%s\n", (unsigned long long)s->id, s->name.empty() ? "" : " \"", s->name.c_str(),
                      s->name.empty() ? "" : "\"", s->watched ? "  <- the UI thread" : "");
-        if (s->n == 0) std::fprintf(f, "  (its stack couldn't be read)\n");
+        if (s->n == 0 && s->blocksSignals) std::fprintf(f, "  (it blocks signals: no stack for it)\n");
+        else if (s->n == 0) std::fprintf(f, "  (its stack couldn't be read)\n");
         else writeFrames(f, *s);
     }
     std::fflush(f);

@@ -13,3 +13,14 @@ bool runSequence(const char*, const std::vector<Buffer>&, const std::vector<Disp
 Stats stats() { return {}; }
 std::string memoryStatus() { return ""; }
 }  // namespace strata::gpu
+namespace strata::gpu {
+Resident::~Resident() {}
+bool Resident::host() { return true; }
+bool Resident::onHost() const { return true; }
+void Resident::detach() {}
+bool residentEnabled() { return false; }
+void setResident(bool) {}
+bool residentSetting() { return false; }
+std::string transferSummary() { return {}; }
+size_t setBudget(size_t) { return 0; }
+}  // namespace strata::gpu
