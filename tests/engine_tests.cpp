@@ -90,6 +90,7 @@
 #include "core/Process.h"
 #include "ml/ML.h"
 #include "color/Color.h"
+#include "color/Hdr.h"
 #include "camtrack_synth.h"
 
 using namespace strata;
@@ -9853,6 +9854,68 @@ Connections:  {
                 movie::Writer w((dir / "bogus.mp4").string(), 64, 64, false, o);
             } catch (const RenderError& e) {
                 threw = std::string(e.what()).find("unknown video encoder") != std::string::npos;
+            }
+            CHECK(threw);
+        }
+        // HDR: the PQ and HLG curves at BT.2100 / BT.2408's published points ...
+        {
+            using color::Hdr;
+            CHECK(std::fabs(color::pqEncode(100) - 0.5081) < 1e-4 && std::fabs(color::pqEncode(203) - 0.5807) < 1e-4);
+            CHECK(std::fabs(color::pqEncode(1000) - 0.7518) < 1e-4 && std::fabs(color::pqEncode(10000) - 1) < 1e-9);
+            auto enc = [](Hdr h, float r, float g, float b, double white = 203, double peak = 1000) {
+                std::array<float, 3> p{r, g, b};
+                color::encodeHdr(h, white, peak, p.data(), 1, 3);
+                return p;
+            };
+            CHECK(std::fabs(enc(Hdr::HLG, 1, 1, 1)[1] - 0.75) < 1e-3);  // reference white: 75% HLG, 58% PQ
+            CHECK(std::fabs(enc(Hdr::PQ, 1, 1, 1)[1] - 0.5807) < 1e-4);
+            CHECK(std::fabs(enc(Hdr::HLG, 50, 50, 50)[0] - 1) < 1e-4 && std::fabs(enc(Hdr::PQ, 50, 50, 50)[0] - 0.7518) < 1e-4);
+            CHECK(std::fabs(enc(Hdr::PQ, 50, 50, 50, 100, 4000)[2] - color::pqEncode(4000)) < 1e-6);
+            CHECK(enc(Hdr::PQ, 0, 0, 0)[0] < 1e-5 && enc(Hdr::HLG, -1, -1, -1)[0] == 0 && std::isfinite(enc(Hdr::HLG, NAN, 0, 0)[0]));
+            // pure Rec.2020 green, which is outside Rec.709 (negative red and blue), comes out pure
+            const auto g = enc(Hdr::PQ, -0.5876411f, 1.1328999f, -0.1005789f);
+            CHECK(std::fabs(g[1] - 0.5807) < 1e-4 && g[0] < 0.03 && g[2] < 0.03);
+            // ... and through a Write: 10-bit, tagged, the pixels right (with an encoder: see above)
+            struct Case { const char* knob; const char* ext; const char* transfer; Hdr h; };
+            for (auto hc : std::vector<Case>{{"hdr10 (pq)", ".mp4", "smpte2084", Hdr::PQ}, {"hdr10 (pq)", ".mkv", "smpte2084", Hdr::PQ},
+                                             {"hlg", ".mov", "arib-std-b67", Hdr::HLG}, {"off", ".mp4", "bt709", Hdr::None}}) {
+                const std::string p = (dir / (std::string("hdr_") + hc.transfer + hc.ext)).string();
+                json wp = {{"file", p}, {"codec", "h.265"}, {"hdr", hc.knob}, {"hdr_peak", 800}, {"h265_profile", "main 10"}, {"channels", "rgb"}};
+                auto hdrComp = comp(json::array({{{"name", "C"}, {"type", "Constant"}, {"params", {{"color", {2.0, 1.0, 0.25, 1.0}}, {"format", {256, 128}}}}},
+                                                 {{"name", "W"}, {"type", "Write"}, {"inputs", {"C"}}, {"params", wp}}}));
+                Engine e;
+                Node* w = hdrComp->find("W");
+                try {
+                    w->beginExecute(e, 1, 4);
+                    for (int f = 1; f <= 4; ++f) w->execute(e, f);
+                    w->finishExecute(true);
+                } catch (const RenderError& err) {
+                    const std::string m = err.what();
+                    CHECK(m.find("encoder would start") != std::string::npos);
+                    if (m.find("encoder would start") == std::string::npos) std::printf("    unexpected: %s\n", m.c_str());
+                    continue;
+                }
+                const auto info = movie::probe(p);
+                CHECK(info.bits == 10 && info.frames == 4 && info.transfer == hc.transfer);
+                CHECK(info.primaries == (hc.h == Hdr::None ? "bt709" : "bt2020") && info.matrix == (hc.h == Hdr::None ? "bt709" : "bt2020nc"));
+                CHECK(std::fabs(info.masterNits - (hc.h == Hdr::PQ ? 800 : 0)) < 0.1);
+                const auto fr = movie::readFrame(p, 2);
+                if (hc.h != Hdr::None) {
+                    const auto want = enc(hc.h, 2.0f, 1.0f, 0.25f, 203, 800);
+                    double worst = 0;
+                    for (int k = 0; k < 3; ++k) worst = std::max(worst, (double)std::fabs(fr->at(128, 64)[k] - want[k]));
+                    CHECK(worst < 0.004);
+                    std::printf("    HDR %s %s: %s, %s, %.0f nits, max error %.4f\n", hc.knob, hc.ext, info.primaries.c_str(), info.transfer.c_str(),
+                                info.masterNits, worst);
+                }
+            }
+            movie::WriterOptions bad;
+            bad.hdr = "pq";  // ProRes: no
+            bool threw = false;
+            try {
+                movie::Writer w((dir / "bad.mov").string(), 64, 64, false, bad);
+            } catch (const RenderError&) {
+                threw = true;
             }
             CHECK(threw);
         }

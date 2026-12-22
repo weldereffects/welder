@@ -18,9 +18,11 @@
 #ifdef STRATA_HAVE_FFMPEG
 extern "C" {
 #include <libavcodec/avcodec.h>
+#include <libavcodec/bsf.h>
 #include <libavformat/avformat.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/mastering_display_metadata.h>
 #include <libavutil/opt.h>
 #include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
@@ -223,6 +225,18 @@ struct Reader {
         const AVPixFmtDescriptor* d = av_pix_fmt_desc_get(firstFormat != AV_PIX_FMT_NONE ? firstFormat : dec->pix_fmt);
         info.alpha = d && (d->flags & AV_PIX_FMT_FLAG_ALPHA);
         info.bits = d ? d->comp[0].depth : 8;
+        {
+            const AVCodecParameters* cp = st->codecpar;
+            auto tag = [](const char* n) { return n && std::strcmp(n, "unknown") && std::strcmp(n, "unspecified") ? std::string(n) : std::string(); };
+            info.primaries = tag(av_color_primaries_name(cp->color_primaries));
+            info.transfer = tag(av_color_transfer_name(cp->color_trc));
+            info.matrix = tag(av_color_space_name(cp->color_space));
+            const AVPacketSideData* md = av_packet_side_data_get(cp->coded_side_data, cp->nb_coded_side_data, AV_PKT_DATA_MASTERING_DISPLAY_METADATA);
+            if (md && md->size >= sizeof(AVMasteringDisplayMetadata)) {
+                auto* m = (const AVMasteringDisplayMetadata*)md->data;
+                if (m->has_luminance) info.masterNits = av_q2d(m->max_luminance);
+            }
+        }
         if (info.width <= 0) {
             info.width = dec->width;
             info.height = dec->height;
@@ -447,12 +461,18 @@ struct Writer::Impl {
     AVBufferRef* hwDevice = nullptr;
     AVBufferRef* hwFrames = nullptr;
     AVPixelFormat swFmt = AV_PIX_FMT_NONE;
+    AVBSFContext* tags = nullptr;  // rewrites the H.265 stream's own colour tags
+    AVPacket* tagged = nullptr;
     bool alpha = false, open = false, rgbOut = false, fullRange = false;
+    std::string hdr = "off";
+    double hdrPeak = 1000;
     int64_t next = 0;
     int qscale = 0;
 
     ~Impl() {
         sws_freeContext(sws);
+        av_bsf_free(&tags);
+        av_packet_free(&tagged);
         av_packet_free(&pkt);
         av_frame_free(&frame);
         avcodec_free_context(&enc);
@@ -470,11 +490,58 @@ struct Writer::Impl {
             int e = avcodec_receive_packet(enc, pkt);
             if (e == AVERROR(EAGAIN) || e == AVERROR_EOF) return;
             if (e < 0) throw RenderError("encoding " + path + ": " + averr(e));
-            av_packet_rescale_ts(pkt, enc->time_base, st->time_base);
-            pkt->stream_index = st->index;
-            e = av_interleaved_write_frame(oc, pkt);
-            if (e < 0) throw RenderError("writing " + path + ": " + averr(e));
+            if (!tags) {
+                mux(pkt);
+                continue;
+            }
+            // (one packet in, one out: the filter only edits the headers)
+            if ((e = av_bsf_send_packet(tags, pkt)) >= 0) e = av_bsf_receive_packet(tags, tagged);
+            if (e < 0) throw RenderError("tagging " + path + ": " + averr(e));
+            mux(tagged);
         }
+    }
+
+    void mux(AVPacket* p) {
+        av_packet_rescale_ts(p, enc->time_base, st->time_base);
+        p->stream_index = st->index;
+        const int e = av_interleaved_write_frame(oc, p);
+        if (e < 0) throw RenderError("writing " + path + ": " + averr(e));
+    }
+
+    // The colour tags inside an H.265 stream. Players trust these over the container's, and AMD's encoder
+    // calls every 10-bit stream HDR10, so they are always written from the settings.
+    void tagStream() {
+        const AVBitStreamFilter* f = av_bsf_get_by_name("hevc_metadata");
+        if (!f) return;  // (not in this FFmpeg: the encoder's own tags)
+        int e = av_bsf_alloc(f, &tags);
+        if (e >= 0) e = avcodec_parameters_from_context(tags->par_in, enc);
+        if (e >= 0) {
+            tags->time_base_in = enc->time_base;
+            av_opt_set_int(tags->priv_data, "colour_primaries", enc->color_primaries, 0);
+            av_opt_set_int(tags->priv_data, "transfer_characteristics", enc->color_trc, 0);
+            av_opt_set_int(tags->priv_data, "matrix_coefficients", enc->colorspace, 0);
+            av_opt_set_int(tags->priv_data, "video_full_range_flag", 0, 0);
+            e = av_bsf_init(tags);
+        }
+        if (e < 0) {
+            av_bsf_free(&tags);
+            if (hdr == "off") return;  // the encoder's own tags will do
+            throw RenderError("tagging " + path + ": " + averr(e));
+        }
+        tagged = av_packet_alloc();
+        avcodec_parameters_copy(st->codecpar, tags->par_out);
+    }
+
+    // HDR10's mastering display: Rec.2020 primaries, D65 white, black to hdrPeak.
+    void fillMastering(AVMasteringDisplayMetadata& m) const {
+        const int xy[3][2] = {{35400, 14600}, {8500, 39850}, {6550, 2300}};  // R, G, B in 1/50000
+        for (int c = 0; c < 3; ++c)
+            for (int k = 0; k < 2; ++k) m.display_primaries[c][k] = {xy[c][k], 50000};
+        m.white_point[0] = {15635, 50000};
+        m.white_point[1] = {16450, 50000};
+        m.min_luminance = {1, 10000};
+        m.max_luminance = {(int)std::lround(hdrPeak * 10000), 10000};
+        m.has_primaries = m.has_luminance = 1;
     }
 
     // The settings every encoder gets (size, rate, colour), on a fresh context.
@@ -488,9 +555,9 @@ struct Writer::Impl {
         c->sample_aspect_ratio = {1, 1};
         c->thread_count = 0;
         if (!rgbOut) {
-            c->color_primaries = AVCOL_PRI_BT709;
-            c->color_trc = AVCOL_TRC_BT709;
-            c->colorspace = fullRange ? AVCOL_SPC_BT470BG : AVCOL_SPC_BT709;  // MJPEG: JFIF's BT.601 matrix
+            c->color_primaries = hdr != "off" ? AVCOL_PRI_BT2020 : AVCOL_PRI_BT709;
+            c->color_trc = hdr == "pq" ? AVCOL_TRC_SMPTE2084 : hdr == "hlg" ? AVCOL_TRC_ARIB_STD_B67 : AVCOL_TRC_BT709;
+            c->colorspace = hdr != "off" ? AVCOL_SPC_BT2020_NCL : fullRange ? AVCOL_SPC_BT470BG : AVCOL_SPC_BT709;  // MJPEG: JFIF's BT.601 matrix
             c->color_range = fullRange ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
         }
         if (oc->oformat->flags & AVFMT_GLOBALHEADER) c->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
@@ -505,6 +572,7 @@ struct Writer::Impl {
         if (hevc ? (prof != "main" && prof != "main 10") : (prof != "high" && prof != "main" && prof != "baseline"))
             throw RenderError("unknown " + o.codec + " profile \"" + prof + "\" (" +
                               (hevc ? "main, main 10" : "high, main, baseline") + ")");
+        if (hdr != "off") prof = "main 10";
         const bool ten = prof == "main 10";
         const int q = std::clamp(o.quality, 1, 100);
         const int qp = std::clamp((int)std::lround(51 - 0.37 * q), 1, 51);  // quality 90 ~ QP 18, 100 ~ 14
@@ -528,7 +596,7 @@ struct Writer::Impl {
                 throw RenderError(std::string("a ") + oc->oformat->name + " file can't hold " + o.codec + "; use .mp4, .mov or .mkv");
             const bool mf = h.key == "media foundation", vk = h.key == "vulkan";
             if (mf && ten) {
-                why += "\n  " + h.label + ": 8-bit only (pick the main profile for it)";
+                why += "\n  " + h.label + ": 8-bit only" + (hdr != "off" ? ", and HDR needs 10" : " (pick the main profile for it)");
                 continue;
             }
             std::string err;
@@ -652,6 +720,10 @@ Writer::Writer(const std::string& path, int W, int H, bool alpha, const WriterOp
     AVDictionary* opts = nullptr;
     int profile = -1;
     const bool h26x = isH26x(c);
+    if (o.hdr != "off" && o.hdr != "pq" && o.hdr != "hlg") throw RenderError("unknown HDR format \"" + o.hdr + "\" (off, pq, hlg)");
+    if (o.hdr != "off" && c != "h.265") throw RenderError("HDR movies are H.265 only (the codec is " + c + ")");
+    d.hdr = o.hdr;
+    d.hdrPeak = std::clamp(o.hdrPeak, 1.0, 10000.0);
     if (h26x) {
         pf = AV_PIX_FMT_NV12;
     } else if (c.rfind("prores", 0) == 0) {
@@ -740,6 +812,15 @@ Writer::Writer(const std::string& path, int W, int H, bool alpha, const WriterOp
     }
     d.st = avformat_new_stream(d.oc, nullptr);
     avcodec_parameters_from_context(d.st->codecpar, d.enc);
+    if (c == "h.265" && (d.swFmt == AV_PIX_FMT_P010 || d.swFmt == AV_PIX_FMT_YUV420P10)) d.tagStream();
+    if (d.hdr == "pq") {
+        if (AVPacketSideData* s = av_packet_side_data_new(&d.st->codecpar->coded_side_data, &d.st->codecpar->nb_coded_side_data,
+                                                          AV_PKT_DATA_MASTERING_DISPLAY_METADATA, sizeof(AVMasteringDisplayMetadata), 0)) {
+            auto* m = (AVMasteringDisplayMetadata*)s->data;
+            *m = AVMasteringDisplayMetadata{};
+            d.fillMastering(*m);
+        }
+    }
     const std::string fmtName = d.oc->oformat->name;
     const bool isoBmff = fmtName == "mov" || fmtName == "mp4";
     if (c == "h.265" && isoBmff) d.st->codecpar->codec_tag = MKTAG('h', 'v', 'c', '1');  // QuickTime / Apple players want hvc1
@@ -757,6 +838,12 @@ Writer::Writer(const std::string& path, int W, int H, bool alpha, const WriterOp
     d.frame->width = W;
     d.frame->height = H;
     if ((e = av_frame_get_buffer(d.frame, 0)) < 0) throw RenderError("out of memory: " + averr(e));
+    d.frame->color_primaries = d.enc->color_primaries;
+    d.frame->color_trc = d.enc->color_trc;
+    d.frame->colorspace = d.enc->colorspace;
+    d.frame->color_range = d.enc->color_range;
+    if (d.hdr == "pq")  // for the encoders that also write it into the stream
+        if (AVMasteringDisplayMetadata* m = av_mastering_display_metadata_create_side_data(d.frame)) d.fillMastering(*m);
     d.pkt = av_packet_alloc();
     d.open = true;
 }
@@ -792,7 +879,7 @@ void Writer::write(const raster::Raster& r) {
                                  nullptr, nullptr, nullptr);
     if (!d.sws) throw RenderError("cannot convert pixels for " + d.path);
     if (!d.rgbOut) {
-        const int* cs = sws_getCoefficients(d.fullRange ? SWS_CS_ITU601 : SWS_CS_ITU709);
+        const int* cs = sws_getCoefficients(d.hdr != "off" ? SWS_CS_BT2020 : d.fullRange ? SWS_CS_ITU601 : SWS_CS_ITU709);
         sws_setColorspaceDetails(d.sws, cs, 1, cs, d.fullRange ? 1 : 0, 0, 1 << 16, 1 << 16);
     }
     int e = av_frame_make_writable(d.frame);
@@ -805,7 +892,7 @@ void Writer::write(const raster::Raster& r) {
     if (d.hwFrames) {  // Vulkan: upload to a GPU frame from the encoder's pool
         AVFrame* hw = av_frame_alloc();
         if ((e = av_hwframe_get_buffer(d.hwFrames, hw, 0)) >= 0 && (e = av_hwframe_transfer_data(hw, d.frame, 0)) >= 0) {
-            hw->pts = d.frame->pts;
+            av_frame_copy_props(hw, d.frame);
             e = avcodec_send_frame(d.enc, hw);
         }
         av_frame_free(&hw);

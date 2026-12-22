@@ -262,7 +262,17 @@ std::vector<NodeDef> build() {
                   When(Width(C("h264_profile", "profile", "high", {"high", "main", "baseline"}), 90), "@ext=mov|mkv|mp4 & codec=h.264"),
                   When(Tip(Width(C("h265_profile", "profile", "main", {"main", "main 10"}), 90),
                            "main 10: 10-bit, less banding in gradients (NVENC, AMF and Vulkan; not Media Foundation)"),
+                       "@ext=mov|mkv|mp4 & codec=h.265 & hdr=off"),
+                  When(Tip(Width(C("hdr", "HDR", "off", {"off", "hdr10 (pq)", "hlg"}), 110),
+                           "An HDR movie for TVs and media players: 10-bit, Rec.2020, tagged PQ (HDR10) or HLG. With Output "
+                           "Transform on default Welder encodes the picture; pick another one, or raw data after an "
+                           "OCIODisplay set to a Rec.2100 display, to send in pixels that are PQ / HLG already. "
+                           "Not with Media Foundation (8-bit only)"),
                        "@ext=mov|mkv|mp4 & codec=h.265"),
+                  When(F("hdr_white", "white (nits)", 203, 50, 1000, "How bright 1.0 is shown. 203 is the usual reference white for HDR; "
+                         "values over 1 go brighter"), "@ext=mov|mkv|mp4 & codec=h.265 & hdr=hdr10 (pq)|hlg"),
+                  When(F("hdr_peak", "peak (nits)", 1000, 100, 10000, "Brighter than this clips; also written into the file as the "
+                         "mastering display's peak. HLG is always 1000"), "@ext=mov|mkv|mp4 & codec=h.265 & hdr=hdr10 (pq)"),
                   When(Tip(Width(C("encoder_speed", "speed", "balanced", {"quality", "balanced", "fast"}), 90),
                            "the encoder's preset: slower presets look better at the same size"),
                        "@ext=mov|mkv|mp4 & codec=h.264|h.265"),

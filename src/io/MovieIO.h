@@ -33,6 +33,8 @@ struct Info {
     int bits = 8;
     std::string codec;
     std::string profile;  // e.g. ProRes "HQ", "4444"; DNxHR "DNXHR HQX"
+    std::string primaries, transfer, matrix;  // the file's colour tags, FFmpeg's names ("bt2020", "smpte2084", "bt2020nc"; "": untagged)
+    double masterNits = 0;  // the mastering display's peak, cd/m2 (HDR10 files; 0: not given)
 };
 Info probe(const std::string& path);  // throws RenderError
 
@@ -52,6 +54,8 @@ struct WriterOptions {
     double bitrate = 20;             // Mbit/s, for rate "bitrate"
     std::string profile;             // h.264: high | main | baseline; h.265: main | main 10 ("": high / main)
     std::string speed = "balanced";  // quality | balanced | fast
+    std::string hdr = "off";         // h.265: off | pq (HDR10) | hlg: Rec.2020 tags, always main 10; the pixels come encoded
+    double hdrPeak = 1000;           // pq: the mastering display's peak in the file, cd/m2
     int keyframes = 0;               // frames from one keyframe to the next; 0: about 2 seconds
 };
 
