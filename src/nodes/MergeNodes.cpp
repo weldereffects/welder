@@ -333,7 +333,8 @@ public:
             aFloats += j.A->data.size();
         }
         std::optional<gpu::Routed> rt;
-        if (fits) rt.emplace("Merge", (uint64_t)op * 4 + (video ? 2 : 0) + (jobs.size() > 1 ? 1 : 0), work);
+        const bool onCard = B && B->resident && !B->resident->onHost();
+        if (fits) rt.emplace("Merge", ((uint64_t)op * 4 + (video ? 2 : 0) + (jobs.size() > 1 ? 1 : 0)) | (onCard ? gpu::kOnCard : 0), work);
         MaskMix mm = MaskMix::setup(a, this, 2);
         const bool inject = params.flag("inject", false) && mm.mask && out.ch("mask.a") >= 0;
         // the result stays on the GPU for the next node, unless more is done to it here

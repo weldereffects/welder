@@ -94,9 +94,11 @@ GpuBenchResult runGpuBench(const GpuBenchOptions& o) {
         bool enabled = gpu::enabled();
         gpu::RouteMode mode = gpu::route();
         std::shared_ptr<gpu::RouteState> routes = gpu::saveRoutes();
+        bool resident = gpu::residentSetting();
         ~Restore() {
             gpu::setEnabled(enabled);
             gpu::setRoute(mode);
+            gpu::setResident(resident);
             gpu::restoreRoutes(routes);
         }
     } restore;
@@ -118,10 +120,13 @@ GpuBenchResult runGpuBench(const GpuBenchOptions& o) {
         for (int r = 0; r < runs; ++r) b = std::min(b, timeNode(n, from));
         return b;
     };
-    const int total = (int)cases.size() + 1;
+    // the chain twice: frames kept on the GPU between its nodes, then each node's sent back
+    const int total = (int)cases.size() + 2;
     for (int i = 0; i < total; ++i) {
-        const bool chain = i == (int)cases.size();
-        const char* label = chain ? "Chain (Grade>Sat>CC>Merge)" : cases[i].label;
+        const bool chain = i >= (int)cases.size();
+        const bool kept = i == (int)cases.size();
+        if (chain) gpu::setResident(kept);
+        const char* label = !chain ? cases[i].label : kept ? "Chain, frames kept on GPU" : "Chain, frames sent back";
         if (o.progress && !o.progress(i, total, label)) {
             res.cancelled = true;
             break;

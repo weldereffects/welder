@@ -745,6 +745,7 @@ std::string transferSummary() {
     return b;
 }
 void setResident(bool on) { gResidentOn = on; }
+bool residentSetting() { return gResidentOn; }
 size_t setBudget(size_t bytes) {
     Device* d = ready();
     if (!d) return 0;

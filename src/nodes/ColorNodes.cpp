@@ -54,7 +54,8 @@ public:
         GpuOp g;
         const bool canGpu = idx.size() <= 16 && gpuOp(a, out, g);
         std::optional<gpu::Routed> rt;
-        if (canGpu) rt.emplace(g.name, (uint64_t)g.op * 16 + g.variant, (size_t)out.bounds.area() * idx.size());
+        const bool onCard = src->resident && !src->resident->onHost();
+        if (canGpu) rt.emplace(g.name, ((uint64_t)g.op * 16 + g.variant) | (onCard ? gpu::kOnCard : 0), (size_t)out.bounds.area() * idx.size());
         MaskMix mm = MaskMix::setup(a, this, 1);
         // the result stays on the GPU for the next node, unless the mask mix needs it here
         const bool keep = !mm.active() && gpu::residentEnabled();

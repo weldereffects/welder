@@ -412,10 +412,22 @@ int Engine::tileFor(Node* n, double frame) {
     // a disabled node hands over its input: asked in its input's tiles, the request goes straight
     // through to that input's cached tiles (and frames on the GPU stay there)
     for (int hops = 0; n && hops < 64 && n->bypassed(frame); ++hops) n = n->input(0);
-    if (!n || !n->gpuTileCandidate() || n->gpuTileState.load(std::memory_order_relaxed) != 2) return tile_;
     const int g = gpu::tileSize();
-    if (g <= tile_) return tile_;
-    return (g + tile_ - 1) / tile_ * tile_;  // whole small tiles, so the grids line up
+    if (!n || !n->gpuTileCandidate() || g <= tile_) return tile_;
+    const int big = (g + tile_ - 1) / tile_ * tile_;  // whole small tiles, so the grids line up
+    // A GPU node after a GPU node: in the same big tiles, so its input's frames can stay on the GPU
+    // and the router times it with them there (cheap on the GPU, a readback on the CPU) -- until
+    // that says the CPU still wins (state 3).
+    for (int depth = 0; n && depth < 16; ++depth) {
+        const int st = n->gpuTileState.load(std::memory_order_relaxed);
+        if (st == 2) return big;
+        if (st == 3 || !gpu::residentEnabled()) return tile_;
+        Node* in = n->input(0);
+        for (int hops = 0; in && hops < 64 && in->bypassed(frame); ++hops) in = in->input(0);
+        if (!in || !in->gpuTileCandidate()) return tile_;
+        n = in;
+    }
+    return tile_;
 }
 
 void Engine::prefetchInputs(Node* n, double frame, const Box& region) {
@@ -548,11 +560,15 @@ ImagePtr Engine::tile(Node* n, double frame, uint64_t h, int tx, int ty, const B
         struct Verdict {
             Node* n;
             gpu::TileVerdict saved = gpu::tileVerdict();
-            Verdict(Node* node, bool big) : n(node) { gpu::tileVerdict() = {big, false, false}; }
+            Verdict(Node* node, bool big) : n(node) { gpu::tileVerdict() = {big, false, false, false}; }
             ~Verdict() {
                 const gpu::TileVerdict v = gpu::tileVerdict();
                 gpu::tileVerdict() = saved;
-                if (n && !std::uncaught_exceptions()) n->gpuTileState.store(v.routed && v.big ? 2 : 1, std::memory_order_relaxed);
+                if (!n || std::uncaught_exceptions()) return;
+                // 3: small even with its input on the GPU (it stops following a GPU input's big tiles)
+                int st = v.routed && v.big ? 2 : v.routed && v.onCard ? 3 : 1;
+                if (st == 1 && n->gpuTileState.load(std::memory_order_relaxed) == 3) st = 3;
+                n->gpuTileState.store(st, std::memory_order_relaxed);
             }
         } verdict(n->gpuTileCandidate() ? n : nullptr, bigTile);
         const double savedUp = t_upCost;

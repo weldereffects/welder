@@ -92,7 +92,8 @@ public:
     size_t bytes_ = 0;
 };
 bool residentEnabled();
-void setResident(bool on);  // (tests: STRATA_GPU_RESIDENT=0 turns it off for good)
+void setResident(bool on);
+bool residentSetting();  // (what setResident / STRATA_GPU_RESIDENT asked for, GPU or not)  // (tests: STRATA_GPU_RESIDENT=0 turns it off for good)
 // The GPU memory budget, in bytes (STRATA_GPU_BUDGET_MB); returns the old one. For tests.
 size_t setBudget(size_t bytes);
 
@@ -160,7 +161,11 @@ struct TileVerdict {
     bool bigTile = false;  // set by the engine: the tile is a big one (its jobs are timed apart from small tiles')
     bool routed = false;
     bool big = false;
+    bool onCard = false;  // the tile's routed job read a frame still on the GPU (kOnCard)
 };
+// Or'ed into a Routed variant when the job's main input is still on the GPU (gpu::Resident): there
+// the GPU side skips the upload and the CPU side pays the readback, so it's timed apart.
+constexpr uint64_t kOnCard = 1ull << 62;
 TileVerdict& tileVerdict();
 void resetRoutes();
 // What the router has learnt, kept aside and put back: gpu-bench forces jobs onto each side and
