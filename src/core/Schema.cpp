@@ -1675,7 +1675,10 @@ std::vector<NodeDef> build() {
             F("colour", "colour", 1, 0, 1, "1 matches the colour cast (white balance), 0 leaves it"),
             F("saturation", "saturation", 1, 0, 1, "1 matches the saturation, 0 leaves it"),
             F("blacks", "blacks", 1, 0, 1, "1 matches the black level (haze, lifted blacks), 0 leaves it"),
-            InfoRow("automatch", ""), InfoRow("automatch_colour", ""),
+            F("sharpness", "sharpness", 1, 0, 1, "1 softens or sharpens until the edges are as wide as the other's, 0 leaves them"),
+            F("grain", "grain", 1, 0, 1, "1 adds grain like the other's (strength by brightness, size, colour), 0 adds none. Grain is never taken out"),
+            Field(I("seed", "grain seed", 0, 0, 100000), 70),
+            InfoRow("automatch", ""), InfoRow("automatch_colour", ""), InfoRow("automatch_detail", ""),
             Div("what is measured"),
             C("analyse", "analyse", "one frame", {"one frame", "whole shot", "every frame"}),
             When(Field(I("frame_a", "frame of A", 1, -100000, 100000), 70), "analyse=one frame"),
@@ -1693,8 +1696,8 @@ std::vector<NodeDef> build() {
             if (x.name == "use_alpha") x.tip = "The alpha says what is measured, and the picture is taken as premultiplied by it";
         }
         d.push_back({"AutoMatch", "Color", withMask(k),
-                     "Grades A to look like B, or B to look like A: exposure, contrast, colour, saturation and black level, "
-                     "found automatically. Works on linear pictures; the sliders say how much of each is applied."});
+                     "Grades A to look like B, or B to look like A: exposure, contrast, colour, saturation, black level, "
+                     "sharpness and grain, found automatically. Works on linear pictures; the sliders say how much of each is applied."});
     }
     d.push_back({"MatchMin", "Color",
                  colorMask({Ch("channels", "channels", "rgb"), C("mode", "mode", "offset", {"offset", "scale"}), Col("target", "target", 0, -1, 1),

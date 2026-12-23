@@ -3303,7 +3303,7 @@ int main(int argc, char** argv) {
             {{"name", "ABz"}, {"type", "AutoMatch"}, {"inputs", {"Pic", "Other"}}, {"params", {{"mode", "shadows, mids, highlights"}}}},
             {{"name", "Off"}, {"type", "AutoMatch"}, {"inputs", {"Pic", "Other"}}, {"params", {{"direction", "match B to A"}, {"disable", true}}}},
             {{"name", "Zero"}, {"type", "AutoMatch"}, {"inputs", {"Pic", "Other"}},
-             {"params", {{"exposure", 0}, {"contrast", 0}, {"colour", 0}, {"saturation", 0}, {"blacks", 0}}}},
+             {"params", {{"exposure", 0}, {"contrast", 0}, {"colour", 0}, {"saturation", 0}, {"blacks", 0}, {"sharpness", 0}, {"grain", 0}}}},
             {{"name", "One"}, {"type", "AutoMatch"}, {"inputs", {"Pic"}}},
             // an element: the picture inside a box, nothing around it
             {{"name", "Cut"}, {"type", "Crop"}, {"inputs", {"Pic"}}, {"params", {{"box", {40, 20, 120, 70}}, {"reformat", false}}}},
@@ -3371,6 +3371,75 @@ int main(int argc, char** argv) {
         CHECK_NEAR(px(render(*t, "S", 1), 80, 45, "G") / p0, 2, 0.02);
         CHECK_NEAR(px(render(*t, "S", 20), 80, 45, "G") / p0, 2, 0.02);
         CHECK_NEAR(px(render(*t, "E", 20), 80, 45, "G") / p0, 4, 0.08);
+    });
+
+    test("AutoMatch: sharpness and grain of the other picture, CPU = GPU, no seams", [] {
+        const int W = 640, H = 400;
+        json nodes = json::array({
+            {{"name", "Pic"}, {"type", "CheckerBoard"}, {"params", {{"size", 64}, {"color0", {0.1, 0.1, 0.1, 1}}, {"color1", {0.4, 0.4, 0.4, 1}}}}},
+            {{"name", "Soft"}, {"type", "Blur"}, {"inputs", {"Pic"}}, {"params", {{"size", 5}}}},
+            {{"name", "ToSoft"}, {"type", "AutoMatch"}, {"inputs", {"Pic", "Soft"}}, {"params", {{"grain", 0}}}},
+            {{"name", "ToSharp"}, {"type", "AutoMatch"}, {"inputs", {"Pic", "Soft"}}, {"params", {{"direction", "match B to A"}, {"grain", 0}}}},
+            {{"name", "SoftOff"}, {"type", "AutoMatch"}, {"inputs", {"Pic", "Soft"}}, {"params", {{"sharpness", 0}, {"grain", 0}}}},
+            {{"name", "Noisy"}, {"type", "Grain"}, {"inputs", {"Pic"}}, {"params", json::object()}},
+            {{"name", "ToNoisy"}, {"type", "AutoMatch"}, {"inputs", {"Pic", "Noisy"}}},
+            {{"name", "NoGrain"}, {"type", "AutoMatch"}, {"inputs", {"Pic", "Noisy"}}, {"params", {{"grain", 0}}}},
+            {{"name", "Both"}, {"type", "Blur"}, {"inputs", {"Noisy"}}, {"params", {{"size", 3}}}},
+            {{"name", "ToBoth"}, {"type", "AutoMatch"}, {"inputs", {"Pic", "Both"}}},
+        });
+        auto c = comp(nodes, W, H);
+        gpu::setRoute(gpu::RouteMode::Cpu);
+        auto pic = render(*c, "Pic"), soft = render(*c, "Soft");
+        auto slope = [&](const ImagePtr& a) {  // the steepest step across the first edge
+            float m = 0;
+            for (int x = 40; x < 90; ++x) m = std::max(m, std::fabs(px(a, x + 1, 100, "G") - px(a, x, 100, "G")));
+            return (double)m;
+        };
+        auto spread = [&](const ImagePtr& a, int x0, int y0) {  // RMS about the mean inside one square
+            double s = 0, q = 0;
+            for (int y = y0; y < y0 + 30; ++y)
+                for (int x = x0; x < x0 + 30; ++x) s += px(a, x, y, "G"), q += px(a, x, y, "G") * px(a, x, y, "G");
+            return std::sqrt(std::max(0.0, q / 900 - s * s / 810000));
+        };
+        const double sp = slope(pic), ss = slope(soft), st = slope(render(*c, "ToSoft")), sh = slope(render(*c, "ToSharp")), so = slope(render(*c, "SoftOff"));
+        std::printf("    steepest step: sharp %.4f, soft %.4f; sharp to soft %.4f, soft to sharp %.4f, slider at 0 %.4f\n", sp, ss, st, sh, so);
+        CHECK(std::fabs(st - ss) < 0.25 * ss);
+        CHECK(sh > 1.3 * ss);
+        CHECK_NEAR(so, sp, 0.02);
+        auto noisy = render(*c, "Noisy"), tn = render(*c, "ToNoisy");
+        for (int x0 : {80, 145}) {
+            const double want = spread(noisy, x0, 80), got = spread(tn, x0, 80);
+            std::printf("    grain at %d: %.5f, matched %.5f\n", x0, want, got);
+            CHECK(want > 1e-3 && std::fabs(got - want) < 0.3 * want);
+        }
+        CHECK(spread(render(*c, "NoGrain"), 80, 80) < 1e-4);
+        CHECK(px(render(*c, "ToNoisy", 2), 90, 90, "G") != px(tn, 90, 90, "G"));  // new on every frame
+        // the same pixels whatever part is asked for (nothing at the tiles' edges)
+        {
+            auto c2 = comp(nodes, W, H);
+            Engine e;
+            auto part = e.renderRegion(c2->find("ToBoth"), 1, Box(250, 200, 270, 300));
+            auto all = render(*c, "ToBoth");
+            for (int y = 200; y < 300; y += 7)
+                for (int x = 250; x < 270; ++x) CHECK(px(part, x, y, "R") == px(all, x, y, "R"));
+        }
+        if (gpu::available()) {
+            for (const char* n : {"ToSoft", "ToSharp", "ToNoisy", "ToBoth"}) {
+                gpu::setRoute(gpu::RouteMode::Cpu);
+                auto h = render(*comp(nodes, W, H), n);
+                gpu::setRoute(gpu::RouteMode::Gpu);
+                const auto jobs = gpu::routedGpuJobs("AutoMatch");
+                auto g = render(*comp(nodes, W, H), n);
+                CHECK(gpu::routedGpuJobs("AutoMatch") > jobs);
+                double worst = 0;
+                for (size_t i = 0; i < g->data.size(); ++i) worst = std::max(worst, (double)std::fabs(g->data[i] - h->data[i]));
+                std::printf("    %s: max |cpu - gpu| %.2g\n", n, worst);
+                CHECK(worst < 1e-4);
+            }
+        } else {
+            std::printf("    (no GPU: the GPU half skipped)\n");
+        }
+        gpu::setRoute(gpu::RouteMode::Auto);
     });
 
     test("filter extras: Median, DirBlur, Matrix, DropShadow, EdgeExtend, Inpaint, ZSlice, Laplacian", [] {
