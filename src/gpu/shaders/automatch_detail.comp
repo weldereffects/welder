@@ -1,0 +1,107 @@
+// AutoMatch's sharpness and grain (nodes/AutoMatchNode.cpp: detailCpu, the same maths in the same
+// order). Passes: 0 blur across, 1 blur down and soften / sharpen into the output (or a copy of it),
+// 2 the grain's white noise blurred across, 3 down, and added by brightness.
+#version 450
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer Src { float src[]; };  // the graded picture, with its surroundings
+layout(std430, set = 0, binding = 1) buffer Dst { float dst[]; };
+layout(std430, set = 0, binding = 2) buffer Tmp { float tmp[]; };           // 4 a pixel
+layout(std430, set = 0, binding = 3) readonly buffer Prm { float prm[]; };  // [0] blur, [19] grain weights, [28] mono, own, [30] grain RMS
+
+layout(push_constant) uniform P {
+    int pass, n;
+    int W, H;       // the output
+    int gW, gH;     // the source
+    int dx, dy;     // the output's corner in it
+    int r, g, b, a;
+    int blurR, grainR;
+    int x0, y0;     // the output's corner in the picture
+    uint seed;
+    float usm;
+    int sharp;
+} p;
+
+uint mixBits(uint h) {
+    h ^= h >> 16;
+    h *= 0x7feb352du;
+    h ^= h >> 15;
+    h *= 0x846ca68bu;
+    h ^= h >> 16;
+    return h;
+}
+vec4 white(int x, int y) {
+    vec4 v;
+    for (int c = 0; c < 4; ++c) {
+        uint h = mixBits(uint(x) * 0x9e3779b9u ^ mixBits(uint(y) * 0x85ebca6bu ^ mixBits(p.seed * 4u + uint(c))));
+        v[c] = (float((h & 255u) + ((h >> 8) & 255u) + ((h >> 16) & 255u) + (h >> 24)) - 510.0) * (1.0 / 147.8);
+    }
+    return v;
+}
+
+vec4 srcAt(int x, int y) {  // in the output's pixels; the edges carry on
+    int i = (clamp(y + p.dy, 0, p.gH - 1) * p.gW + clamp(x + p.dx, 0, p.gW - 1)) * p.n;
+    return vec4(src[i + p.r], src[i + p.g], src[i + p.b], p.a >= 0 ? src[i + p.a] : 1.0);
+}
+vec4 tmpAt(int x, int y) {
+    int i = (y * p.W + x) * 4;
+    return vec4(tmp[i], tmp[i + 1], tmp[i + 2], tmp[i + 3]);
+}
+void putTmp(int x, int y, vec4 v) {
+    int i = (y * p.W + x) * 4;
+    for (int c = 0; c < 4; ++c) tmp[i + c] = v[c];
+}
+
+void main() {
+    const int x = int(gl_GlobalInvocationID.x), y = int(gl_GlobalInvocationID.y);
+    const int rows = p.pass == 0 ? p.H + 2 * p.blurR : p.pass == 2 ? p.H + 2 * p.grainR : p.H;
+    if (x >= p.W || y >= rows) return;
+    vec4 v = vec4(0.0);
+    if (p.pass == 0) {
+        for (int i = -p.blurR; i <= p.blurR; ++i) v += prm[abs(i)] * srcAt(x + i, y - p.blurR);
+        putTmp(x, y, v);
+        return;
+    }
+    if (p.pass == 2) {
+        for (int i = -p.grainR; i <= p.grainR; ++i) v += prm[19 + abs(i)] * white(p.x0 + x + i, p.y0 + y - p.grainR);
+        putTmp(x, y, v);
+        return;
+    }
+    const int o = (y * p.W + x) * p.n;
+    if (p.pass == 1) {
+        const int s = ((y + p.dy) * p.gW + x + p.dx) * p.n;
+        for (int c = 0; c < p.n; ++c) dst[o + c] = src[s + c];
+        if (p.sharp == 0) return;
+        for (int i = -p.blurR; i <= p.blurR; ++i) v += prm[abs(i)] * tmpAt(x, y + i + p.blurR);
+        if (p.usm > 0.0) {
+            vec4 c = srcAt(x, y);
+            float k = v.w > 1e-4 ? c.w / v.w : 0.0;
+            if (k > 0.0) {
+                vec3 q = c.xyz + p.usm * (c.xyz - v.xyz * k);
+                for (int i = 0; i < 3; ++i)
+                    if (q[i] < 0.0 && c[i] >= 0.0) q[i] = 0.0;
+                dst[o + p.r] = q.x;
+                dst[o + p.g] = q.y;
+                dst[o + p.b] = q.z;
+            }
+        } else {
+            dst[o + p.r] = v.x;
+            dst[o + p.g] = v.y;
+            dst[o + p.b] = v.z;
+            if (p.a >= 0) dst[o + p.a] = v.w;
+        }
+        return;
+    }
+    const float al = p.a >= 0 ? dst[o + p.a] : 1.0;
+    if (!(al > 1e-4)) return;
+    for (int i = -p.grainR; i <= p.grainR; ++i) v += prm[19 + abs(i)] * tmpAt(x, y + i + p.grainR);
+    vec3 c = vec3(dst[o + p.r], dst[o + p.g], dst[o + p.b]);
+    const float L = (0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z) / al;
+    const float u = clamp(log2(max(L, 1.0 / 65536.0)) + 9.0, 0.0, 11.0);
+    const int k = min(int(u), 10);
+    const float f = u - float(k);
+    for (int i = 0; i < 3; ++i) c[i] += mix(prm[30 + k * 3 + i], prm[33 + k * 3 + i], f) * (prm[28] * v.w + prm[29] * v[i]) * al;
+    dst[o + p.r] = c.x;
+    dst[o + p.g] = c.y;
+    dst[o + p.b] = c.z;
+}

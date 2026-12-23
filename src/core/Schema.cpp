@@ -1665,6 +1665,40 @@ std::vector<NodeDef> build() {
         d.push_back({"ColorTransfer", "Color", colorMask(ct),
                      "Transfers Target's colour statistics (mean and spread in a perceptual space) onto Source."});
     }
+    {
+        std::vector<KnobDef> k = {
+            C("direction", "direction", "match A to B", {"match A to B", "match B to A"}),
+            C("mode", "match", "one grade", {"one grade", "shadows, mids, highlights"}),
+            Div("how much of the match"),
+            F("exposure", "exposure", 1, 0, 1, "1 matches the brightness, 0 leaves it"),
+            F("contrast", "contrast", 1, 0, 1, "1 matches the spread from shadows to highlights, 0 leaves it"),
+            F("colour", "colour", 1, 0, 1, "1 matches the colour cast (white balance), 0 leaves it"),
+            F("saturation", "saturation", 1, 0, 1, "1 matches the saturation, 0 leaves it"),
+            F("blacks", "blacks", 1, 0, 1, "1 matches the black level (haze, lifted blacks), 0 leaves it"),
+            F("sharpness", "sharpness", 1, 0, 1, "1 softens or sharpens until the edges are as wide as the other's, 0 leaves them"),
+            F("grain", "grain", 1, 0, 1, "1 adds grain like the other's (strength by brightness, size, colour), 0 adds none. Grain is never taken out"),
+            Field(I("seed", "grain seed", 0, 0, 100000), 70),
+            InfoRow("automatch", ""), InfoRow("automatch_colour", ""), InfoRow("automatch_detail", ""),
+            Div("what is measured"),
+            C("analyse", "analyse", "one frame", {"one frame", "whole shot", "every frame"}),
+            When(Field(I("frame_a", "frame of A", 1, -100000, 100000), 70), "analyse=one frame"),
+            When(Same(Field(I("frame_b", "frame of B", 1, -100000, 100000), 70)), "analyse=one frame"),
+            When(Btn("automatch_here", "use the current frame"), "analyse=one frame"),
+            B("use_alpha", "leave out transparent areas", true),
+            B("use_area_a", "only an area of A", false),
+            When(KnobDef{"area_a", "area of A", Knob::Box, "$inner", 0, 4096, {}, "Only this part of A is measured (all of it is graded)"}, "use_area_a=true"),
+            B("use_area_b", "only an area of B", false),
+            When(KnobDef{"area_b", "area of B", Knob::Box, "$inner", 0, 4096, {}, "Only this part of B is measured (all of it is graded)"}, "use_area_b=true")};
+        for (auto& x : k) {
+            if (x.name == "mode") x.tip = "One grade for the whole picture, or also matched tone by tone (a stronger match, for shots with split tones)";
+            if (x.name == "analyse") x.tip = "One frame gives a steady grade; whole shot measures 7 frames spread over each clip; every frame follows changing light (and can flicker)";
+            if (x.name == "frame_a" || x.name == "frame_b") x.def = "$first";
+            if (x.name == "use_alpha") x.tip = "The alpha says what is measured, and the picture is taken as premultiplied by it";
+        }
+        d.push_back({"AutoMatch", "Color", withMask(k),
+                     "Grades A to look like B, or B to look like A: exposure, contrast, colour, saturation, black level, "
+                     "sharpness and grain, found automatically. Works on linear pictures; the sliders say how much of each is applied."});
+    }
     d.push_back({"MatchMin", "Color",
                  colorMask({Ch("channels", "channels", "rgb"), C("mode", "mode", "offset", {"offset", "scale"}), Col("target", "target", 0, -1, 1),
                             B("per_frame", "analyse every frame", true),
@@ -2874,7 +2908,7 @@ const std::vector<SectionDef>& sectionDefs() {
         {"Color", "Basic", {"Grade", "ColorCorrect", "Exposure", "Saturation", "Gamma", "Multiply", "Add", "Invert", "Clamp", "Expression"}},
         {"Color", "Hue & Tone", {"HueShift", "HueCorrect", "HSVTool", "GradientMap", "MultiTone", "Posterize", "ColorLookup", "ColorMatrix", "CrossTalk"}},
         {"Color", "Contrast & Range", {"SoftClip", "Toe", "RollOffContrast", "HighlightSuppress", "DeHaze", "HistEQ"}},
-        {"Color", "Matching", {"MatchGrade", "ColorTransfer", "MatchMin"}},
+        {"Color", "Matching", {"AutoMatch", "MatchGrade", "ColorTransfer", "MatchMin"}},
         {"Color", "Colour Management", {"OCIOColorSpace", "OCIODisplay", "OCIOLookTransform", "OCIOFileTransform", "OCIOCDLTransform", "OCIOLogConvert", "Log2Lin", "PLogLin"}},
         {"Color", "Analysis", {"Histogram", "ClipTest", "CMSTestPattern"}},
 

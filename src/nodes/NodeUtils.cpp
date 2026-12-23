@@ -398,6 +398,7 @@ std::optional<std::pair<double, double>> nodeFrameRange(Node* n) {
                                                                   : (x->inputs.empty() ? nullptr : x->inputs[0]);
             return rec(from);
         }
+        if (x->type == "AutoMatch") return rec(x->input((size_t)x->mainInput()));  // the other input is only measured
         for (int i = 0; i < (int)x->inputs.size(); ++i) {
             if (x->inputLabel(i) == "mask") continue;
             auto ri = rec(x->inputs[i]);

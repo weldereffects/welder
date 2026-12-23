@@ -293,7 +293,7 @@ void Engine::clearMemo() {
 
 Box Engine::dod(Node* n, double frame) {
     if (!n) return Box();
-    if (n->bypassed(frame)) return n->input(0) ? dod(n->input(0), frame) : Box();
+    if (n->bypassed(frame)) return n->input((size_t)n->mainInput()) ? dod(n->input((size_t)n->mainInput()), frame) : Box();
     Node* to = nullptr;
     if (n->redirect(*this, frame, to)) return to ? dod(to, frame) : Box();
     EngineScope scope(this);
@@ -313,7 +313,7 @@ Box Engine::dod(Node* n, double frame) {
 
 ChannelSet Engine::channels(Node* n, double frame) {
     if (!n) return rgbaChannels();
-    if (n->bypassed(frame)) return n->input(0) ? channels(n->input(0), frame) : rgbaChannels();
+    if (n->bypassed(frame)) return n->input((size_t)n->mainInput()) ? channels(n->input((size_t)n->mainInput()), frame) : rgbaChannels();
     Node* to = nullptr;
     if (n->redirect(*this, frame, to)) return to ? channels(to, frame) : rgbaChannels();
     uint64_t g0 = 0;
@@ -414,7 +414,7 @@ thread_local double t_upCost = 0;
 int Engine::tileFor(Node* n, double frame) {
     // a disabled node hands over its input: asked in its input's tiles, the request goes straight
     // through to that input's cached tiles (and frames on the GPU stay there)
-    for (int hops = 0; n && hops < 64 && n->bypassed(frame); ++hops) n = n->input(0);
+    for (int hops = 0; n && hops < 64 && n->bypassed(frame); ++hops) n = n->input((size_t)n->mainInput());
     const int g = gpu::tileSize();
     if (!n || !n->gpuTileCandidate() || g <= tile_) return tile_;
     const int big = (g + tile_ - 1) / tile_ * tile_;  // whole small tiles, so the grids line up
@@ -425,8 +425,8 @@ int Engine::tileFor(Node* n, double frame) {
         const int st = n->gpuTileState.load(std::memory_order_relaxed);
         if (st == 2) return big;
         if (st == 3 || !gpu::residentEnabled()) return tile_;
-        Node* in = n->input(0);
-        for (int hops = 0; in && hops < 64 && in->bypassed(frame); ++hops) in = in->input(0);
+        Node* in = n->input((size_t)n->mainInput());
+        for (int hops = 0; in && hops < 64 && in->bypassed(frame); ++hops) in = in->input((size_t)in->mainInput());
         if (!in || !in->gpuTileCandidate()) return tile_;
         n = in;
     }
@@ -644,7 +644,7 @@ ImagePtr Engine::request(Node* n, double frame, const Box& box) {
     if (cancel_) throw RenderCancelled();
     if (!n) return std::make_shared<Image>(box, rgbaChannels());
     if (n->bypassed(frame)) {  // a disabled node passes its main input through (sources give black)
-        Node* in = n->input(0);
+        Node* in = n->input((size_t)n->mainInput());
         if (!in) return std::make_shared<Image>(box, rgbaChannels());
         t_allowResident = allowResident;
         return request(in, frame, box);
@@ -856,7 +856,7 @@ ImagePtr Engine::renderRegion(Node* n, double frame, const Box& box) {
 Node* Engine::deepTarget(Node* n, double& frame) {
     for (int guard = 0; n && guard < 10000; ++guard) {
         if (n->bypassed(frame)) {
-            n = n->input(0);
+            n = n->input((size_t)n->mainInput());
             continue;
         }
         Node* to = nullptr;

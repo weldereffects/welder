@@ -143,6 +143,7 @@ add_library(strata_core STATIC
   src/nodes/TextRender.cpp
   src/nodes/KeyerNodes.cpp
   src/nodes/GrainNodes.cpp
+  src/nodes/AutoMatchNode.cpp
   src/nodes/StylizeNodes.cpp
   src/nodes/RestoreNodes.cpp
   src/nodes/FlowNodes.cpp

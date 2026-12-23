@@ -113,6 +113,10 @@ public:
         return in ? in->metadata(inputTime(0, frame)) : json();
     }
 
+    // The input the node works on, and the one a disabled node passes through (input 0; AutoMatch's
+    // is a choice).
+    virtual int mainInput() const { return 0; }
+
     // Number of inputs the editor should offer (connected or not).
     virtual int maxInputs() const { return 1; }
     // Label for input i in the editor ("B", "A", "mask", "Source", ...).
@@ -219,11 +223,11 @@ public:
         if (redirect(0, to) && to) r.push_back(to);
         return r;
     }
-    // Disabled nodes (the "disable" param, D in the node graph) pass input 0
+    // Disabled nodes (the "disable" param, D in the node graph) pass their main input
     // through. Write nodes keep their own meaning: a disabled Write is skipped.
     bool disabled() const { return type != "Write" && params.flag("disable", false); }
     // Disabled, or outside its lifetime (the classic Node tab: useLifetime,
-    // lifetimeStart, lifetimeEnd): the node passes input 0 through.
+    // lifetimeStart, lifetimeEnd): the node passes its main input through.
     bool bypassed(double frame) const {
         if (disabled()) return true;
         if (!params.flag("useLifetime", false)) return false;
