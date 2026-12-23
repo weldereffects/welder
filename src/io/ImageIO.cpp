@@ -1,4 +1,5 @@
 #include "../core/Crash.h"
+#include "../core/Parallel.h"
 #include "ImageIO.h"
 #include "PsdIO.h"
 
@@ -94,27 +95,30 @@ ExrFile fromRaster(const raster::Raster& r, const ReadOptions& o) {
     Image& img = *out.image;
     int oc = img.nch();
     bool convert = !r.isFloat && !o.raw;
-    for (int y = 0; y < h; ++y) {
-        float* row = img.row(h - 1 - y);  // files are stored top row first
-        for (int x = 0; x < w; ++x) {
-            const float* s = r.at(x, y);
-            float rr, g, b, a = 1.0f;
-            if (n <= 2) rr = g = b = s[0];
-            else { rr = s[0]; g = s[1]; b = s[2]; }
-            if (n == 2) a = s[1];
-            if (n == 4) a = s[3];
-            if (convert && !o.decode) { rr = srgbToLinear(rr); g = srgbToLinear(g); b = srgbToLinear(b); }
-            float* p = row + x * oc;
-            p[0] = rr; p[1] = g; p[2] = b;
-            if (hasAlpha) p[3] = a;
-        }
-        if (convert && o.decode) o.decode(row, w, oc);
-        if (hasAlpha)  // Welder works premultiplied
+    // rows on every core: this took twice as long as decoding a 4K movie frame did (#235)
+    parallelFor(h, 16, [&](long y0, long y1) {
+        for (int y = (int)y0; y < (int)y1; ++y) {
+            float* row = img.row(h - 1 - y);  // files are stored top row first
             for (int x = 0; x < w; ++x) {
+                const float* s = r.at(x, y);
+                float rr, g, b, a = 1.0f;
+                if (n <= 2) rr = g = b = s[0];
+                else { rr = s[0]; g = s[1]; b = s[2]; }
+                if (n == 2) a = s[1];
+                if (n == 4) a = s[3];
+                if (convert && !o.decode) { rr = srgbToLinear(rr); g = srgbToLinear(g); b = srgbToLinear(b); }
                 float* p = row + x * oc;
-                p[0] *= p[3]; p[1] *= p[3]; p[2] *= p[3];
+                p[0] = rr; p[1] = g; p[2] = b;
+                if (hasAlpha) p[3] = a;
             }
-    }
+            if (convert && o.decode) o.decode(row, w, oc);
+            if (hasAlpha)  // Welder works premultiplied
+                for (int x = 0; x < w; ++x) {
+                    float* p = row + x * oc;
+                    p[0] *= p[3]; p[1] *= p[3]; p[2] *= p[3];
+                }
+        }
+    });
     return out;
 }
 
@@ -225,27 +229,30 @@ raster::Raster toRaster(const Image& src, const Format& fmt, const WriteOptions&
     raster::Raster r;
     r.w = W; r.h = H; r.n = alpha ? 4 : 3;
     r.px.resize((size_t)W * H * r.n);
-    std::vector<float> line((size_t)W * 4);
-    for (int y = 0; y < H; ++y) {
-        const float* row = full.row(H - 1 - y);
-        for (int x = 0; x < W; ++x) {
-            const float* px = row + x * full.nch();
-            float rr = ri >= 0 ? px[ri] : 0, g = gi >= 0 ? px[gi] : 0, b = bi >= 0 ? px[bi] : 0;
-            float a = ai >= 0 ? px[ai] : 1.0f;
-            if (alpha && a > 0.0f) { rr /= a; g /= a; b /= a; }  // files store straight alpha
-            float* l = &line[(size_t)x * 4];
-            l[0] = rr; l[1] = g; l[2] = b; l[3] = a;
+    // rows on every core: a colour transform (or the HDR curves) over a 4K frame takes one core seconds (#235)
+    parallelFor(H, 16, [&](long y0, long y1) {
+        std::vector<float> line((size_t)W * 4);
+        for (int y = (int)y0; y < (int)y1; ++y) {
+            const float* row = full.row(H - 1 - y);
+            for (int x = 0; x < W; ++x) {
+                const float* px = row + x * full.nch();
+                float rr = ri >= 0 ? px[ri] : 0, g = gi >= 0 ? px[gi] : 0, b = bi >= 0 ? px[bi] : 0;
+                float a = ai >= 0 ? px[ai] : 1.0f;
+                if (alpha && a > 0.0f) { rr /= a; g /= a; b /= a; }  // files store straight alpha
+                float* l = &line[(size_t)x * 4];
+                l[0] = rr; l[1] = g; l[2] = b; l[3] = a;
+            }
+            if (encode && !o.raw) {
+                if (o.encode) o.encode(line.data(), W, 4);
+                else
+                    for (int x = 0; x < W; ++x)
+                        for (int k = 0; k < 3; ++k) line[(size_t)x * 4 + k] = linearToSrgb(line[(size_t)x * 4 + k]);
+            }
+            float* d = r.at(0, y);
+            for (int x = 0; x < W; ++x)
+                for (int c = 0; c < r.n; ++c) d[(size_t)x * r.n + c] = line[(size_t)x * 4 + c];
         }
-        if (encode && !o.raw) {
-            if (o.encode) o.encode(line.data(), W, 4);
-            else
-                for (int x = 0; x < W; ++x)
-                    for (int k = 0; k < 3; ++k) line[(size_t)x * 4 + k] = linearToSrgb(line[(size_t)x * 4 + k]);
-        }
-        float* d = r.at(0, y);
-        for (int x = 0; x < W; ++x)
-            for (int c = 0; c < r.n; ++c) d[(size_t)x * r.n + c] = line[(size_t)x * 4 + c];
-    }
+    });
     return r;
 }
 

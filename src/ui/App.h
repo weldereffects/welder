@@ -56,6 +56,7 @@ struct ViewResult {
     double ms = 0;
     bool fromDisk = false;  // read back from the disk cache
     uint64_t serial = 0;    // increments with each finished render
+    uint64_t edits = 0;     // it has every edit up to this one (App::editGeneration)
     uint64_t content = 0;   // what it shows (the node and all upstream, B, the project): see App::viewStamp
     bool whole = false;     // all of the image is in `image` (the region asked for didn't crop it)
     // Playback (#210): a cached frame's pixels aren't converted to floats on every tick, since the
@@ -289,6 +290,9 @@ public:
     bool curvedPipes = false;     // the setting: node graph pipes drawn as smooth curves (wins over right-angle pipes)
     bool pipeChannels = false;    // the setting: each pipe names the channels flowing down it (rgba, rgb+depth...)
     int rotoShowPoints = 0;       // the setting: roto points shown on the selected / current / hovered shapes (0) or on all (1)
+    // The viewer is drawing the last edits itself (paint strokes waiting for their render): no quick
+    // low-res pass first, which would only put a blocky picture under them for a moment (#235).
+    std::atomic<bool> editsPreviewed{false};
     bool autoProxy = true;        // the setting: quick low-res previews of slow renders while you work (viewer toolbar, #126)
     std::string up3d = "y";      // 3D viewer up axis: "y" or "z" (the viewer's own views; the scene is unchanged)
     std::string nav3d = "maya";  // 3D viewer mouse: "maya" (Alt + buttons; middle pans) or "blender" (middle orbits, Shift pans, Ctrl zooms)

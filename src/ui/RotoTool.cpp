@@ -1417,7 +1417,7 @@ void updatePaintSource(App& app, UiState& ui, const Box& region, double scale) {
     if (!n || !paintNode(n) || region.empty() || scale <= 0) return;
     // the newest stroke waiting for its render, else what the next stroke takes
     json s;
-    if (!r.pendingStrokes.empty()) s = r.pendingStrokes.back();
+    if (!r.pendingStrokes.empty()) s = r.pendingStrokes.back().stroke;
     else if (r.tool == Tool::Clone || r.tool == Tool::Reveal) s = newStrokeJson(r, json::array(), app.frame, false);
     else return;
     const std::string want = paintSourceOf(s, app.frame);
@@ -1487,6 +1487,8 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
     if (!n) {
         r.drawing = false;
         r.drag = Drag::None;
+        r.pendingStrokes.clear();
+        app.editsPreviewed = false;
         return;
     }
     if (r.node != n->name) {  // another roto took over
@@ -1883,14 +1885,23 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
     }
     // the stroke being painted, live; then, once let go, until the viewer's render has it
     if (!r.pendingStrokes.empty()) {
-        const ViewResult& res = app.result();
-        const bool landed = res.serial != r.pendingSerial && !app.rendering() && !app.editsPending();
-        if (landed && std::getenv("STRATA_DEBUG_PAINT"))  // how long a let-go stroke took to land in the viewer
-            std::fprintf(stderr, "PAINT landed after %.0f ms (render %.0f ms)\n", (ImGui::GetTime() - r.pendingT) * 1000.0, res.ms);
-        if (landed || ImGui::GetTime() - r.pendingT > 60.0) r.pendingStrokes.clear();
-        else
-            for (const json& s : r.pendingStrokes) drawStrokePreview(dl, xf, ui, s);
+        const ViewResult& res = ui.viewer.res;  // (the picture drawn under this overlay, not one that finished since)
+        const double now = ImGui::GetTime();
+        static const bool debug = std::getenv("STRATA_DEBUG_PAINT") != nullptr;
+        for (auto it = r.pendingStrokes.begin(); it != r.pendingStrokes.end();) {
+            if (!it->edits && !app.editsPending()) it->edits = app.editGeneration();
+            const bool landed = it->edits && res.edits >= it->edits && res.scale >= ui.viewer.reqScale - 1e-9;
+            if (landed && debug)  // how long a let-go stroke took to land in the viewer
+                std::fprintf(stderr, "PAINT landed after %.0f ms (render %.0f ms, scale %g)\n", (now - it->t) * 1000.0, res.ms, res.scale);
+            if (landed || now - it->t > 60.0) {
+                it = r.pendingStrokes.erase(it);
+                continue;
+            }
+            drawStrokePreview(dl, xf, ui, it->stroke);
+            ++it;
+        }
     }
+    app.editsPreviewed = !r.pendingStrokes.empty();
     if (r.drag == Drag::Paint && !r.strokePts.empty()) drawStrokePreview(dl, xf, ui, newStrokeJson(r, items, frame, false));
 
     // ---- mouse press
@@ -2559,10 +2570,9 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
             }
         } else if (r.drag == Drag::Paint && !r.strokePts.empty()) {
             json s = newStrokeJson(r, items, frame);
-            r.pendingStrokes.push_back(s);  // (shown until the render has it)
+            r.pendingStrokes.push_back({s, ImGui::GetTime(), 0});  // (shown until the render has it)
+            app.editsPreviewed = true;
             if (r.pendingStrokes.size() > 64) r.pendingStrokes.erase(r.pendingStrokes.begin());
-            r.pendingSerial = app.result().serial;
-            r.pendingT = ImGui::GetTime();
             // tracked paint: into the layer that follows the track, in its space (so it moves with it)
             json newLayer;
             Node* tracker = r.paintTrack.empty() ? nullptr : app.node(r.paintTrack);

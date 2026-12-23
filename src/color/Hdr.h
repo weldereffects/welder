@@ -3,7 +3,10 @@
 #pragma once
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <cstdint>
+#include <vector>
 
 namespace strata::color {
 
@@ -16,6 +19,32 @@ inline double pqEncode(double nits) {
     constexpr double m1 = 2610.0 / 16384, m2 = 2523.0 / 4096 * 128, c1 = 3424.0 / 4096, c2 = 2413.0 / 4096 * 32, c3 = 2392.0 / 4096 * 32;
     const double y = std::pow(std::clamp(nits / 10000, 0.0, 1.0), m1);
     return std::pow((c1 + c2 * y) / (1 + c3 * y), m2);
+}
+
+// The same from a table, for whole frames: two powers a sample made a 4K frame take one core over a
+// second (#235). 1024 steps an octave, straight lines between them: within 1e-6 of pqEncode, a
+// fifteenth of a 16-bit step.
+class PqTable {
+public:
+    PqTable() : v_((size_t)kOctaves * kSteps + 1) {
+        for (size_t i = 0; i < v_.size(); ++i) v_[i] = pqEncode(10000.0 * std::bit_cast<float>(kFirst + ((uint32_t)i << kShift)));
+    }
+    double operator()(double nits) const {
+        const uint32_t b = std::bit_cast<uint32_t>((float)(nits / 10000));
+        if (b < kFirst || b >= kOne) return pqEncode(nits);  // (next to black, 10000 nits)
+        const uint32_t i = (b - kFirst) >> kShift;
+        const double t = (double)(b & ((1u << kShift) - 1)) / (1u << kShift);
+        return v_[i] + (v_[i + 1] - v_[i]) * t;
+    }
+
+private:
+    static constexpr int kOctaves = 32, kSteps = 1024, kShift = 13;
+    static constexpr uint32_t kOne = 0x3f800000u, kFirst = kOne - ((uint32_t)kOctaves << 23);
+    std::vector<double> v_;
+};
+inline const PqTable& pqTable() {
+    static const PqTable t;
+    return t;
 }
 
 // scene light 0..1 -> HLG signal 0..1 (the BT.2100 OETF)
@@ -32,6 +61,7 @@ inline double hlgEncode(double e) {
 inline void encodeHdr(Hdr h, double white, double peak, float* rgb, long n, int stride) {
     if (h == Hdr::HLG) peak = kHlgPeakNits;
     peak = std::clamp(peak, 1.0, 10000.0);
+    const PqTable& pq = pqTable();
     for (long i = 0; i < n; ++i) {
         float* p = rgb + i * stride;
         const double r = p[0], g = p[1], b = p[2];
@@ -47,7 +77,7 @@ inline void encodeHdr(Hdr h, double white, double peak, float* rgb, long n, int 
             const double k = y > 0 ? std::pow(y, 1 / 1.2 - 1) / peak : 0;
             for (int c = 0; c < 3; ++c) p[c] = (float)hlgEncode(nits[c] * k);
         } else {
-            for (int c = 0; c < 3; ++c) p[c] = (float)pqEncode(nits[c]);
+            for (int c = 0; c < 3; ++c) p[c] = (float)pq(nits[c]);
         }
     }
 }

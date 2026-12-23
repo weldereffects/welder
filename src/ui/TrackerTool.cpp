@@ -1131,6 +1131,7 @@ bool trackerHotkeys(App& app, UiState& ui) {
 // =================================================================== the Tracker tab
 
 void drawTrackerPanel(App& app, UiState& ui, Node* n) {
+    const PanelToolState own(app, n, ui.tracker);
     TrackerState& st = ui.tracker;
     const std::string name = n->name;
     const json& tracks = tracksOf(n);

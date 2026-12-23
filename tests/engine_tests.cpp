@@ -4850,10 +4850,112 @@ int main(int argc, char** argv) {
             shapes.push_back(s);
             rp->params.data["shapes"] = shapes;
             rp->paramsChanged();
+            Engine::graphChanged();
             ms();
             rr();
             std::printf("  + one %s stroke: %.0f ms\n", tool, ms());
         }
+    });
+
+    // `n` shapes of every kind over a w x h frame: soft, grown, blurred, per-point feathered, open,
+    // in a layer, inverted and multiplied ones among them (`plain`: only the ordinary kinds).
+    auto someShapes = [](int n, double w, double h, bool plain) {
+        json shapes = json::array({{{"kind", "layer"}, {"name", "L"}, {"transform", {{"translate", {w * 0.01, 5}}, {"rotate", 3}}}}});
+        unsigned st = 5;
+        auto rnd = [&](double lo, double hi) { st = st * 1664525u + 1013904223u; return lo + (hi - lo) * ((st >> 8) / double(1 << 24)); };
+        for (int i = 0; i < n; ++i) {
+            const double cx = rnd(0.1, 0.9) * w, cy = rnd(0.1, 0.9) * h, r = rnd(0.03, 0.12) * h;
+            roto::Pts p = roto::ellipse(cx, cy, r * 1.4, r);
+            json s = {{"name", "S" + std::to_string(i)}, {"color", {rnd(0, 1), rnd(0, 1), rnd(0, 1), 1}}, {"opacity", rnd(0.4, 1)}};
+            const int kind = i % 10;
+            if (kind == 1) s["feather"] = r * 0.4;
+            if (kind == 2) s["feather"] = -r * 0.3;
+            if (kind == 3) s["grow"] = 6, s["blur"] = 8;
+            if (kind == 4) p[0].fx = r * 0.5, p[1].fy = r * 0.4;
+            if (kind == 5) s["closed"] = false, s["width"] = 14, s["feather"] = 5;
+            if (kind == 6) s["parent"] = "L";
+            if (i == 1 && !plain) s["blend"] = "multiply";  // (black wherever it isn't: only the ones after it show)
+            if (kind == 7 && !plain) s["blend"] = i < 10 ? "max" : "difference";
+            if (kind == 8 && !plain) s["invert"] = true, s["opacity"] = 0.15;
+            if (kind == 9) s["kind"] = "bspline";
+            s["points"] = roto::ptsJson(p);
+            shapes.push_back(s);
+        }
+        return shapes;
+    };
+
+    if (std::getenv("STRATA_BENCH_PAINT")) test("bench: moving one of many shapes on a 4K plate (#235)", [&] {
+        for (const char* type : {"RotoPaint", "Roto"})
+            for (int n : {1, 10, 50}) {
+                json shapes = someShapes(n, 3840, 2160, true);
+                auto c = comp(json::array({
+                    {{"name", "P"}, {"type", "TestPattern"}},
+                    {{"name", "RP"}, {"type", type}, {"inputs", {"P"}}, {"params", {{"shapes", shapes}}}},
+                }), 3840, 2160);
+                Engine eng;
+                Node* rp = c->find("RP");
+                auto timed = [&] {
+                    const auto t0 = std::chrono::steady_clock::now();
+                    eng.renderRegion(rp, 1, rp->format(eng, 1).box());
+                    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                };
+                const double first = timed();
+                double sum = 0;
+                for (int k = 1; k <= 4; ++k) {
+                    shapes[1]["points"][0][0] = shapes[1]["points"][0][0].get<double>() + 3;
+                    rp->params.data["shapes"] = shapes;
+                    rp->paramsChanged();
+                    Engine::graphChanged();
+                    sum += timed();
+                }
+                std::printf("  %s, %d shapes: first %.0f ms, each move %.0f ms\n", type, n, first, sum / 4);
+            }
+    });
+
+    test("roto: shapes drawn only where they reach, and kept where an edit doesn't, look the same (#235)", [&] {
+        // a kept-tile render after each edit against a new engine and node drawing it all
+        for (const char* type : {"RotoPaint", "Roto"})
+            for (int blur : {0, 3}) {
+                json shapes = someShapes(20, 700, 520, false);
+                shapes.push_back({{"name", "K"}, {"kind", "stroke"}, {"tool", "paint"}, {"size", 30}, {"color", {1, 0, 0, 1}}, {"points", {{100, 100, 1}, {500, 300, 1}}}});
+                if (std::string(type) == "RotoPaint")
+                    shapes.push_back({{"name", "B"}, {"kind", "stroke"}, {"tool", "blur"}, {"size", 60}, {"points", {{250, 250, 1}, {500, 260, 1}}}});
+                shapes.push_back(someShapes(2, 700, 520, true)[2]);
+                if (blur) {  // (moving, or motion blur has nothing to do)
+                    shapes[12]["transform"] = {{"translate", {{{"keys", {{0, 0}, {2, 90}}}, {"interp", "linear"}}, 0}}};
+                    shapes[0]["transform"]["rotate"] = {{"keys", {{0, 0}, {2, 8}}}, {"interp", "linear"}};
+                }
+                const json nodes = json::array({
+                    {{"name", "P"}, {"type", "TestPattern"}},
+                    {{"name", "RP"}, {"type", type}, {"inputs", {"P"}}, {"params", {{"shapes", shapes}, {"motionblur", blur}}}},
+                });
+                auto c = comp(nodes, 700, 520);
+                Engine eng;
+                Node* rp = c->find("RP");
+                const Box all(0, 0, 700, 520);
+                eng.renderRegion(rp, 1, all);
+                for (int edit = 0; edit < 7; ++edit) {
+                    if (edit == 0) shapes[13]["points"][0][0] = 420;
+                    if (edit == 1) shapes[14]["blur"] = 20;
+                    if (edit == 2) shapes[0]["transform"]["translate"] = {40, 20};
+                    if (edit == 3) shapes[8]["blend"] = "min";
+                    if (edit == 4) shapes.erase(3);
+                    if (edit == 5) std::swap(shapes[16], shapes[11]);
+                    if (edit == 6) shapes[15]["visible"] = false;
+                    rp->params.data["shapes"] = shapes;
+                    rp->paramsChanged();
+                    Engine::graphChanged();
+                    ImagePtr kept = eng.renderRegion(rp, 1, all);
+                    json fresh = nodes;
+                    fresh[1]["params"]["shapes"] = shapes;
+                    auto c2 = comp(fresh, 700, 520);
+                    Engine eng2;
+                    ImagePtr whole = eng2.renderRegion(c2->find("RP"), 1, all);
+                    CHECK(kept->data.size() == whole->data.size() && kept->data == whole->data);
+                    if (std::getenv("STRATA_ROTO_SUM")) std::printf("  %s mb %d edit %d: %016llx\n", type, blur, edit,
+                                                                    (unsigned long long)hashBytes(whole->data.data(), whole->data.size() * sizeof(float)));
+                }
+            }
     });
 
     test("rotopaint: a far clone doesn't pad every tile's input by its offset (#225)", [] {
@@ -4871,6 +4973,7 @@ int main(int argc, char** argv) {
         CHECK(rp->roi(eng, 0, tile, 1) == tile);  // (it fetches its own source area)
         rp->params.data["shapes"] = json::array({clone, blur});
         rp->paramsChanged();
+        Engine::graphChanged();
         const Box padded = rp->roi(eng, 0, tile, 1);
         CHECK(padded.width() > tile.width() && padded.width() < tile.width() + 100);  // a blur still reaches a little past
         auto img = render(*c, "RP"), q = render(*c, "Q");  // and the clone still lands: bg1's pixels from 2638 px away
@@ -4910,6 +5013,7 @@ int main(int argc, char** argv) {
                 shapes.push_back(s);
                 rp->params.data["shapes"] = shapes;
                 rp->paramsChanged();
+                Engine::graphChanged();
                 ms();
                 rr();
                 std::printf("  + clone from %s, %.0f px away: %.0f ms\n", src, far, ms());
@@ -7484,7 +7588,7 @@ Connections:  {
         auto mesh = geo::meshOf(pm, 10, 1.0);
         CHECK(mesh && mesh->triangles() > 20);
     });
-    test("Network drives: mapped drive letters to UNC paths", [] {
+    test("Network drives: mapped drive letters to UNC paths", [&] {
         auto saved = netpath::resolver();
         netpath::resolver() = [](char d) -> std::string {
             if (d == 'S' || d == 's') return "\\\\server\\share";
@@ -7527,6 +7631,22 @@ Connections:  {
             std::printf("  relative under the project: %s\n", rel.c_str());
             CHECK(rel.rfind("D:/shows/demo", 0) == 0);
             CHECK(absolutePath("\\\\Server\\Share\\x.weld") == "\\\\Server\\Share\\x.weld");
+        }
+        // a frame on a share keeps both leading slashes, and so finds the rest of its sequence (#235)
+        {
+            CHECK(framePatternOf("//Nas540/w/temp/newface_aux_a.259.jpg") == "//Nas540/w/temp/newface_aux_a.###.jpg");
+            auto dir = tmp / "share seq";
+            std::filesystem::remove_all(dir);
+            std::filesystem::create_directories(dir);
+            for (int f : {257, 258, 259}) std::ofstream(dir / ("a." + std::to_string(f) + ".jpg")) << "x";
+#ifndef _WIN32  // ("//tmp/..." is that folder here too)
+            CHECK(sequencePatternFor("/" + (dir / "a.258.jpg").string()) == "/" + (dir / "a.###.jpg").string());
+#else
+            CHECK(framePatternOf("\\\\Nas540\\w\\a.259.jpg") == "//Nas540/w/a.###.jpg");
+#endif
+            CHECK(netpath::keepUncRoot("\\\\srv\\w\\a", "\\srv\\w\\a") == "\\\\srv\\w\\a");
+            CHECK(netpath::keepUncRoot("/srv/w", "/srv/w") == "/srv/w");
+            CHECK(netpath::uncShareOf("\\\\Srv\\W\\a\\b") == "//srv/w" && netpath::uncShareOf("C:\\a").empty());
         }
     });
     test("Noise: alpha is the noise's luminance by default", [] {
@@ -8113,6 +8233,27 @@ Connections:  {
         std::printf("    a 64x64 tile reads %dx%d of the 4000x2000 input\n", r.width(), r.height());
         CHECK(r.width() < 200 && r.height() < 200);
     });
+    test("3D view: a model made from another scene's render shows alone (#235)", [] {
+        auto c = comp(json::array({
+            {{"name", "Cam"}, {"type", "Camera"}}, {{"name", "Cam2"}, {"type", "Camera"}},
+            {{"name", "A"}, {"type", "Cube"}}, {{"name", "Ra"}, {"type", "SceneRender"}, {"inputs", {nullptr, "A", "Cam"}}},
+            {{"name", "B"}, {"type", "Sphere"}, {"inputs", {"Ra"}}},
+            {{"name", "Rb"}, {"type", "SceneRender"}, {"inputs", {"Ra", "B", "Cam2"}}},
+            {{"name", "G"}, {"type", "Grade"}, {"inputs", {"Rb"}}},
+            {{"name", "Both"}, {"type", "Scene"}, {"inputs", {"A", "B"}}},
+        }));
+        auto names = [&](const char* viewed) {
+            std::string s;
+            for (auto& o : geo::viewerScene(*c, c->find(viewed), 1, nullptr).objects) s += o.node->name;
+            return s;
+        };
+        CHECK(names("A") == "A" && names("Ra") == "A");
+        CHECK(names("B") == "B" && names("Rb") == "B" && names("G") == "B");
+        const std::string both = names("Both");
+        CHECK(both == "AB" || both == "BA");
+        CHECK(geo::viewerScene(*c, c->find("Rb"), 1, nullptr).cameras.size() == 2);  // (cameras behind it still show)
+    });
+
     test("SceneRender: no seam where a sphere's texture wraps around (#125)", [] {
         // a flat grey texture on a sphere whose u = 0 / 1 seam faces the camera: every pixel on the
         // sphere is that grey (the seam blended with transparent texels outside the texture before)
@@ -9886,6 +10027,12 @@ Connections:  {
                 threw = std::string(e.what()).find("unknown video encoder") != std::string::npos;
             }
             CHECK(threw);
+        }
+        {  // the table whole frames go through, against the formula
+            double worst = 0;
+            for (double nits = 1e-9; nits <= 10000; nits *= 1.00037) worst = std::max(worst, std::fabs(color::pqTable()(nits) - color::pqEncode(nits)));
+            for (double nits : {0.0, 203.0, 1000.0, 9999.9999, 10000.0}) worst = std::max(worst, std::fabs(color::pqTable()(nits) - color::pqEncode(nits)));
+            CHECK(worst < 1e-6);
         }
         // HDR: the PQ and HLG curves at BT.2100 / BT.2408's published points ...
         {

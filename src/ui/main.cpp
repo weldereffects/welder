@@ -1657,6 +1657,15 @@ int main(int argc, char** argv) {
                         std::sscanf(arg.c_str(), "%f,%f,%f,%f", &drag[0], &drag[1], &drag[2], &drag[3]);
                         tio.AddMousePosEvent(drag[0], drag[1]);
                         dragging = true;
+                    } else if (what == "vdrag") {  // vdrag=x0,y0,x1,y1: a drag between two image pixels in the viewer
+                        std::sscanf(arg.c_str(), "%f,%f,%f,%f", &drag[0], &drag[1], &drag[2], &drag[3]);
+                        const ViewerState& vs = ui.viewer;
+                        for (int e = 0; e < 4; e += 2) {
+                            drag[e] = std::round(vs.screenCentre.x + (drag[e] - vs.pan.x) * vs.zoom);
+                            drag[e + 1] = std::round(vs.screenCentre.y - (drag[e + 1] - vs.pan.y) * vs.zoom);
+                        }
+                        tio.AddMousePosEvent(drag[0], drag[1]);
+                        dragging = true;
                     } else if (what == "type") {  // text typed into the focused field
                         tio.AddInputCharactersUTF8(arg.c_str());
                     } else if (what == "shapes") {  // a Roto's items: name kind closed points (and flags)
@@ -1690,6 +1699,15 @@ int main(int argc, char** argv) {
                         std::sscanf(arg.c_str(), "%f,%f", &dx, &dy);
                         ui.roto.cloneOffset = ImVec2(dx, dy);
                         ui.roto.cloneOffsetSet = true;
+                    } else if (what == "params") {  // a node's knobs, as saved
+                        if (Node* pn = app.node(arg)) std::printf("KEYS params %s: %s\n", arg.c_str(), pn->params.data.dump().c_str());
+                    } else if (what == "follow") {  // follow=Tracker1[:point]: the viewer's Follow menu
+                        const size_t c = arg.find(':');
+                        followInViewer(app, ui.viewer, arg.substr(0, c), c == std::string::npos ? "" : arg.substr(c + 1));
+                    } else if (what == "view") {  // where the viewer looks: its centre (image pixels) and zoom
+                        std::printf("KEYS view %.2f %.2f zoom %.3f frame %g\n", ui.viewer.pan.x, ui.viewer.pan.y, ui.viewer.zoom, app.frame);
+                    } else if (what == "wheel") {  // wheel=N: that many notches, where the mouse is
+                        tio.AddMouseWheelEvent(0, (float)std::atof(arg.c_str()));
                     } else if (what == "clonesource") {  // where new clones take their pixels: fg, bg or bg1
                         ui.roto.cloneSourceInput = arg;
                     } else if (what == "ptrack") {  // tracked paint: the Tracker new strokes follow
@@ -1877,7 +1895,7 @@ int main(int argc, char** argv) {
                         tio.AddMouseButtonEvent(0, false);
                         dragging = false;
                     }
-                } else if ((what == "drag" || what == "dragnode" || what == "hold") && dragging) {
+                } else if ((what == "drag" || what == "vdrag" || what == "dragnode" || what == "hold") && dragging) {
                     if (k == 2) tio.AddMouseButtonEvent(0, true);
                     else if (k > 2 && k < 10) {
                         const float u = (k - 2) / 7.0f;

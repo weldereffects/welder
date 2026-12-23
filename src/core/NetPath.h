@@ -46,4 +46,13 @@ std::vector<std::string> listShares(const std::string& server);
 // share's root ("\\NAS\d\", which stat() refuses) and for a server ("\\NAS", which has shares).
 bool isDirectory(const std::string& path);
 
+// std::filesystem with the MinGW runtime takes the first slash of "\\server\share" for a drive's root
+// and drops the other whenever it rebuilds a path (generic_string, lexically_normal), which leaves
+// "/server/share": a folder on the current drive (#235). These keep both.
+std::string genericPath(const std::string& path);  // '\' as '/' on Windows, nothing else changed
+// `rebuilt` (made from `path`) with the leading slash it lost put back.
+std::string keepUncRoot(const std::string& path, std::string rebuilt);
+// "//server/share" in lower case for a path on a share, "" for any other.
+std::string uncShareOf(const std::string& path);
+
 }  // namespace strata::netpath

@@ -1221,51 +1221,15 @@ public:
 
     Box dod(Engine& e, double frame) override {
         Box b = input(0) ? e.dod(input(0), frame) : Box();
-        const double sc = e.scale();
-        auto times = sampleTimes(frame);
         const auto fl = frameList(e, frame);
-        for (size_t idx = 0; idx < items().size(); ++idx) {
-            const json& s = items()[idx];
-            if (idx >= fl->shown.size() || !fl->shown[idx]) continue;
-            if (roto::isStroke(s)) {
-                if (fl->strokes[idx] && !fl->strokes[idx]->box.empty()) b = b.unite(fl->strokes[idx]->box);
-                continue;
+        for (size_t idx = 0; idx < fl->shown.size(); ++idx) {
+            if (!fl->shown[idx]) continue;
+            if (fl->strokes[idx]) {
+                if (!fl->strokes[idx]->box.empty()) b = b.unite(fl->strokes[idx]->box);
+            } else if (fl->shapes[idx]) {
+                if (fl->shapes[idx]->invert) b = b.unite(format(e, frame).box());
+                else if (!fl->shapes[idx]->bounds.empty()) b = b.unite(fl->shapes[idx]->bounds);
             }
-            const bool open = !s.value("closed", true);
-            if (s.value("invert", false)) {
-                b = b.unite(format(e, frame).box());
-                continue;
-            }
-            double x1 = 1e30, y1 = 1e30, x2 = -1e30, y2 = -1e30;
-            for (double t : times) {
-                Pts c = roto::curveAt(s, t, roto::parentTransformAt(items(), s, t));
-                for (auto& p : roto::flatten(c, !open, sc)) {
-                    x1 = std::min(x1, p.x);
-                    y1 = std::min(y1, p.y);
-                    x2 = std::max(x2, p.x);
-                    y2 = std::max(y2, p.y);
-                }
-                if (std::any_of(c.begin(), c.end(), [](const roto::Pt& p) { return p.feathered(); }))
-                    for (auto& p : roto::flatten(roto::featherCurve(c), !open, sc)) {  // the feather curve
-                        x1 = std::min(x1, p.x);
-                        y1 = std::min(y1, p.y);
-                        x2 = std::max(x2, p.x);
-                        y2 = std::max(y2, p.y);
-                    }
-            }
-            if (x1 > x2) continue;
-            double pad = (s.value("feather_on", true) ? std::max(0.0, params::evalScalar(s.value("feather", json(0.0)), frame, 0.0)) : 0.0) * sc + 2;
-            // grow and an outer / centred blur reach past the curve
-            const double grow = std::max(0.0, params::evalScalar(s.value("grow", json(0.0)), frame, 0.0));
-            const double blur = std::max(0.0, params::evalScalar(s.value("blur", json(0.0)), frame, 0.0));
-            pad += (grow + (roto::blurType(s.value("blur_type", std::string("centred"))) == roto::kBlurInner ? 0.0 : 2 * blur)) * sc;
-            if (open) {
-                double extra = 0;  // the widest / most feathered point
-                for (auto& p : roto::pointsAt(s, frame)) extra = std::max(extra, p.dw * 0.5 + std::max(0.0, p.df));
-                pad += (params::evalScalar(s.value("width", json(10.0)), frame, 10.0) * 0.5 + extra) * sc;
-            }
-            b = b.unite(Box((int)std::floor(x1 - pad), (int)std::floor(y1 - pad), (int)std::ceil(x2 + pad),
-                            (int)std::ceil(y2 + pad)));
         }
         return clipBox(e, frame, b, input(0) ? e.dod(input(0), frame) : Box());
     }
@@ -1289,21 +1253,11 @@ public:
     // sharpen, smear). Not clones: a clone fetches its own source area, from whichever input it takes it.
     // Padding every tile by the largest clone offset made one stroke cloned from 2600 px away fetch a
     // 5000-pixel square of the input for every tile of the frame: 12 s for a 4K frame (#225).
-    int bgPad(double frame, double sc) const {
-        double pad = 0;
-        const roto::Layers layers(items());
-        for (auto& s : items()) {
-            if (!roto::isStroke(s) || !roto::shown(layers, s, frame)) continue;
-            std::string tool = s.value("tool", std::string("paint"));
-            double size = s.value("size", 25.0);
-            if (tool == "blur" || tool == "sharpen" || tool == "smear") pad = std::max(pad, size * 0.5 + 2);
-        }
-        return (int)std::ceil(pad * sc);
-    }
+    int bgPad(Engine& e, double frame) const { return frameList(e, frame)->pad; }
 
     Box roi(Engine& e, int idx, const Box& req, double frame) override {
         if (idx == 0) {
-            int p = bgPad(frame, e.scale());
+            const int p = bgPad(e, frame);
             return p > 0 ? req.pad(p, p) : req;
         }
         return req;
@@ -1324,61 +1278,76 @@ public:
     }
 
     void render(RenderArgs& a, Image& out) override {
-        const double sc = a.engine.scale();
         const Box& R = a.region;
-        const int pad = input(0) ? bgPad(a.frame, sc) : 0;
-        ImagePtr bg = input(0) ? a.fetch(input(0), pad > 0 ? R.pad(pad, pad) : R) : nullptr;
-        ImagePtr bg1 = paint_ && input(1) ? a.fetch(input(1), R) : nullptr;
-        if (bg) {
-            out.copyFrom(*bg);
-        } else {
-            std::vector<float> zero(out.channels.size(), 0.0f);
-            out.fill(zero.data());
-        }
         const bool surface = surfaceReplace();
-        if (params.flag("replace", false))  // the output channels start empty: only the shapes are in them
-            for (const auto& o : outChannels())
-                if (int k = out.ch(o); k >= 0 && (!surface || o == "A"))  // (painted surface: the alpha only)
-                    for (int y = R.y1; y < R.y2; ++y) {
-                        float* p = out.row(y);
-                        for (int x = 0; x < R.width(); ++x) p[(size_t)x * out.nch() + k] = 0.0f;
-                    }
-        auto times = sampleTimes(a.frame);
+        const auto times = sampleTimes(a.frame);
         bool anyMoving = false;
         for (auto& s : items()) anyMoving = anyMoving || (!roto::isStroke(s) && !roto::isLayer(s));
-        if (times.size() <= 1 || !anyMoving) {
-            // Painting: the tile as it was before the newest strokes, when it was drawn, and only
-            // the new strokes painted on it (#166). Redrawing every stroke for every tile after each
-            // stroke made the pause after a stroke longer the more there were.
-            const auto fl = frameList(a.engine, a.frame);
-            const uint64_t ctx = tileContext(a.engine, a.frame, out.channels);
-            const uint64_t base = hashBytes(&R, sizeof R, ctx);
-            const size_t n = fl->shown.size();
-            size_t from = 0;
-            ImagePtr prev = fl->keepTiles ? tileBefore(base, *fl, from) : nullptr;
-            if (prev) out.copyFrom(*prev);
+        const bool blurred = times.size() > 1 && anyMoving;
+        const auto fl = frameList(a.engine, a.frame);
+        const size_t n = fl->shown.size();
+        const uint64_t ctx = fl->keepTiles ? tileContext(a.engine, a.frame, out.channels) : 0;
+        const uint64_t base = hashBytes(&R, sizeof R, ctx);
+        // The tile as it was last drawn, when none of the items reaching it changed since: moving one
+        // shape of fifty redraws the tiles that shape was or is on, and no others (#235).
+        const uint64_t here = fl->keepTiles ? fl->reaching(R) : 0;
+        size_t from = 0;
+        ImagePtr same = fl->keepTiles ? tileSame(base, here) : nullptr;
+        // Painting: else the tile as it was before the newest strokes, and only the new strokes
+        // painted on it (#166). Redrawing every stroke for every tile after each stroke made the
+        // pause after a stroke longer the more there were.
+        ImagePtr prev = same || blurred || !fl->keepTiles ? nullptr : tileBefore(base, *fl, from);
+
+        const std::string clip = params.str("clip_to", "no clip");
+        const bool clips = clip != "no clip" && clip != "union bbox";
+        ImagePtr bg, bg1;
+        if (!same || surface || clips) {
+            const int pad = input(0) && !same ? fl->pad : 0;
+            bg = input(0) ? a.fetch(input(0), pad > 0 ? R.pad(pad, pad) : R) : nullptr;
+        }
+        if (!same) bg1 = paint_ && input(1) ? a.fetch(input(1), R) : nullptr;
+        if (same || prev) {
+            out.copyFrom(same ? *same : *prev);
+        } else {
+            if (bg) {
+                out.copyFrom(*bg);
+            } else {
+                std::vector<float> zero(out.channels.size(), 0.0f);
+                out.fill(zero.data());
+            }
+            if (params.flag("replace", false))  // the output channels start empty: only the shapes are in them
+                for (const auto& o : outChannels())
+                    if (int k = out.ch(o); k >= 0 && (!surface || o == "A"))  // (painted surface: the alpha only)
+                        for (int y = R.y1; y < R.y2; ++y) {
+                            float* p = out.row(y);
+                            for (int x = 0; x < R.width(); ++x) p[(size_t)x * out.nch() + k] = 0.0f;
+                        }
+        }
+        if (same) {
+            if (!blurred) keepTile(base, ctx, R, fl->underEnd, n, here, same);  // (right for these items too)
+        } else if (!blurred) {
             // nothing new reaches this tile (the usual case for most tiles after a stroke): the kept
             // picture is still right, so keep it for the new items as it is, without another copy
             bool touched = !prev;
             for (size_t i = from; i < n && !touched; ++i)
                 touched = fl->shown[i] && (!fl->strokes[i] || !fl->strokes[i]->box.intersect(R).empty());
             composite(a, out, bg.get(), bg1.get(), a.frame, (size_t)-1, from);
-            if (fl->keepTiles) {
-                if (touched) keepTile(base, ctx, R, fl->underEnd, n, out);
-                else keepTile(base, ctx, R, fl->underEnd, n, prev);
-            }
+            if (fl->keepTiles) keepTile(base, ctx, R, fl->underEnd, n, here, touched ? std::make_shared<Image>(out) : prev);
         } else {
             // Motion blur: average whole composites over the shutter.
-            Image base(out.bounds, out.channels);
-            base.copyFrom(out);
+            Image start(out.bounds, out.channels);
+            start.copyFrom(out);
             std::vector<double> acc(out.data.size(), 0.0);
             Image tmp(out.bounds, out.channels);
             for (double t : times) {
-                tmp.copyFrom(base);
+                tmp.copyFrom(start);
                 composite(a, tmp, bg.get(), bg1.get(), t);
                 for (size_t i = 0; i < acc.size(); ++i) acc[i] += tmp.data[i];
             }
             for (size_t i = 0; i < acc.size(); ++i) out.data[i] = (float)(acc[i] / times.size());
+            // (kept for the same items only: a stroke going on from it, or a clone looking under it,
+            // needs the picture on the frame itself)
+            if (fl->keepTiles) keepTile(base, ctx, R, hashCombine(fl->underEnd, 0xb1), n, here, std::make_shared<Image>(out));
         }
         if (surface) {
             // The painted patch, premultiplied by the strokes' (and shapes') alpha (#20): what merged over
@@ -1402,8 +1371,7 @@ public:
             }
         }
         // clip to: outside it the output channels are what came in
-        const std::string clip = params.str("clip_to", "no clip");
-        if (clip != "no clip" && clip != "union bbox") {
+        if (clips) {
             const Box inBox = input(0) ? a.engine.dod(input(0), a.frame) : Box();
             const Box all = dod(a.engine, a.frame);
             if (auto cb = clipRegion(a.engine, a.frame, inBox, all)) {
@@ -1461,6 +1429,19 @@ private:
         mutable bool grainDone = false;
         mutable std::vector<float> grain;  // per channel of the image: the plate's grain (std dev) around the stroke
     };
+    // Each shape's curve through its transforms, at every sample time, and how far it reaches.
+    struct ShapeDraw {
+        std::vector<std::pair<double, Pts>> curves;  // (time, curve): the frame's, or one per motion blur sample
+        Box bounds;               // the shape, soft edge and all (pixels at the scale): the node's bounding box
+        Box reach;                // the same, with room to spare: outside it the shape's coverage is exactly 0
+        bool invert = false;
+        bool everywhere = false;  // changes pixels it doesn't cover: inverted, multiplied, min
+        const Pts* at(double t) const {
+            for (const auto& [ct, c] : curves)
+                if (ct == t) return &c;
+            return nullptr;
+        }
+    };
     struct FrameList {
         uint64_t key = 0;
         // per item: a hash of everything drawn under it on this frame (the node's other settings and
@@ -1472,6 +1453,23 @@ private:
         bool keepTiles = true;     // false: an expression somewhere, so the hashes above don't say it all  // one past the last shape or layer shown (a stroke is nobody's parent)
         std::vector<char> shown;               // per item
         std::vector<std::unique_ptr<StrokeDraw>> strokes;  // per item (strokes only)
+        std::vector<std::unique_ptr<ShapeDraw>> shapes;    // per item (shapes only)
+        uint64_t settings = 0;                 // a hash of the node's knobs other than the items
+        std::vector<uint64_t> own;             // per item: a hash of what it draws, its layers with it
+        int pad = 0;                           // how far past a tile its brushes read the input (bgPad)
+
+        // A hash of what is drawn on region R: the items that reach it, in order.
+        uint64_t reaching(const Box& R) const {
+            uint64_t h = settings;
+            for (size_t i = 0; i < shown.size(); ++i) {
+                if (!shown[i]) continue;
+                if (strokes[i] ? strokes[i]->box.intersect(R).empty()
+                               : shapes[i] && !shapes[i]->everywhere && shapes[i]->reach.intersect(R).empty())
+                    continue;
+                h = hashCombine(h, own[i]);
+            }
+            return h;
+        }
     };
     mutable std::mutex listM_;
     mutable std::vector<std::shared_ptr<const FrameList>> lists_;  // a few recent frames
@@ -1491,6 +1489,7 @@ private:
     // drawn on them (the hash of the items, and how many). See render().
     struct KeptTile {
         uint64_t base = 0, items = 0;
+        uint64_t here = 0;  // of the items reaching it alone (FrameList::reaching)
         uint64_t ctx = 0;  // base without the region: the inputs, frame, scale and channels
         Box region;
         size_t count = 0;
@@ -1527,10 +1526,14 @@ private:
         }
         return nullptr;
     }
-    void keepTile(uint64_t base, uint64_t ctx, const Box& region, uint64_t items, size_t count, const Image& img) const {
-        keepTile(base, ctx, region, items, count, std::make_shared<Image>(img));
+    // The kept tile, when the items reaching it are the ones it was drawn with.
+    ImagePtr tileSame(uint64_t base, uint64_t here) const {
+        std::lock_guard<std::mutex> l(tilesM_);
+        for (const auto& t : tiles_)
+            if (t.base == base) return t.here == here ? t.img : nullptr;
+        return nullptr;
     }
-    void keepTile(uint64_t base, uint64_t ctx, const Box& region, uint64_t items, size_t count, ImagePtr copy) const {
+    void keepTile(uint64_t base, uint64_t ctx, const Box& region, uint64_t items, size_t count, uint64_t here, ImagePtr copy) const {
         std::lock_guard<std::mutex> l(tilesM_);
         for (auto it = tiles_.begin(); it != tiles_.end(); ++it)
             if (it->base == base) {  // one per tile: the newest
@@ -1539,7 +1542,7 @@ private:
                 break;
             }
         tileBytes_ += copy->bytes();
-        tiles_.push_front({base, items, ctx, region, count, copy});
+        tiles_.push_front({base, items, here, ctx, region, count, copy});
         // about 1 GB: a few frames of 4K RGBA (a 4.6K frame is about 230 MB). Once a frame's tiles no
         // longer fit, every stroke redraws every stroke under it. (Clear Buffers drops them.)
         while (tileBytes_ > (size_t(1024) << 20) && tiles_.size() > 1) {
@@ -1614,7 +1617,7 @@ private:
                         continue;
                     }
                 RenderArgs a2{a.engine, time, cell};
-                const int pad = bgPad(time, a.engine.scale());  // (as render() fetches it)
+                const int pad = bgPad(a.engine, time);  // (as render() fetches it)
                 ImagePtr b0 = in ? a.fetch(in, pad > 0 ? cell.pad(pad, pad) : cell, time) : nullptr;
                 ImagePtr b1 = in1 ? a.fetch(in1, cell, time) : nullptr;
                 Image part(cell, channels);
@@ -1625,6 +1628,51 @@ private:
             }
         slot->img = under;
         return under;
+    }
+
+    std::unique_ptr<ShapeDraw> shapeDraw(const roto::Layers& layers, const json& s, double frame, double sc, const std::vector<double>& times) const {
+        auto d = std::make_unique<ShapeDraw>();
+        const bool open = !s.value("closed", true);
+        const std::string blend = s.value("blend", std::string("over"));
+        d->invert = s.value("invert", false);
+        d->everywhere = d->invert || blend == "multiply" || blend == "min";
+        double x1 = 1e30, y1 = 1e30, x2 = -1e30, y2 = -1e30;
+        auto cover = [&](const Pts& c) {
+            for (auto& p : roto::flatten(c, !open, sc)) {
+                x1 = std::min(x1, p.x);
+                y1 = std::min(y1, p.y);
+                x2 = std::max(x2, p.x);
+                y2 = std::max(y2, p.y);
+            }
+        };
+        auto add = [&](double t) {
+            if (d->at(t)) return;
+            Pts c = roto::curveAt(s, t, roto::parentTransformAt(layers, s, t));
+            cover(c);
+            if (std::any_of(c.begin(), c.end(), [](const roto::Pt& p) { return p.feathered(); })) cover(roto::featherCurve(c));
+            d->curves.push_back({t, std::move(c)});
+        };
+        const bool moves = s.value("motionblur", true);  // a shape with its motion blur off: as on the frame
+        for (double t : times) add(moves ? t : frame);
+        double pad = (s.value("feather_on", true) ? std::max(0.0, params::evalScalar(s.value("feather", json(0.0)), frame, 0.0)) : 0.0) * sc + 2;
+        // grow and an outer / centred blur reach past the curve
+        const double grow = std::max(0.0, params::evalScalar(s.value("grow", json(0.0)), frame, 0.0));
+        const double blur = std::max(0.0, params::evalScalar(s.value("blur", json(0.0)), frame, 0.0));
+        pad += (grow + (roto::blurType(s.value("blur_type", std::string("centred"))) == roto::kBlurInner ? 0.0 : 2 * blur)) * sc;
+        if (open) {
+            double extra = 0;  // the widest / most feathered point
+            for (const auto& [t, c] : d->curves)
+                for (auto& p : c) extra = std::max(extra, p.dw * 0.5 + std::max(0.0, p.df));
+            pad += (params::evalScalar(s.value("width", json(10.0)), frame, 10.0) * 0.5 + extra) * sc;
+        }
+        auto padded = [&](double m) {
+            if (x1 > x2) return Box();
+            return Box((int)std::floor(x1 - m), (int)std::floor(y1 - m), (int)std::ceil(x2 + m), (int)std::ceil(y2 + m));
+        };
+        d->bounds = padded(pad);
+        add(frame);  // (a clone or a blur looking under its stroke draws the shapes on the frame itself)
+        d->reach = padded(pad + blur * sc + 4);  // (a blur's last trace, past what the bounding box allows for)
+        return d;
     }
 
     std::shared_ptr<const FrameList> frameList(Engine& e, double frame) const {
@@ -1640,6 +1688,8 @@ private:
         const json& its = items();
         fl->shown.resize(its.size(), 0);
         fl->strokes.resize(its.size());
+        fl->shapes.resize(its.size());
+        fl->own.resize(its.size(), 0);
         fl->under.resize(its.size(), 0);
         const roto::Layers layers(its);
         uint64_t uh = hashBytes(&sc, sizeof sc, hashBytes(&frame, sizeof frame));
@@ -1649,23 +1699,57 @@ private:
                 if (d.find("\"expr\"") != std::string::npos) fl->keepTiles = false;
                 uh = hashString(d, hashString(k, uh));
             }
+        fl->settings = uh;
+        const std::vector<double> times = sampleTimes(frame);
+        double pad = 0;
+        std::map<const json*, uint64_t> layerHash;
+        auto hashOf = [&](const json& it) {
+            const std::string dump = it.dump();
+            if (dump.find("\"expr\"") != std::string::npos) fl->keepTiles = false;  // (it may follow another node)
+            return hashString(dump);
+        };
+        for (const json& it : its)
+            if (roto::isLayer(it)) layerHash[&it] = hashOf(it);
         for (size_t i = 0; i < its.size(); ++i) {
             const json& it = its[i];
             fl->under[i] = uh;
             if (!roto::isStroke(it)) fl->lastNonStroke = i + 1;
+            if (roto::isLayer(it)) uh = hashCombine(hashCombine(uh, i), layerHash[&it]);  // (moving a layer moves what's in it)
             if (!roto::shown(layers, it, frame)) continue;
-            {
-                const std::string dump = it.dump();
-                if (dump.find("\"expr\"") != std::string::npos) fl->keepTiles = false;  // (it may follow another node)
-                uh = hashString(dump, hashCombine(uh, i));
+            uint64_t itemHash = hashOf(it);
+            if (roto::isStroke(it)) {  // what it takes from other frames of the inputs (as pastHash)
+                const std::string tool = it.value("tool", std::string("paint"));
+                if (tool == "repair" && input(0)) {
+                    const auto [lo, hi] = repairFrames(it, frame);
+                    itemHash = hashCombine(itemHash, hashCombine(e.hash(input(0), lo), e.hash(input(0), hi)));
+                } else if (tool == "clone" || tool == "reveal") {
+                    if (const CloneSource cs = cloneSource(it, frame); cs.in && cs.time != frame) itemHash = hashCombine(itemHash, e.hash(cs.in, cs.time));
+                }
             }
+            uh = hashCombine(hashCombine(uh, i), itemHash);
             fl->shown[i] = 1;
-            if (!roto::isStroke(it)) continue;
+            uint64_t own = itemHash;
+            const json* in = &it;
+            for (int depth = 0; depth < 32; ++depth) {  // the layers it sits in (a loop can't hang it)
+                const auto parent = in->find("parent");
+                in = parent != in->end() && parent->is_string() ? layers.find(parent->get<std::string>()) : nullptr;
+                if (!in) break;
+                own = hashCombine(own, layerHash[in]);
+            }
+            fl->own[i] = own;
+            if (!roto::isStroke(it)) {
+                fl->shapes[i] = shapeDraw(layers, it, frame, sc, times);
+                continue;
+            }
             auto d = std::make_unique<StrokeDraw>();
             d->pts = roto::strokePoints(it, frame, roto::parentTransformAt(layers, it, frame));
             const std::string tool = it.value("tool", std::string("paint"));
             double reach = it.value("size", 25.0) * 0.5 * 2.0 + 2;  // (pressure can double a dab)
             if (tool == "smear") reach += it.value("size", 25.0);
+            if (tool == "blur" || tool == "sharpen" || tool == "smear") pad = std::max(pad, it.value("size", 25.0) * 0.5 + 2);
+            // the others read the picture past the tile they draw on, so everything under them counts there too
+            const bool local = (tool == "paint" || tool == "eraser" || tool == "dodge" || tool == "burn") && it.value("grain", 0.0) <= 0;
+            if (!local) fl->own[i] = hashCombine(own, fl->under[i]);
             double x1 = 1e30, y1 = 1e30, x2 = -1e30, y2 = -1e30;
             for (auto& q : d->pts) x1 = std::min(x1, q.x), y1 = std::min(y1, q.y), x2 = std::max(x2, q.x), y2 = std::max(y2, q.y);
             if (x1 <= x2)
@@ -1674,6 +1758,7 @@ private:
             fl->strokes[i] = std::move(d);
         }
         fl->underEnd = uh;
+        fl->pad = (int)std::ceil(pad * sc);
         std::lock_guard<std::mutex> l(listM_);
         lists_.insert(lists_.begin(), fl);
         if (lists_.size() > 8) lists_.pop_back();
@@ -1713,7 +1798,11 @@ private:
             }
             const bool open = !s.value("closed", true);
             const double ts = s.value("motionblur", true) ? t : a.frame;  // a shape with its motion blur off: as on the frame
-            Pts curve = roto::curveAt(s, ts, roto::parentTransformAt(items(), s, ts));
+            const ShapeDraw* sd = fl->shapes[idx].get();
+            const bool reaches = !sd || !sd->reach.intersect(R).empty();
+            if (sd && !sd->everywhere && !reaches) continue;  // nowhere near this tile
+            const Pts* known = sd ? sd->at(ts) : nullptr;
+            Pts curve = known ? *known : roto::curveAt(s, ts, roto::parentTransformAt(items(), s, ts));
             if (curve.size() < (open ? 2u : 3u)) continue;
             const bool featherOn = s.value("feather_on", true);
             const double feather = featherOn ? params::evalScalar(s.value("feather", json(0.0)), a.frame, 0.0) * sc : 0.0;
@@ -1734,25 +1823,32 @@ private:
                 if (open) roto::rasterizeOpen(curve, sc, rg, width, feather / std::max(1e-9, sc), falloff, out, ftype, g);
                 else roto::rasterizeShape(curve, sc, rg, feather, falloff, out, ftype, g);
             };
-            roto::edgeCoverage(raster, {R.x1, R.y1, R.x2, R.y2}, grow, blur, btype, cov);
+            if (reaches) roto::edgeCoverage(raster, {R.x1, R.y1, R.x2, R.y2}, grow, blur, btype, cov);
+            else cov.assign((size_t)W * R.height(), 0.0f);  // (inverted, multiplied: what it doesn't cover changes)
             // a shape rendered into one channel (Power Roto): a plain matte there, nothing elsewhere
             const std::string chan = s.value("channel", std::string());
             const int only = chan.empty() ? -1 : img.ch(chan);
             if (!chan.empty() && only < 0) continue;
+            enum class Mix { Over, Plus, Minus, Max, Min, Multiply, Difference };
+            const Mix how = blend == "plus" ? Mix::Plus : blend == "minus" ? Mix::Minus : blend == "max" ? Mix::Max : blend == "min" ? Mix::Min
+                            : blend == "multiply" ? Mix::Multiply : blend == "difference" ? Mix::Difference : Mix::Over;
+            const bool zeroCounts = how == Mix::Min || how == Mix::Multiply;
             for (int y = R.y1; y < R.y2; ++y) {
                 float* p = img.row(y);
                 const float* c = &cov[(size_t)(y - R.y1) * W];
                 for (int x = 0; x < W; ++x, p += nch) {
                     float v = (invert ? 1.0f - c[x] : c[x]) * (float)opacity;
-                    if (v == 0.0f && (blend == "over" || blend == "plus" || blend == "minus" || blend == "max" || blend == "difference")) continue;
+                    if (v == 0.0f && !zeroCounts) continue;
                     auto mix = [&](float& d, float src) {
-                        if (blend == "plus") d += src;
-                        else if (blend == "minus") d = std::max(0.0f, d - src);
-                        else if (blend == "max") d = std::max(d, src);
-                        else if (blend == "min") d = std::min(d, src);
-                        else if (blend == "multiply") d = d * src;
-                        else if (blend == "difference") d = std::fabs(d - src);
-                        else d = src + d * (1.0f - v);  // over
+                        switch (how) {
+                            case Mix::Plus: d += src; break;
+                            case Mix::Minus: d = std::max(0.0f, d - src); break;
+                            case Mix::Max: d = std::max(d, src); break;
+                            case Mix::Min: d = std::min(d, src); break;
+                            case Mix::Multiply: d = d * src; break;
+                            case Mix::Difference: d = std::fabs(d - src); break;
+                            case Mix::Over: d = src + d * (1.0f - v); break;
+                        }
                     };
                     if (only >= 0) {
                         mix(p[only], v);

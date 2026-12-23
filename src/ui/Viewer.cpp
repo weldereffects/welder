@@ -566,6 +566,67 @@ static bool followMatrix(const App& app, const Node* n, double frame, track::H9&
     return true;
 }
 
+// The points Follow offers: a Tracker's tracks, an AITracker's points.
+static const json& followPoints(const Node* n) {
+    static const json none = json::array();
+    if (!followable(n) || !n->params.data.is_object()) return none;
+    if (n->type == "AITracker") return aitrack::pointsOf(n->params.data);
+    const auto it = n->params.data.find("tracks");
+    return it != n->params.data.end() && it->is_array() ? *it : none;
+}
+static std::string followPointName(const json& p) { return p.is_object() ? p.value("name", std::string()) : std::string(); }
+static bool followPointAt(const Node* n, const json& p, double frame, double& x, double& y) {
+    if (n->type == "AITracker") {
+        const aitrack::PointSample s = aitrack::sampleAt(p, frame);
+        if (s.ok) x = s.x, y = s.y;
+        return s.ok;
+    }
+    const auto s = track::positionAt(p, frame);
+    if (s) x = s->first, y = s->second;
+    return (bool)s;
+}
+// The middle of the points seen on this frame. False when there are none.
+static bool followMiddle(const Node* n, double frame, double& x, double& y) {
+    double sx = 0, sy = 0;
+    int count = 0;
+    for (const json& p : followPoints(n)) {
+        if (!p.is_object() || !p.value("enabled", true)) continue;
+        if (n->type == "AITracker" && aitrack::sampleAt(p, frame).vis < aitrack::kVisHidden) continue;
+        double px, py;
+        if (!followPointAt(n, p, frame, px, py)) continue;
+        sx += px, sy += py, ++count;
+    }
+    if (count) x = sx / count, y = sy / count;
+    return count > 0;
+}
+// What the view rides on: the tracker's solve, or one point's own movement.
+static bool followMotion(const App& app, const Node* n, const std::string& point, double frame, track::H9& M) {
+    if (point.empty()) return followMatrix(app, n, frame, M);
+    for (const json& p : followPoints(n))
+        if (followPointName(p) == point) {
+            M = track::H9();
+            return followPointAt(n, p, frame, M.m[2], M.m[5]);
+        }
+    return false;
+}
+// Starts following: the view centres on the point, or on the middle of the points in sight, so
+// zooming (about the view's centre while following) stays on the tracked area (#235).
+static void startFollow(const App& app, ViewerState& v, const Node* n, const std::string& point) {
+    v.follow = n->name;
+    v.followPoint = point;
+    const double f = app.frame;
+    double x = v.pan.x, y = v.pan.y;
+    if (point.empty()) followMiddle(n, f, x, y);
+    else
+        for (const json& p : followPoints(n))
+            if (followPointName(p) == point) followPointAt(n, p, f, x, y);
+    v.pan = v.followPan = ImVec2((float)x, (float)y);
+    v.followFrame = f;
+    track::H9 M;
+    if (!followMotion(app, n, point, f, M)) M = track::H9();
+    M.inverse().apply(x, y, v.followRef[0], v.followRef[1]);
+}
+
 static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, bool active, const std::string& winName) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::Begin(winName.c_str(), nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
@@ -879,20 +940,29 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     auto followCombo = [&] {
         {  // follow a Tracker: stabilised viewing (the picture still renders as it is)
             ImGui::SetNextItemWidth(ImGui::CalcTextSize(v.follow.empty() ? "follow" : "follow Tracker10").x + ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2 + 2);
-            const std::string cur = v.follow.empty() ? "follow" : "follow " + v.follow;
+            const std::string cur = v.follow.empty() ? "follow" : "follow " + v.follow + (v.followPoint.empty() ? "" : " > " + v.followPoint);
             if (ImGui::BeginCombo("##follow", cur.c_str(), ImGuiComboFlags_HeightLarge)) {
                 if (ImGui::Selectable("off", v.follow.empty())) v.follow.clear();
                 for (auto& up : app.comp->nodes)
-                    if (followable(up.get()) && ImGui::Selectable(up->name.c_str(), v.follow == up->name)) {
-                        v.follow = up->name;
-                        track::H9 M;
-                        if (!followMatrix(app, up.get(), app.frame, M)) M = track::H9();
-                        M.inverse().apply(v.pan.x, v.pan.y, v.followRef[0], v.followRef[1]);
+                    if (followable(up.get())) {
+                        if (ImGui::Selectable(up->name.c_str(), v.follow == up->name && v.followPoint.empty())) startFollow(app, v, up.get(), "");
+                        ImGui::PushID(up->name.c_str());
+                        ImGui::Indent();
+                        int i = 0;
+                        for (const json& p : followPoints(up.get())) {
+                            const std::string pn = followPointName(p);
+                            ImGui::PushID(i++);
+                            if (!pn.empty() && ImGui::Selectable(pn.c_str(), v.follow == up->name && v.followPoint == pn)) startFollow(app, v, up.get(), pn);
+                            ImGui::PopID();
+                        }
+                        ImGui::Unindent();
+                        ImGui::PopID();
                     }
                 ImGui::EndCombo();
             }
             if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Follow a Tracker or AITracker: the view moves with its tracks, so the tracked area holds still while you paint\n"
+                ImGui::SetTooltip("Follow a Tracker or AITracker, or one of its points: the view centres on it and moves with it, so the\n"
+                                  "tracked area holds still while you paint and zoom. Pan to look beside it.\n"
                                   "(whatever the tracker's own transform is set to; the picture itself isn't changed)");
         }
     };
@@ -1042,6 +1112,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     if (v.fitPending && v.res.format.width > 0) viewerFit(v, size);
 
     ImVec2 center(p0.x + size.x * 0.5f, p0.y + size.y * 0.5f);
+    v.screenCentre = center;
     const float vpar = viewerPar(v);
     auto toScreen = [&](double x, double y) {
         return ImVec2(center.x + (float)((x - v.pan.x) * v.zoom * vpar), center.y - (float)((y - v.pan.y) * v.zoom));
@@ -1054,12 +1125,13 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
         if (std::sscanf(tdh, "%d,%d", &tx, &ty) == 2) gTestDeepHover = toScreen(tx + 0.5, ty + 0.5);
     }
 
-    // Navigation: wheel zooms about the cursor, middle / alt+left drag pans.
+    // Navigation: wheel zooms about the cursor (following a tracker: about the view's centre), middle / alt+left drag pans.
     ImGuiIO& io = ImGui::GetIO();
     if (v.hovered && io.MouseWheel != 0) {
-        ImVec2 before = toImage(io.MousePos);
+        const ImVec2 about = v.follow.empty() ? io.MousePos : center;
+        ImVec2 before = toImage(about);
         v.zoom = std::clamp(v.zoom * std::pow(1.15f, io.MouseWheel), 0.02f, 64.0f);
-        ImVec2 after = toImage(io.MousePos);
+        ImVec2 after = toImage(about);
         v.pan.x += before.x - after.x;
         v.pan.y += before.y - after.y;
     }
@@ -1072,13 +1144,13 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     if (penBoth && !penZoom) penAnchor = io.MousePos;
     penZoom = penBoth;
     if (penZoom) {
-        const ImVec2 before = toImage(penAnchor);
+        const ImVec2 before = toImage(v.follow.empty() ? penAnchor : center);
         v.zoom = std::clamp(v.zoom * std::pow(1.006f, io.MouseDelta.x - io.MouseDelta.y), 0.02f, 64.0f);
-        const ImVec2 after = toImage(penAnchor);
+        const ImVec2 after = toImage(v.follow.empty() ? penAnchor : center);
         v.pan.x += before.x - after.x;
         v.pan.y += before.y - after.y;
     } else if (ImGui::IsItemActive() && midZoom && ImGui::IsMouseDragging(ImGuiMouseButton_Middle)) {
-        const ImVec2 anchor = io.MouseClickedPos[ImGuiMouseButton_Middle];  // about where the drag started
+        const ImVec2 anchor = v.follow.empty() ? io.MouseClickedPos[ImGuiMouseButton_Middle] : center;  // about where the drag started
         const ImVec2 before = toImage(anchor);
         v.zoom = std::clamp(v.zoom * std::pow(1.006f, io.MouseDelta.x - io.MouseDelta.y), 0.02f, 64.0f);
         const ImVec2 after = toImage(anchor);
@@ -1095,10 +1167,16 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
         Node* tn = app.node(v.follow);
         track::H9 M;
         if (!followable(tn)) v.follow.clear();
-        else if (followMatrix(app, tn, app.frame, M)) {  // (no points on this frame: the view stays put)
-            double x, y;
-            M.apply(v.followRef[0], v.followRef[1], x, y);
-            if (std::isfinite(x) && std::isfinite(y)) v.pan = ImVec2((float)x, (float)y);
+        else {
+            if ((v.pan.x != v.followPan.x || v.pan.y != v.followPan.y) && followMotion(app, tn, v.followPoint, v.followFrame, M))  // panned (or fitted) since
+                M.inverse().apply(v.pan.x, v.pan.y, v.followRef[0], v.followRef[1]);
+            if (followMotion(app, tn, v.followPoint, app.frame, M)) {  // (no points on this frame: the view stays put)
+                double x, y;
+                M.apply(v.followRef[0], v.followRef[1], x, y);
+                if (std::isfinite(x) && std::isfinite(y)) v.pan = ImVec2((float)x, (float)y);
+                v.followFrame = app.frame;
+            }
+            v.followPan = v.pan;
         }
     }
 
@@ -1479,6 +1557,13 @@ void activateViewer(App& app, UiState& ui, const std::string& name) {
 
 // Every viewer panel: the first Viewer node in the main "Viewer" panel, the others (Ctrl+I) in
 // panels of their own, docked beside it when they first appear.
+bool followInViewer(App& app, ViewerState& v, const std::string& node, const std::string& point) {
+    const Node* n = app.node(node);
+    if (!followable(n)) return false;
+    startFollow(app, v, n, point);
+    return true;
+}
+
 void drawViewer(App& app, UiState& ui) {
     app.syncViewer();
     auto viewers = app.viewerNodes();
