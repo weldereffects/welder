@@ -1,0 +1,51 @@
+// AutoMatch (nodes/AutoMatchNode.cpp: Kernel::run and apply, the same maths in the same order):
+// blacks off, a gain per channel and one of the brightness from tables over log2 luminance,
+// saturation, the other picture's blacks on. In place on an interleaved tile.
+#version 450
+layout(local_size_x = 256) in;
+
+layout(std430, set = 0, binding = 0) buffer Img { float img[]; };
+layout(std430, set = 0, binding = 1) readonly buffer Lut { float lut[]; };  // 4 an entry: R G B, brightness (stops)
+
+layout(push_constant) uniform P {
+    int count, n;     // pixels, channels a pixel
+    int r, g, b, a;   // where they are (a -1: opaque)
+    float sat, lo, perStop;
+    int entries;
+    float bs[3], bt[3];
+} p;
+
+float luma(vec3 c) { return 0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z; }
+
+vec4 look(float L) {
+    float t = clamp((log2(max(L, 1.0 / 65536.0)) - p.lo) * p.perStop, 0.0, float(p.entries - 1));
+    int i = min(int(t), p.entries - 2);
+    float f = t - float(i);
+    vec4 a = vec4(lut[4 * i], lut[4 * i + 1], lut[4 * i + 2], lut[4 * i + 3]);
+    vec4 b = vec4(lut[4 * i + 4], lut[4 * i + 5], lut[4 * i + 6], lut[4 * i + 7]);
+    return exp2(a + (b - a) * f);
+}
+
+vec3 run(vec3 c, vec3 bs, vec3 bt) {
+    vec3 v = c - bs;
+    v *= look(luma(v)).xyz;
+    v *= look(luma(v)).w;
+    float L = luma(v);
+    vec3 o = vec3(L) + (v - vec3(L)) * p.sat + bt;
+    for (int i = 0; i < 3; ++i)
+        if (o[i] < 0.0 && c[i] >= 0.0) o[i] = 0.0;
+    return o;
+}
+
+void main() {
+    const int i = int(gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 256u);
+    if (i >= p.count) return;
+    const int base = i * p.n;
+    vec3 c = vec3(img[base + p.r], img[base + p.g], img[base + p.b]);
+    float al = p.a >= 0 ? img[base + p.a] : 1.0;
+    if (al > 1e-4) c = run(c / al, vec3(p.bs[0], p.bs[1], p.bs[2]), vec3(p.bt[0], p.bt[1], p.bt[2])) * al;
+    else if (c.x != 0.0 || c.y != 0.0 || c.z != 0.0) c = run(c, vec3(0.0), vec3(0.0));
+    img[base + p.r] = c.x;
+    img[base + p.g] = c.y;
+    img[base + p.b] = c.z;
+}

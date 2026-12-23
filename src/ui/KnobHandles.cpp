@@ -107,6 +107,7 @@ const std::map<std::string, std::vector<Spec>>& table() {
         {"Denoise", {Bx("sample_box")}},
         // Keyer / Merge
         {"CopyRectangle", {Bx("area")}},
+        {"AutoMatch", {Bx("area_a"), Bx("area_b")}},
         // Transform
         {"Crop", {Bx("box")}},
         {"Twirl", {P("center"), Rad("radius", "center")}},

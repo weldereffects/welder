@@ -300,6 +300,7 @@ void registerSplineFlow();
 void registerToolkitNodes();
 void registerViewerNode();
 void registerColorExtraNodes();
+void registerAutoMatchNodes();
 void registerFilterExtraNodes();
 void registerTimeExtraNodes();
 void registerDrawExtraNodes();
@@ -366,6 +367,7 @@ void registerBuiltinNodes() {
     registerToolkitNodes();
     registerViewerNode();
     registerColorExtraNodes();
+    registerAutoMatchNodes();
     registerFilterExtraNodes();
     registerTimeExtraNodes();
     registerDrawExtraNodes();

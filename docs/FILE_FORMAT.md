@@ -253,6 +253,7 @@ The OCIO nodes also take `unpremult` and `mix`.
 | Position | `translate` |
 | Empty | `position` [x, y] (a 2D null to link other nodes to; the image passes through), `follows` (the Tracker / track it was placed on, as text). Tracker > empty places one on a track's point with a key on every tracked frame |
 | Reformat | `type` (`to format` with `format` [w, h]; `to box` with `box_width`, `box_height`, `box_fixed`; `scale` with `scale`), `resize` (`none`, `width`, `height`, `fit`, `fill`, `distort`), `center`, `flip`, `flop`, `turn` (rotate 90°), `black_outside`, `pbb` (preserve bounding box), `filter`, `clamp` |
+| AutoMatch | inputs: 0 A, 1 B, 2 mask. `direction` (`match A to B`, `match B to A`: which one is graded and output), `mode` (`one grade`, `shadows, mids, highlights`), amounts 0 - 1: `exposure`, `contrast`, `colour`, `saturation`, `blacks`; `analyse` (`one frame` at `frame_a` / `frame_b`, `whole shot`, `every frame`), `use_alpha`, `use_area_a` + `area_a`, `use_area_b` + `area_b` (x, y, r, t), `mask_channel`, `invert_mask`, `fringe`, `mix` |
 | MatchSize | inputs: 0 source (the image resized), 1 target (only its size is read). `resize`, `center`, `flip`, `flop`, `turn`, `black_outside`, `pbb`, `filter`, `clamp` as Reformat. A Reformat saved with `type` `to input` loads as a MatchSize |
 | Crop | `box` [x, y, r, t], `reformat`, `softness` |
 | FourPoint | `to1`..`to4`, `from1`..`from4` (default: the format corners, bottom-left first, counter-clockwise), `invert`, `filter` |

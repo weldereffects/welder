@@ -245,7 +245,7 @@ public:
         static const bool off = std::getenv("STRATA_NO_CONCAT") != nullptr;
         for (int depth = 0; n && !off && depth < 64; ++depth) {
             if (n->bypassed(frame)) {  // disabled: passes its input through
-                n = n->input(0);
+                n = n->input((size_t)n->mainInput());
                 continue;
             }
             auto* m = dynamic_cast<MatrixNode*>(n);

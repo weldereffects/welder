@@ -3272,6 +3272,19 @@ void infoKnob(Ctx& c, const KnobDef& k) {
 }
 
 void buttonAction(Ctx& c, const std::string& action) {
+    if (action == "automatch_here") {  // AutoMatch: measure both inputs on the frame in the viewer
+        const std::string name = c.node->name;
+        const double f = c.app.frame;
+        c.app.checkpoint();
+        c.app.edit([name, f](Comp& comp) {
+            if (Node* n = comp.find(name)) {
+                n->params.data["frame_a"] = f;
+                n->params.data["frame_b"] = f;
+                n->paramsChanged();
+            }
+        });
+        return;
+    }
     if (action == "curvetool_go") {  // CurveTool: analyse (or stop)
         if (c.app.trackStatus().running && c.app.trackStatus().node == c.node->name) c.app.stopTracking();
         else c.app.startCurveTool(c.node->name);
