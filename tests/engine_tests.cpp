@@ -135,6 +135,26 @@ public:
 // A textured background drifting (3, 1) px per frame with a textured disc
 // moving (-6, 2) in front of it (alpha = the disc). Frames can be fractional,
 // so the true in-between frames are known.
+// A node that makes its whole frame at once and serves tiles from it, as Denoise does; counts how often.
+class WholeFrame : public Node {
+public:
+    static inline std::atomic<int> builds{0};
+    bool timeDependent() const override { return true; }
+    Box dod(Engine& e, double f) override { return e.dod(input(0), f); }
+    ChannelSet channels(Engine& e, double f) override { return e.channels(input(0), f); }
+    void render(RenderArgs& a, Image& out) override {
+        const Box D = a.engine.dod(input(0), a.frame);
+        out.copyFrom(*kept_.get(a.engine.hash(this, a.frame), [&]() -> std::shared_ptr<const Image> {
+            ++builds;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            return a.engine.renderRegion(input(0), a.frame, D);
+        }));
+    }
+
+private:
+    retime::SharedCache<Image> kept_{3};
+};
+
 class MovingScene : public Node {
 public:
     bool timeDependent() const override { return true; }
@@ -230,6 +250,7 @@ int main(int argc, char** argv) {
     registerBuiltinNodes();
     NodeRegistry::instance().add("TestPattern", [] { return std::make_unique<TestPattern>(); });
     NodeRegistry::instance().add("MovingScene", [] { return std::make_unique<MovingScene>(); });
+    NodeRegistry::instance().add("WholeFrame", [] { return std::make_unique<WholeFrame>(); });
     NodeRegistry::instance().add("TestTexture", [] { return std::make_unique<synth::TestTexture>(); });
     auto tmp = std::filesystem::temp_directory_path() / "welder_tests";
     std::filesystem::create_directories(tmp);
@@ -5306,6 +5327,33 @@ int main(int argc, char** argv) {
         CHECK(kd < 0.1f);                // dark: mostly keyed out
         CHECK_NEAR(km, 0.5, 1e-4);       // mid grey: half (the ramp is symmetric about 0.5)
         CHECK(kd < km);
+    });
+
+    test("whole-frame nodes: frames rendering at once don't throw each other's results away (#235)", [] {
+        auto c = comp(json::array({
+            {{"name", "FG"}, {"type", "TestPattern"}},
+            {{"name", "W"}, {"type", "WholeFrame"}, {"inputs", {"FG"}}},
+            {{"name", "IC"}, {"type", "PlateExtend"}, {"inputs", {"W"}}},
+            {{"name", "K"}, {"type", "EdgeKey"}, {"inputs", {"W", "IC"}}},
+        }), 1024, 768);
+        WholeFrame::builds = 0;
+        // the viewer and six read-ahead frames, each with a tile cache too small for the frame
+        std::vector<ImagePtr> got(7);
+        std::vector<std::thread> ts;
+        for (int i = 0; i < 7; ++i)
+            ts.emplace_back([&, i] {
+                EngineOptions o;
+                o.threads = 2;
+                o.tileSize = 128;
+                o.cacheBytes = 1 << 20;
+                Engine e(o);
+                got[i] = e.renderRegion(c->find("K"), 1 + i, Box(0, 0, 1024, 768));
+            });
+        for (auto& t : ts) t.join();
+        std::printf("  %d whole frames made for 7 frames\n", WholeFrame::builds.load());
+        CHECK(WholeFrame::builds == 7);
+        Engine e;
+        for (int i = 0; i < 7; ++i) CHECK(got[i]->data == e.renderRegion(c->find("K"), 1 + i, Box(0, 0, 1024, 768))->data);
     });
 
     test("PlateExtend: plates at two scales and from two engines at once stay right (#45)", [] {

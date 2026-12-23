@@ -6,10 +6,13 @@ Run: python -m unittest tests/test_ml_device.py
 """
 
 import os
+import time
+import shutil
 import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ML = os.path.join(HERE, "..", "ml")
@@ -356,6 +359,40 @@ class Routing(unittest.TestCase):
             subtask.run_in, segment.run = old_run_in, old_run
         self.assertEqual(here, [{"a": 1}])
         self.assertTrue(any("access violation" in ln and "CPU" in ln for ln in logs), logs)
+
+    def test_a_cancelled_job_keeps_its_log(self):
+        """What the task's process printed reaches the worker's log when the job is cancelled (#235)."""
+        import contextlib
+        import io
+        import threading
+        from strata_ml import subtask
+        from strata_ml.util import Cancelled
+        d = tempfile.mkdtemp()
+        try:
+            script = os.path.join(d, "python.py")
+            with open(script, "w") as f:
+                f.write("import time\nprint('unwrapping UVs', flush=True)\ntime.sleep(60)\n")
+            ctx = types.SimpleNamespace(home=d, jobdir=d, cancel_path=os.path.join(d, "cancel"), log=lambda m: None)
+            real = subtask.subprocess.Popen
+            out_path = os.path.join(d, "_suboutput.txt")
+
+            def popen(cmd, **k):
+                p = real([sys.executable, script], **k)
+
+                def cancel():
+                    while not (os.path.exists(out_path) and os.path.getsize(out_path)):
+                        time.sleep(0.02)
+                    open(ctx.cancel_path, "w").close()
+                threading.Thread(target=cancel, daemon=True).start()
+                return p
+            said = io.StringIO()
+            with mock.patch.object(subtask.subprocess, "Popen", popen), \
+                    mock.patch.object(subtask.time, "sleep", lambda s, real=time.sleep: real(min(s, 0.01))), \
+                    contextlib.redirect_stdout(said), self.assertRaises(Cancelled):
+                subtask.run_in(sys.executable, ctx, "geogen", {})
+            self.assertIn("unwrapping UVs", said.getvalue())
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
 
     def test_exit_description(self):
         from strata_ml.subtask import exit_description

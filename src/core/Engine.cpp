@@ -805,7 +805,37 @@ bool Engine::isCached(Node* n, double frame, const Box& box) {
     return true;
 }
 
+void Engine::keepForRender(const void* owner, std::shared_ptr<const void> what) {
+    if (!what) return;
+    std::shared_ptr<const void> old;  // (let go of after the lock)
+    std::lock_guard<std::mutex> l(keptM_);
+    if (rendering_ == 0) return;
+    auto& k = kept_[owner];
+    for (auto it = k.begin(); it != k.end(); ++it)
+        if (*it == what) {
+            k.splice(k.begin(), k, it);
+            return;
+        }
+    k.push_front(std::move(what));
+    if (k.size() > kKeptPerNode) {
+        old = std::move(k.back());
+        k.pop_back();
+    }
+}
+
 ImagePtr Engine::renderRegion(Node* n, double frame, const Box& box) {
+    struct Rendering {
+        Engine& e;
+        explicit Rendering(Engine& en) : e(en) {
+            std::lock_guard<std::mutex> l(e.keptM_);
+            ++e.rendering_;
+        }
+        ~Rendering() {
+            decltype(e.kept_) done;
+            std::lock_guard<std::mutex> l(e.keptM_);
+            if (--e.rendering_ == 0) done.swap(e.kept_);
+        }
+    } rendering(*this);
     auto out = std::make_shared<Image>(box, channels(n, frame));
     std::vector<Box> tiles;
     const int ts = tileFor(n, frame);  // a GPU node's big tiles: one thread each, not 16 waiting on one

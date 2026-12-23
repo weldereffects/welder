@@ -1,6 +1,7 @@
 // Tiled, multithreaded, cached render engine.
 #pragma once
 
+#include <memory>
 #include <string>
 
 #include <vector>
@@ -136,6 +137,9 @@ public:
     void cancel() { cancel_ = true; }
     void resetCancel() { cancel_ = false; }
     bool cancelled() const { return cancel_; }
+    // Something whole a node made for this render (a frame every tile is cut from): kept until the
+    // render is over, whatever else lets go of it. No-op outside renderRegion.
+    void keepForRender(const void* owner, std::shared_ptr<const void> what);
     // Inside a node's own loops (a row at a time): stop now if this thread's render was cancelled,
     // so an edit never waits for a slow tile to finish. Does nothing off the engine's threads.
     static void cancelPoint() {
@@ -167,6 +171,10 @@ public:
     bool finalRender() const { return finalRender_; }
 
 private:
+    static constexpr size_t kKeptPerNode = 6;  // of one node's (a temporal node after it reads several frames)
+    std::atomic<int> rendering_{0};            // renderRegion calls running (they nest)
+    std::mutex keptM_;
+    std::map<const void*, std::list<std::shared_ptr<const void>>> kept_;
     DeepPtr deepTile(Node* n, double frame, uint64_t h, int tx, int ty, const Box& dodBox);
     // the node requestDeep really asks (after bypasses, groups, pass-throughs); null = nothing
     Node* deepTarget(Node* n, double& frame);
