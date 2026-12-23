@@ -438,11 +438,13 @@ double eval(const AstP& a, const Ctx& c);
 
 // A Tracker's track by name, as a knob: Tracker1.track_1.x / .y is the track's point (its pattern
 // centre plus offset) at the frame - held at the first / last tracked frame outside its range. No Empty
-// nodes needed to link to tracks (#210). Names match ignoring case, spaces and underscores.
+// nodes needed to link to tracks (#210). An AITracker's points read the same way. Names match ignoring case, spaces and underscores.
 std::optional<double> trackValue(const Node* n, const std::string& knob, const std::string& comp, double frame) {
-    if (n->type != "Tracker") return std::nullopt;
+    const bool ai = n->type == "AITracker";  // its points, the same way: AITracker1.point_1.x
+    if (n->type != "Tracker" && !ai) return std::nullopt;
     const json& d = n->params.data;
-    if (d.contains(knob) || !d.contains("tracks") || !d["tracks"].is_array()) return std::nullopt;
+    const char* list = ai ? "points" : "tracks";
+    if (d.contains(knob) || !d.contains(list) || !d[list].is_array()) return std::nullopt;
     auto norm = [](const std::string& s) {
         std::string o;
         for (char ch : s)
@@ -450,12 +452,17 @@ std::optional<double> trackValue(const Node* n, const std::string& knob, const s
         return o;
     };
     const std::string want = norm(knob);
-    const json& tracks = d["tracks"];
+    const json& tracks = d[list];
     for (size_t i = 0; i < tracks.size(); ++i) {
         const json& t = tracks[i];
         if (norm(t.value("name", "track " + std::to_string(i + 1))) != want) continue;
         const int ci = comp.empty() || comp == "x" || comp == "0" ? 0 : comp == "y" || comp == "1" ? 1 : -1;
         if (ci < 0) throw ExprError("no component '" + comp + "' in " + n->name + "." + knob + " (x or y)");
+        if (ai) {
+            const char* axis = ci == 0 ? "x" : "y";
+            if (!t.contains(axis)) throw ExprError(n->name + "." + knob + " has no position");
+            return params::evalScalar(t[axis], frame, 0);
+        }
         double f = frame;
         auto k = track::sampleAt(t, f);
         if (!k) {  // outside the tracked range: the nearest end

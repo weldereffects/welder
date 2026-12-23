@@ -16,6 +16,7 @@
 #include "Panels.h"
 #include "imgui_internal.h"
 #include "PanelKit.h"
+#include "TrackControls.h"
 #include "nodes/Planar.h"
 #include "nodes/Roto.h"
 
@@ -254,7 +255,9 @@ bool planarHotkeys(App& app, UiState& ui) {
 }
 
 void drawPlanarPanel(App& app, UiState& ui, Node* n) {
+    const PanelToolState own(app, n, ui.planar);
     PlanarState& st = ui.planar;
+    if (st.node != n->name) st = PlanarState(), st.node = n->name;
     const std::string name = n->name;
     const double frame = app.frame;
     auto row = [](const char* label) {
@@ -277,11 +280,10 @@ void drawPlanarPanel(App& app, UiState& ui, Node* n) {
 
     // ---- region
     row("region");
-    if (ImGui::Button(st.drawing ? "drawing... (Esc)" : "draw region")) {
+    if (trackui::armButton("draw region", st.drawing, "Click points around a flat surface in the viewer (the first point again or Enter closes it, Esc cancels). The current frame becomes the reference frame")) {
         st.drawing = !st.drawing;
         st.pts.clear();
     }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Click points around a flat surface in the viewer; the current frame becomes the reference frame");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(170.0f * theme().uiScale);
     if (kit::beginComboFlat("##fromroto", "from roto shape...")) {
@@ -309,17 +311,6 @@ void drawPlanarPanel(App& app, UiState& ui, Node* n) {
         if (!any) ImGui::TextDisabled("no roto shapes in the comp");
         ImGui::EndCombo();
     }
-    row("reference frame");
-    if (hasRegion) {
-        ImGui::Text("%g", ref);
-        ImGui::SameLine();
-        if (ImGui::SmallButton("go to")) {
-            app.frame = ref;
-            app.requestView();
-        }
-    } else {
-        ImGui::TextDisabled("set when you draw the region");
-    }
     row("surface");
     ImGui::BeginDisabled(!hasRegion);
     if (ImGui::SmallButton("fit to region")) {
@@ -337,90 +328,51 @@ void drawPlanarPanel(App& app, UiState& ui, Node* n) {
     ImGui::SameLine();
     ImGui::TextDisabled("drag its corners onto the plane (e.g. a screen's corners)");
 
-    // ---- tracking
-    ImGui::SeparatorText("track");
-    TrackStatus ts = app.trackStatus();
-    row("track");
-    ImGui::BeginDisabled(ts.running || !hasRegion);
-    if (ImGui::Button("|<<")) track(app, n, -1, true);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("track backward to the start (Z)");
-    ImGui::SameLine();
-    if (ImGui::Button("<")) track(app, n, -1, false);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("track one frame back (X)");
-    ImGui::SameLine();
-    if (ImGui::Button(">")) track(app, n, 1, false);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("track one frame forward (C)");
-    ImGui::SameLine();
-    if (ImGui::Button(">>|")) track(app, n, 1, true);
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("track forward to the end (V)");
-    ImGui::EndDisabled();
-    ImGui::SameLine();
-    ImGui::BeginDisabled(!ts.running);
-    if (ImGui::Button("stop")) app.stopTracking();
-    ImGui::EndDisabled();
-    if (ts.running && ts.node == name) {
-        ImGui::SameLine();
-        ImGui::ProgressBar(ts.total ? (float)ts.done / ts.total : 0.0f, ImVec2(120 * theme().uiScale, 0));
-    }
+    // ---- tracking (the same rows on every tracker: TrackControls.h)
+    const TrackStatus ts = app.trackStatus();
+    trackui::Transport t;
+    t.running = ts.running;
+    t.can = hasRegion;
+    t.what = "the region";
+    if (ts.running && ts.node == name) t.done = ts.done, t.total = ts.total;
+    t.track = [&](int dir, bool all) { track(app, n, dir, all); };
+    t.range = [&](double from, double to) { app.startPlanarTrackingRange(name, from, to); };
+    t.stop = [&] { app.stopTracking(); };
+    trackui::transportRows(app, t);
+    trackui::referenceRow(app, ref, hasRegion && !ts.running,
+                          "The frame the region was drawn on, and the one the motion is measured from. Another tracked frame can take over:\n"
+                          "the region and surface stay where they are in the picture",
+                          [&](double f) {
+                              if (std::fabs(f - ref) < 1e-6) return;
+                              json moved = n->params.data;
+                              if (!planar::setReference(moved, f)) {
+                                  app.message(name + ": frame " + std::to_string((int)std::lround(f)) + " isn't tracked yet; track to it first, or draw the region there");
+                                  return;
+                              }
+                              app.checkpoint();
+                              app.edit([name, f](Comp& c) {
+                                  Node* x = c.find(name);
+                                  if (x && planar::setReference(x->params.data, f)) x->paramsChanged();
+                              });
+                          });
+    trackui::KeyRow k;
+    k.can = !ts.running && !keys.empty();
+    k.what = "the track";
+    k.clear = [&](int dir) {
+        app.checkpoint();
+        app.edit([name, frame, dir](Comp& c) {
+            if (Node* x = c.find(name)) {
+                planar::clearTracked(x->params.data, frame, dir);
+                x->paramsChanged();
+            }
+        });
+    };
+    trackui::keyRow(k);
     row("tracked");
-    {
-        double a = 0, b = 0;
-        if (!keys.empty()) {
-            a = keys.front()[0].get<double>();
-            b = keys.back()[0].get<double>();
-            ImGui::Text("frames %g - %g (%d keys)", a, b, (int)keys.size());
-        } else {
-            ImGui::TextDisabled("nothing yet");
-        }
-    }
-    row("min match");
-    {
-        static float msEdit = 0;  // held while dragged (the param is read fresh each frame)
-        if (ImGui::GetActiveID() != ImGui::GetID("##minscore")) msEdit = (float)n->params.num("min_score", frame, 0.75);
-        ImGui::SetNextItemWidth(160.0f * theme().uiScale);
-        ImGui::SliderFloat("##minscore", &msEdit, 0.0f, 1.0f, "%.2f");
-        if (ImGui::IsItemDeactivatedAfterEdit()) setParam("min_score", msEdit);
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Tracking stops when the region matches worse than this (1 = perfect)");
-    }
-    row("keys");
-    if (ImGui::SmallButton("clear <")) {
-        app.checkpoint();
-        app.edit([name, frame](Comp& c) {
-            if (Node* x = c.find(name)) planar::clearKeys(x->params.data["keys"], frame, -1);
-        });
-    }
-    ImGui::SameLine();
-    if (ImGui::SmallButton("clear >")) {
-        app.checkpoint();
-        app.edit([name, frame](Comp& c) {
-            if (Node* x = c.find(name)) planar::clearKeys(x->params.data["keys"], frame, 1);
-        });
-    }
+    if (!keys.empty()) ImGui::Text("frames %g - %g (%d keys)", keys.front()[0].get<double>(), keys.back()[0].get<double>(), (int)keys.size());
+    else ImGui::TextDisabled("nothing yet");
 
-    // ---- output
-    ImGui::SeparatorText("transform");
-    row("transform");
-    {
-        std::string mode = n->params.str("transform", "none");
-        ImGui::SetNextItemWidth(160.0f * theme().uiScale);
-        if (kit::beginComboFlat("##mode", mode.c_str())) {
-            for (const char* o : {"none", "match-move", "stabilize"})
-                if (ImGui::Selectable(o, mode == o)) setParam("transform", o);
-            ImGui::EndCombo();
-        }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("match-move: the reference frame warped onto each frame\nstabilize: each frame warped back onto the reference");
-    }
-    row("filter");
-    {
-        std::string fl = n->params.str("filter", "cubic");
-        ImGui::SetNextItemWidth(160.0f * theme().uiScale);
-        if (kit::beginComboFlat("##filter", fl.c_str())) {
-            for (const char* o : {"impulse", "bilinear", "cubic"})
-                if (ImGui::Selectable(o, fl == o)) setParam("filter", o);
-            ImGui::EndCombo();
-        }
-    }
-    ImGui::SeparatorText("export");
+    // ---- export
     auto exportPin = [&](bool stabilize) {
         auto surface = pointsOf(n->params.data.value("surface", json::array()));
         if (surface.size() != 4 || keys.empty()) {
@@ -449,13 +401,12 @@ void drawPlanarPanel(App& app, UiState& ui, Node* n) {
             app.message("exported " + t->name + " from the surface corners");
         });
     };
-    row("FourPoint");
-    if (ImGui::SmallButton("match-move")) exportPin(false);
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Pins whatever you plug in onto the surface: from = surface corners on the reference frame, to = tracked corners");
-    ImGui::SameLine();
-    if (ImGui::SmallButton("stabilize")) exportPin(true);
-    row("");
+    static const std::vector<const char*> kExports = {"FourPoint (match-move)", "FourPoint (stabilize)", "ReferenceLink (match-move, live)", "ReferenceLink (stabilize, live)"};
+    const int pick = trackui::exportMenu(kExports, st.exportChoice,
+                                         "Make the chosen node beside this one. FourPoint (baked) pins whatever you plug in onto the surface: from = its corners\n"
+                                         "on the reference frame, to = the tracked corners. ReferenceLink follows this node live.");
+    if (pick == 0 || pick == 1) exportPin(pick == 1);
+    if (pick >= 2) addReferenceLink(app, n, pick == 3);
     ImGui::TextDisabled("Roto shapes: Roto panel > transform > match-move from tracker");
 }
 

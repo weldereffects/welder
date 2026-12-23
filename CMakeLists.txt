@@ -503,6 +503,7 @@ if(STRATA_BUILD_UI)
     src/ui/ShufflePanel.cpp
     src/ui/RotoTool.cpp
     src/ui/TrackerTool.cpp
+    src/ui/TrackControls.cpp
     src/ui/PlanarTool.cpp
     src/ui/VanishTool.cpp
     src/nodes/ai_tracker/TrackerOverlay.cpp

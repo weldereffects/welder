@@ -492,14 +492,15 @@ Welder.app/Contents/MacOS/welder nk     comp.weld -o shot.nk</pre><!--/os-->
     <section id="tracking">
       <div class="sec-head"><span class="eyebrow">2D, planar, 3D</span><h2>Tracking</h2></div>
       <h3>Tracker</h3>
-      <p>Open the Tracker's panel: a toolbar appears over the viewer with track buttons, <strong>key</strong>, <strong>key track</strong>, <strong>clear</strong> and <strong>grab</strong>. While it tracks you watch the pattern on top of the footage, with its error (<code>e=</code>) and a zoom window.</p>
+      <p>Tracker, PlanarTracker and AITracker have the same controls in Properties: what to track at the top (<strong>add track</strong>, <strong>add point</strong> or <strong>draw region</strong>, then click in the viewer), then the <strong>track</strong> row (to the start, one frame, to the end, <strong>both ways</strong>, a range), the <strong>reference frame</strong> with <strong>set to current frame</strong> and <strong>go to</strong>, the keys, and <strong>Export</strong>. The rest is on the Settings and Transform tabs.</p>
+      <p>Open the Tracker's panel: a toolbar also appears over the viewer with track buttons, <strong>key</strong>, <strong>key track</strong>, <strong>clear</strong> and <strong>grab</strong>. While it tracks you watch the pattern on top of the footage, with its error (<code>e=</code>) and a zoom window.</p>
       <div class="kgrid" id="trackkeys"></div>
       <div class="grid" style="margin-top:14px">
         <div class="card"><h4>Settings tab</h4><p>Channels, pre-track filter, <strong>max_error</strong>, warp type (Translate up to Affine), pattern grab behaviour, keyframe tracking options.</p></div>
         <div class="card"><h4>Transform tab</h4><p>Stabilize, match-move, remove or add jitter, against a reference frame, with smoothing and motion blur. Export Transform or FourPoint nodes.</p></div>
       </div>
       <h3>PlanarTracker</h3>
-      <p><kbd>Ctrl</kbd><kbd>Alt</kbd>+click around a flat, textured area to draw the region, drag the surface corners onto what you want to pin, and track with <kbd>Z</kbd><kbd>X</kbd><kbd>C</kbd><kbd>V</kbd>. It always compares with the reference frame, so it doesn't drift.</p>
+      <p><kbd>Ctrl</kbd><kbd>Alt</kbd>+click around a flat, textured area to draw the region, drag the surface corners onto what you want to pin, and track with <kbd>Z</kbd><kbd>X</kbd><kbd>C</kbd><kbd>V</kbd>. It always compares with the reference frame, so it doesn't drift. <strong>set to current frame</strong> makes another tracked frame the reference; the region stays where it is in the picture.</p>
       <h3>CameraTracker</h3>
       <div class="graph">
         <div class="gstep"><div class="gnode" style="background:#4ab0c2">Source<small>+ Mask</small></div><p><span class="num">1</span>Connect the plate; roto anything moving on its own into Mask.</p></div>

@@ -416,8 +416,8 @@ public:
     NodeInfo nodeInfo(const std::string& node, bool* ready = nullptr);
     // ------------------------------------------------------------ tracking
     // Track the given tracks of a Tracker node from the current frame, one frame
-    // (all = false) or to the end of the visible range, forwards (dir 1) or
-    // backwards (-1). Runs in the background; results arrive through pollTracking().
+    // (all = false) or to the end of the visible range, forwards (dir 1),
+    // backwards (-1) or both ways (0: forwards, then backwards from the same frame). Runs in the background; results arrive through pollTracking().
     void startTracking(const std::string& node, std::vector<int> tracks, int dir, bool all);
     // Track over a range of frames (the R button): from `from` towards `to`.
     void startTrackingRange(const std::string& node, std::vector<int> tracks, double from, double to);
@@ -432,6 +432,7 @@ public:
     std::shared_ptr<const TrackPatch> trackerPatch(const std::string& tracker, double frame, const Box& box);
     // Planar-track a PlanarTracker node from the current frame (same controls).
     void startPlanarTracking(const std::string& node, int dir, bool all);
+    void startPlanarTrackingRange(const std::string& node, double from, double to);
     // CameraTracker: track features through its range / solve the camera.
     void startCameraTracking(const std::string& node);
     // WarpStabilize: measure the camera motion through the input's range (Analyse).
@@ -693,8 +694,13 @@ private:
     void curveToolLoop(std::string node, int first, int last);
     void camTrackLoop(std::string node, int first, int last);
     void camSolveLoop(std::string node, json tracks, json opts, int w, int h);
-    void planarLoop(std::string node, double from, double to, int dir, double minScore);
-    void trackRun(std::string node, std::vector<int> tracks, double from, double to, int dir,
+    // Tracking jobs run from `from` to each of `to` in turn (both ways: two of them, both from `from`).
+    std::vector<double> trackEnds(int dir, bool all) const;
+    void startTrackingTo(const std::string& node, std::vector<int> tracks, double from, std::vector<double> to);
+    void startPlanarTo(const std::string& node, double from, std::vector<double> to);
+    std::optional<double> trackHome_;  // where the timeline goes when the job ends (both ways: its start)
+    void planarLoop(std::string node, double from, std::vector<double> to, double minScore);
+    void trackRun(std::string node, std::vector<int> tracks, double from, std::vector<double> to,
                   std::vector<std::tuple<int, double, double>> segments);
     void beginTrackJob(const std::string& node, int total, const std::string& label, std::function<void()> fn);
     std::vector<TrackLive> trackLive_;

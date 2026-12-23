@@ -35,6 +35,14 @@ std::optional<double> scoreAt(const json& keys, double frame);
 void setKey(json& keys, double frame, const H3& h, double score);
 void clearKeys(json& keys, double frame, int dir);  // after (dir > 0) or before (< 0) `frame`
 
+// Clear a node's keys after (dir > 0) or before (dir < 0) `frame`, or all of them (0). The
+// reference frame keeps its key: every other key is measured from it.
+void clearTracked(json& params, double frame, int dir);
+// Make `frame` the reference frame of a node's params: the region and surface move to where the
+// plane is there, and every key is measured from it, so they stay where they were in the picture on
+// every frame. False (nothing changed) when `frame` is outside the tracked range.
+bool setReference(json& params, double frame);
+
 // Luminance pyramid of a region of an image: level 0 is the region at full
 // resolution (origin x0, y0 in image pixels), each level halves it.
 struct Level {

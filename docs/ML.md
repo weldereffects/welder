@@ -454,9 +454,15 @@ worker started by hand reads the model folders Welder uses from
   folder's `PUT_FILES_HERE.txt`.
 
 ### AITracker
-* **Input:** the plate. Open its properties and view it: Add Point, then click in the viewer
-  (or Ctrl+Alt+click). Track Forward / Backward / Both Ways follow the selected points (all
-  enabled ones when none are selected) from the current frame over the play range.
+* **Input:** the plate. Open its properties and view it: **add point**, then click in the viewer
+  where each point goes (or Ctrl+Alt+click). The track buttons (or Z / X / C / V) follow the
+  selected points (all enabled ones when none are selected) from the current frame: to the end or
+  start of the play range, one frame, both ways, or over a range you type.
+* **Same controls as Tracker and PlanarTracker:** the table, the track row, the reference frame
+  (set to current frame, go to) and the keys row are in the same place on all three. **Export**
+  makes the same nodes as the Tracker's: FourPoint (four points), Transform (stabilize,
+  match-move, remove or add jitter) and ReferenceLink. Frames where a point is hidden are left
+  out of the exports. A knob can also read a point: `AITracker1.point_1.x`.
 * **Runs inside Welder**, not in the ML worker: TAPNext++ (Google DeepMind's online point
   tracker) through ONNX Runtime's native library, frame by frame on a background thread.
   On the GPU with CUDA (NVIDIA), else on the CPU (much slower: seconds a frame at 256).
@@ -487,7 +493,7 @@ worker started by hand reads the model folders Welder uses from
   keyed as the point's `rotate` / `scale`.
 * **Smooth:** when a track ends, a Gaussian-weighted local quadratic fit (Savitzky-Golay's idea)
   over the keys it made, up to 6 frames each way at 1; the seed frame's keys stay.
-* **Output:** None passes the plate through untouched. MatchMove / Stabilize warp it through
+* **Transform tab:** None passes the plate through untouched. MatchMove / Stabilize warp it through
   the Transform node's code (GPU with the CPU fallback, its filters and motion blur) from the
   reference frame: a Track Scale point's own motion; else 2+ points' similarity; else one
   point's translation. A ReferenceLink can follow an AITracker too.

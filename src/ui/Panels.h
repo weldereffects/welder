@@ -359,6 +359,7 @@ struct PlanarState {
     std::string node;
     bool drawing = false;
     std::vector<ImVec2> pts;           // region being drawn (image pixels, current frame)
+    int exportChoice = 0;              // the panel's export menu
     enum class Drag { None, Region, Surface, Move } drag = Drag::None;
     int index = -1;
     ImVec2 startImg;

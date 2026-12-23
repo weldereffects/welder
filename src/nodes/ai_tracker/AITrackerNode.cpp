@@ -73,6 +73,22 @@ void removeKey(json& value, double frame) {
     else value["keys"] = kept;
 }
 
+void clearKeys(json& point, double frame, int dir) {
+    const PointSample s = sampleAt(point, frame);
+    for (const char* c : {"x", "y", "vis", "rotate", "scale"}) {
+        if (!point.contains(c) || !animated(point[c])) continue;
+        const double here = params::evalScalar(point[c], frame, 0);
+        json kept = json::array();
+        for (auto& k : point[c]["keys"]) {
+            const double f = k[0].get<double>();
+            if (dir != 0 && (dir > 0 ? f <= frame + kSameFrame : f >= frame - kSameFrame)) kept.push_back(k);
+        }
+        point[c]["keys"] = kept;
+        if (kept.empty()) setKey(point[c], frame, here);
+    }
+    if (dir == 0 && s.ok) keyPosition(point, frame, s.x, s.y);
+}
+
 std::vector<double> keyFrames(const json& point) {
     std::set<double> s;
     for (const char* c : {"x", "y", "vis", "rotate", "scale"})
@@ -166,6 +182,77 @@ json newPoint(const json& points, double frame, double x, double y) {
     keyPosition(p, frame, x, y);
     keyVisibility(p, frame, 1.0);
     return p;
+}
+
+json averagePoint(const json& points, const std::vector<int>& which) {
+    std::vector<const json*> from;
+    double a = -1e30, b = 1e30;
+    std::set<double> frames;
+    for (int i : which) {
+        if (i < 0 || i >= (int)points.size()) continue;
+        const std::vector<double> kf = keyFrames(points[i]);
+        if (kf.empty()) continue;
+        from.push_back(&points[i]);
+        a = std::max(a, kf.front()), b = std::min(b, kf.back());
+        frames.insert(kf.begin(), kf.end());
+    }
+    json p = newPoint(points, 0, 0, 0);
+    std::string name = "average";
+    for (int k = 2; std::any_of(points.begin(), points.end(), [&](const json& q) { return q.value("name", std::string()) == name; }); ++k)
+        name = "average " + std::to_string(k);
+    p["name"] = name;
+    for (const char* c : {"x", "y", "vis"}) p[c] = json{{"keys", json::array()}, {"interp", "linear"}};
+    for (double f : frames) {
+        if (f < a - kSameFrame || f > b + kSameFrame) continue;
+        double x = 0, y = 0, vis = 1;
+        for (const json* q : from) {
+            const PointSample s = sampleAt(*q, f);
+            x += s.x / from.size(), y += s.y / from.size();
+            vis = std::min(vis, s.vis);
+        }
+        keyPosition(p, f, std::round(x * 1000) / 1000, std::round(y * 1000) / 1000);
+        keyVisibility(p, f, vis);
+    }
+    return p;
+}
+
+namespace {
+json asTrack(const json& point, bool rs) {
+    json keys = json::array();
+    const std::vector<double> kf = keyFrames(point);
+    std::set<double> frames(kf.begin(), kf.end());
+    if (!kf.empty())
+        for (double f = std::ceil(kf.front()); f <= kf.back(); f += 1) frames.insert(f);
+    for (double f : frames) {
+        const PointSample s = sampleAt(point, f);
+        if (s.ok && s.vis >= kVisHidden) keys.push_back({f, s.x, s.y, s.vis, 0});
+    }
+    return {{"name", point.value("name", std::string("point"))}, {"enabled", point.value("enabled", true)}, {"T", true}, {"R", rs}, {"S", rs},
+            {"keys", keys}};
+}
+}  // namespace
+
+json toTracks(const json& params) {
+    const json& pts = pointsOf(params);
+    int on = 0;
+    for (auto& p : pts) on += p.value("enabled", true);
+    json r = json::array();
+    for (auto& p : pts) r.push_back(asTrack(p, on >= 2));
+    return r;
+}
+
+json motionTracks(const json& params) {
+    for (auto& p : pointsOf(params)) {
+        if (!p.value("enabled", true) || !sampleAt(p, 0).rotScale) continue;
+        json a = asTrack(p, true), b = a;
+        for (auto& k : b["keys"]) {
+            const PointSample s = sampleAt(p, k[0].get<double>());
+            const double t = s.rotate * M_PI / 180.0, d = 100 * s.scale;
+            k[1] = s.x + d * std::cos(t), k[2] = s.y + d * std::sin(t);
+        }
+        return json::array({a, b});
+    }
+    return toTracks(params);
 }
 
 json nodeInfo(const json& params, double f, double defaultRef) {

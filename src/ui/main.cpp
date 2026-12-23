@@ -35,6 +35,7 @@
 #include "nodes/VanishCam.h"
 #include "nodes/ai_tracker/AITrackerNode.h"
 #include "nodes/ai_tracker/TrackerOverlay.h"
+#include "TrackControls.h"
 #include "Tablet.h"
 #include "core/Crash.h"
 #include "core/Watchdog.h"
@@ -1549,7 +1550,7 @@ int main(int argc, char** argv) {
         // (K: a digit, a letter, "grave", f1-f12), "click=x,y", "dclick=x,y" (double), "ctrlclick=x,y", "shiftclick=x,y",
         // "rclick=x,y" (right), "drag=x0,y0,x1,y1", "circle=cx,cy,r" (a drag round a circle), "float=Node" (its floating
         // window), "prefs=N" (Preferences on page N), "look=name" (a theme's look), "lookjson={...}" (look values),
-        // "viewer=fstop,gamma,saturation", "lookprint", "lookpreset=save|load|delete:name".
+        // "trackbtn=label" (a tracking node's button), "viewer=fstop,gamma,saturation", "lookprint", "lookpreset=save|load|delete:name".
         bool keysTest = false;
         if (const char* tk = std::getenv("STRATA_TEST_KEYS"); tk && *tk && !opt.screenshot.empty()) {
             std::vector<std::string> toks;
@@ -1580,6 +1581,14 @@ int main(int argc, char** argv) {
                     char sb[64];
                     std::snprintf(sb, sizeof sb, "%f,%f", g.canvasOrigin.x + (gx - g.pan.x) * g.zoom, g.canvasOrigin.y + (gy - g.pan.y) * g.zoom);
                     what = what.substr(1);
+                    arg = sb;
+                }
+                if (what == "trackbtn") {  // trackbtn=label: a click on a tracking node's button (TrackControls.h)
+                    float bx = 0, by = 0;
+                    if (!trackui::buttonAt(arg, bx, by) && k == 0) std::printf("KEYS no button %s\n", arg.c_str());
+                    char sb[64];
+                    std::snprintf(sb, sizeof sb, "%f,%f", bx, by);
+                    what = "click";
                     arg = sb;
                 }
                 if (k == 0) {

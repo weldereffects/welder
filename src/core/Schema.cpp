@@ -2367,7 +2367,15 @@ std::vector<NodeDef> build() {
                      "2D point tracks: tracking, keyframe tracking and offsets in the viewer; Fill gaps for frames where a track lost its "
                      "feature; stabilize, match-move, jitter and a live corner pin on the Transform tab."});
     }
-    d.push_back({"PlanarTracker", "Transform", {}, "Tracks a flat surface (perspective, rotation, scale) from a region drawn in the viewer."});
+    d.push_back({"PlanarTracker", "Transform",
+                 {InfoRow("planar_panel", ""),  // the PlanarTracker tab (drawn by its own panel)
+                  OnTab(F("min_score", "min match", 0.75, 0, 1, "Tracking stops when the region matches worse than this (1 = perfect)"), "Settings"),
+                  OnTab(Tip(Width(C("transform", "transform", "none", {"none", "match-move", "stabilize"}), 170),
+                            "match-move: the reference frame warped onto each frame. stabilize: each frame warped back onto the reference"), "Transform"),
+                  OnTab(Width(C("filter", "filter", "cubic", {"impulse", "bilinear", "cubic", "keys", "simon", "rifman", "mitchell", "parzen", "notch",
+                                                             "lanczos4", "lanczos6", "sinc4"}), 110), "Transform"),
+                  OnTab(Same(B("clamp", "clamp", false)), "Transform"), OnTab(Same(B("black_outside", "black outside", true)), "Transform")},
+                 "Tracks a flat surface (perspective, rotation, scale) from a region drawn in the viewer."});
     {
         KnobDef ref = F("reference_frame", "reference frame", 1, -100000, 100000,
                         "Where this node leaves the image as it is: the motion is measured from here");
@@ -2613,25 +2621,13 @@ std::vector<NodeDef> build() {
                  "or newer works best; AMD Radeon (DirectML on Windows, ROCm on Linux) and Intel Arc run it too. Runs on the ML worker."});
     // AITracker (nodes/ai_tracker): the points live in "points" (keyed x / y / vis curves), drawn and
     // edited in the viewer (ui TrackerOverlay). Tracking, AI Target (Florence-2) and Auto-Detect (RT-DETR) run there too.
+    auto S_ = [](KnobDef k) { return OnTab(k, "Settings"); };
+    auto X_ = [](KnobDef k) { return OnTab(k, "Transform"); };
     KnobDef aitRef = F("reference_frame", "reference frame", 1, -100000, 100000,
                        "MatchMove / Stabilize: the frame where the image is left as it is");
     aitRef.def = "$first";
     d.push_back({"AITracker", "AI",
-                 {InfoRow("aitracker_points", "points"),
-                  Div("Tracking"),
-                  Btn("ait_track_backward", "Track Backward", "Track the selected points (all enabled ones, if none are selected) from this frame back to the start of the play range. Esc cancels"),
-                  Same(Btn("ait_track_both", "Track Both Ways", "Track the selected points from this frame to both ends of the play range"), true),
-                  Same(Btn("ait_track_forward", "Track Forward", "Track the selected points from this frame on to the end of the play range"), true),
-                  Btn("ait_add_point", "Add Point", "Then click in the viewer to place a point (Ctrl+Alt+click places one any time)"),
-                  Same(Btn("ait_clear_points", "Clear Points", "Remove every point and its keys"), true),
-                  Div("Mode & Quality"),
-                  Tip(C("quality", "Quality", "Fast 256", {"Fast 256", "High 512"}),
-                      "The size the model sees the frame at (TAPNext++, installed from the ML panel): 256 is about 4x quicker, 512 is steadier on small or fine detail"),
-                  Tip(C("when_hidden", "When Hidden", "Keep Tracking", {"Keep Tracking", "Pause"}),
-                      "While a point is hidden (visibility under 50%): key where the model thinks it is, or key only its visibility so it holds where it was last seen"),
-                  Tip(B("neural_refine", "Neural Refine", true), "Where a point is clearly seen, polish the model's estimate on the full-resolution plate: its patch from the seed frame is matched round it to a fraction of a pixel (takes out the jitter of the model's 256 / 512 grid)"),
-                  Tip(B("track_scale", "Track Scale", false), "Also track 4 points in a tight square round each point and solve its rotation and scale every frame (keyed as the point's rotate / scale; Output uses them)"),
-                  F("smooth", "Smooth", 0, 0, 1, "After tracking, smooth the tracked keys (a local fit over up to 6 frames each way; the seed frame's keys stay): 0 keeps every wobble, 1 is the steadiest"),
+                 {InfoRow("aitracker_points", ""),  // the points, tracking, reference frame and keys (ui TrackerOverlay)
                   Div("AI Targeting"),
                   Tip(S("ai_target", "AI Target", ""), "What to follow, in words (\"her nose\", \"the left shoe\"), found by Florence-2 (installed from the ML panel). "
                       "Enter, or Find on this frame, puts a point on it here; AI Guide finds it again while tracking"),
@@ -2647,21 +2643,28 @@ std::vector<NodeDef> build() {
                   Tip(S("detect_classes", "classes", ""), "Only these kinds, comma separated (\"person, car, dog\"; the 80 COCO classes). Empty: any"),
                   Tip(F("detect_min_score", "min score", 0.5, 0.05, 1), "How sure the detector must be to add a point"),
                   Tip(I("detect_max", "max points", 10, 1, 50), "At most this many points (the surest first)"),
-                  Div("Output"),
-                  Tip(C("output", "Output", "None", {"None", "MatchMove", "Stabilize"}),
-                      "What the node does to the image. None passes it through untouched; MatchMove moves it as the points move from the reference frame; Stabilize holds the points where they are on the reference frame. One point: position; a Track Scale point, or 2+ points: position, rotation and scale"),
-                  aitRef, Same(Btn("ait_ref_here", "set to current frame", "Make the frame you're on the reference frame"), true),
-                  Width(C("filter", "filter", "cubic", {"impulse", "bilinear", "cubic", "keys", "simon", "rifman", "mitchell", "parzen", "notch",
-                                                       "lanczos4", "lanczos6", "sinc4"}), 110),
-                  Same(B("black_outside", "black outside", true)),
-                  Log(F("motionblur", "motion blur", 0, 0, 4)), F("shutter", "shutter", 0.5, 0, 2),
-                  Width(C("shutteroffset", "shutter offset", "centred", {"centred", "start", "end"}), 100)},
+                  InfoRow("aitracker_export", ""),  // Empty and Export
+                  S_(Tip(C("quality", "Quality", "Fast 256", {"Fast 256", "High 512"}),
+                      "The size the model sees the frame at (TAPNext++, installed from the ML panel): 256 is about 4x quicker, 512 is steadier on small or fine detail")),
+                  S_(Tip(C("when_hidden", "When Hidden", "Keep Tracking", {"Keep Tracking", "Pause"}),
+                      "While a point is hidden (visibility under 50%): key where the model thinks it is, or key only its visibility so it holds where it was last seen")),
+                  S_(Tip(B("neural_refine", "Neural Refine", true), "Where a point is clearly seen, polish the model's estimate on the full-resolution plate: its patch from the seed frame is matched round it to a fraction of a pixel (takes out the jitter of the model's 256 / 512 grid)")),
+                  S_(Tip(B("track_scale", "Track Scale", false), "Also track 4 points in a tight square round each point and solve its rotation and scale every frame (keyed as the point's rotate / scale; the Transform tab uses them)")),
+                  S_(F("smooth", "Smooth", 0, 0, 1, "After tracking, smooth the tracked keys (a local fit over up to 6 frames each way; the seed frame's keys stay): 0 keeps every wobble, 1 is the steadiest")),
+                  X_(Tip(C("output", "transform", "None", {"None", "MatchMove", "Stabilize"}),
+                      "What the node does to the image. None passes it through untouched; MatchMove moves it as the points move from the reference frame; Stabilize holds the points where they are on the reference frame. One point: position; a Track Scale point, or 2+ points: position, rotation and scale")),
+                  X_(aitRef), X_(Same(Btn("ait_ref_here", "set to current frame", "Make the frame you're on the reference frame"), true)),
+                  X_(Width(C("filter", "filter", "cubic", {"impulse", "bilinear", "cubic", "keys", "simon", "rifman", "mitchell", "parzen", "notch",
+                                                       "lanczos4", "lanczos6", "sinc4"}), 110)),
+                  X_(Same(B("black_outside", "black outside", true))),
+                  X_(Log(F("motionblur", "motion blur", 0, 0, 4))), X_(F("shutter", "shutter", 0.5, 0, 2)),
+                  X_(Width(C("shutteroffset", "shutter offset", "centred", {"centred", "start", "end"}), 100))},
                  "Tracks points with an image model (TAPNext++, installed from the ML panel; on the GPU with CUDA, else the CPU). "
-                 "Add Point, then click in the viewer (or Ctrl+Alt+click); drag a point to key it on this frame. Track Forward / "
-                 "Backward / Both Ways follow the points from this frame over the play range, keying x, y and visibility on every "
+                 "add point, then click in the viewer (or Ctrl+Alt+click); drag a point to key it on this frame. The track buttons "
+                 "(or Z X C V) follow the points from this frame over the play range, keying x, y and visibility on every "
                  "frame (one undo step; Esc cancels and keeps what's done). The keys are ordinary curves in the Curve Editor. "
                  "Handles are green when seen, amber when partly hidden, red when hidden. Neural Refine polishes each point on "
-                 "the full-resolution plate, Track Scale adds rotation and scale, Smooth smooths what was tracked. Output: None "
+                 "the full-resolution plate, Track Scale adds rotation and scale, Smooth smooths what was tracked. The Transform tab: None "
                  "passes the plate through untouched; MatchMove / Stabilize transform it (as Transform does) from the points. "
                  "AI Target + AI Guide find a subject from words (Florence-2) on the start frame and after hard cuts; "
                  "Auto-Detect Subjects puts a point on each subject it finds (RT-DETR). Both are loaded only for those frames."});
