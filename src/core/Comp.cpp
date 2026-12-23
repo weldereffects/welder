@@ -1,5 +1,6 @@
 #include <map>
 #include "Comp.h"
+#include "NetPath.h"
 #include "Schema.h"
 
 #include <algorithm>
@@ -445,7 +446,7 @@ std::string absolutePath(const std::string& p) {
 // relative again where it can be (same drive), absolute otherwise. Null when nothing moves.
 std::function<void(std::string&)> Comp::rebaser(const std::filesystem::path& dir) const {
     namespace fs = std::filesystem;
-    auto norm = [](const fs::path& p) { return p.empty() ? p : p.lexically_normal(); };
+    auto norm = [](const fs::path& p) { return p.empty() ? p : fs::path(netpath::keepUncRoot(p.string(), p.lexically_normal().string())); };
     auto baseFor = [&](const fs::path& d) {  // what resolvePath joins relative paths to, for baseDir d
         fs::path b = d;
         if (!project.projectDir.empty()) {
@@ -460,7 +461,8 @@ std::function<void(std::string&)> Comp::rebaser(const std::filesystem::path& dir
         if (v.empty() || isAbsolutePath(v)) return;
         const fs::path target = norm(oldBase / fs::path(v));
         const fs::path rel = target.lexically_relative(newBase);
-        v = (!rel.empty() && target.root_name() == newBase.root_name()) ? rel.generic_string() : target.string();
+        const bool sameRoot = target.root_name() == newBase.root_name() && netpath::uncShareOf(target.string()) == netpath::uncShareOf(newBase.string());
+        v = (!rel.empty() && sameRoot) ? rel.generic_string() : target.string();
     };
 }
 

@@ -1,4 +1,5 @@
 #include "../core/Crash.h"
+#include "../core/Parallel.h"
 #include "MovieIO.h"
 
 #include <algorithm>
@@ -468,9 +469,36 @@ struct Writer::Impl {
     double hdrPeak = 1000;
     int64_t next = 0;
     int qscale = 0;
+    AVFrame* rgb = nullptr;  // the picture as 16-bit RGB, on its way to `frame`
+
+    // 16-bit RGB to the encoder's pixels, split over the cores (one took ~100 ms for a 4K frame, #235)
+    void openConverter() {
+        const int W = enc->width, H = enc->height;
+        const AVPixelFormat in = alpha ? AV_PIX_FMT_RGBA64 : AV_PIX_FMT_RGB48;
+        const std::string fail = "cannot convert pixels for " + path;
+        rgb = av_frame_alloc();
+        rgb->format = in, rgb->width = W, rgb->height = H;
+        if (av_frame_get_buffer(rgb, 0) < 0) throw RenderError("out of memory for " + path);
+        SwsContext* c = sws_alloc_context();
+        if (!c) throw RenderError(fail);
+        av_opt_set_int(c, "srcw", W, 0), av_opt_set_int(c, "srch", H, 0), av_opt_set_int(c, "src_format", in, 0);
+        av_opt_set_int(c, "dstw", W, 0), av_opt_set_int(c, "dsth", H, 0), av_opt_set_int(c, "dst_format", frame->format, 0);
+        av_opt_set_int(c, "sws_flags", SWS_BICUBIC | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INP, 0);
+        av_opt_set_int(c, "threads", std::clamp((int)std::thread::hardware_concurrency(), 1, 16), 0);
+        if (sws_init_context(c, nullptr, nullptr) < 0) {
+            sws_freeContext(c);
+            throw RenderError(fail);
+        }
+        if (!rgbOut) {  // (after the init, which sets its own)
+            const int* cs = sws_getCoefficients(hdr != "off" ? SWS_CS_BT2020 : fullRange ? SWS_CS_ITU601 : SWS_CS_ITU709);
+            sws_setColorspaceDetails(c, cs, 1, cs, fullRange ? 1 : 0, 0, 1 << 16, 1 << 16);
+        }
+        sws = c;
+    }
 
     ~Impl() {
         sws_freeContext(sws);
+        av_frame_free(&rgb);
         av_bsf_free(&tags);
         av_packet_free(&tagged);
         av_packet_free(&pkt);
@@ -863,30 +891,22 @@ void Writer::write(const raster::Raster& r) {
         throw RenderError("movie frames must all be " + std::to_string(W) + "x" + std::to_string(H) + " (got " +
                           std::to_string(r.w) + "x" + std::to_string(r.h) + ")");
     int n = d.alpha ? 4 : 3;
-    std::vector<uint16_t> buf((size_t)W * H * n);
-    for (int y = 0; y < H; ++y)
-        for (int x = 0; x < W; ++x) {
-            const float* s = r.at(x, y);
-            uint16_t* o = &buf[((size_t)y * W + x) * n];
-            for (int c = 0; c < n; ++c) {
-                float v = r.n >= 3 ? (c < r.n ? s[c] : 1.0f) : (c == 3 ? (r.n == 2 ? s[1] : 1.0f) : s[0]);
-                o[c] = (uint16_t)std::lround(std::clamp(v, 0.0f, 1.0f) * 65535.0f);
-            }
-        }
-    AVPixelFormat inFmt = d.alpha ? AV_PIX_FMT_RGBA64 : AV_PIX_FMT_RGB48;
-    const AVPixelFormat outFmt = (AVPixelFormat)d.frame->format;
-    d.sws = sws_getCachedContext(d.sws, W, H, inFmt, W, H, outFmt, SWS_BICUBIC | SWS_ACCURATE_RND | SWS_FULL_CHR_H_INP,
-                                 nullptr, nullptr, nullptr);
-    if (!d.sws) throw RenderError("cannot convert pixels for " + d.path);
-    if (!d.rgbOut) {
-        const int* cs = sws_getCoefficients(d.hdr != "off" ? SWS_CS_BT2020 : d.fullRange ? SWS_CS_ITU601 : SWS_CS_ITU709);
-        sws_setColorspaceDetails(d.sws, cs, 1, cs, d.fullRange ? 1 : 0, 0, 1 << 16, 1 << 16);
-    }
+    if (!d.sws) d.openConverter();
     int e = av_frame_make_writable(d.frame);
+    if (e >= 0) e = av_frame_make_writable(d.rgb);
     if (e < 0) throw RenderError("encoding " + d.path + ": " + averr(e));
-    const uint8_t* src[4] = {(const uint8_t*)buf.data(), nullptr, nullptr, nullptr};
-    int stride[4] = {W * n * 2, 0, 0, 0};
-    sws_scale(d.sws, src, stride, 0, H, d.frame->data, d.frame->linesize);
+    parallelFor(H, 32, [&](long y0, long y1) {
+        for (int y = (int)y0; y < y1; ++y) {
+            const float* s = r.at(0, y);
+            uint16_t* o = (uint16_t*)(d.rgb->data[0] + (ptrdiff_t)y * d.rgb->linesize[0]);
+            for (int x = 0; x < W; ++x, s += r.n, o += n)
+                for (int c = 0; c < n; ++c) {
+                    const float v = r.n >= 3 ? (c < r.n ? s[c] : 1.0f) : (c == 3 ? (r.n == 2 ? s[1] : 1.0f) : s[0]);
+                    o[c] = (uint16_t)((double)(std::clamp(v, 0.0f, 1.0f) * 65535.0f) + 0.5);
+                }
+        }
+    });
+    if ((e = sws_scale_frame(d.sws, d.frame, d.rgb)) < 0) throw RenderError("cannot convert pixels for " + d.path + ": " + averr(e));
     d.frame->pts = d.next++;
     if (d.qscale) d.frame->quality = FF_QP2LAMBDA * d.qscale;
     if (d.hwFrames) {  // Vulkan: upload to a GPU frame from the encoder's pool

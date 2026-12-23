@@ -695,23 +695,35 @@ std::vector<Object> geometryOf(Node* n, double f, Engine* e) {
 
 SceneData viewerScene(Comp& comp, Node* n, double f, Engine* e) {
     SceneData s;
-    // everything upstream of n
+    // Everything upstream of n. What comes in as a picture (a model's image or texture, a render's bg,
+    // a projection's image) may well have another scene behind it: that one's models aren't part of
+    // this one, so only its trackers and cameras are looked at (#235).
+    auto picture = [](const Node* x, int i) {
+        const std::string& t = x->type;
+        if (t == "SceneRender" || t == "Project3D") return i == 0;
+        return i == 0 && isGeometry(x) && x->inputLabel(0) == "img" && !(x->input(0) && x->input(0)->type == "Project3D");
+    };
     std::vector<Node*> reach;
-    std::set<Node*> seen;
-    std::vector<Node*> stack;
+    std::set<Node*> seen, otherScene;
+    std::vector<Node*> stack, behind;
     if (n) stack.push_back(n);
-    while (!stack.empty()) {
-        Node* x = stack.back();
-        stack.pop_back();
-        if (!x || seen.count(x)) continue;
-        seen.insert(x);
-        reach.push_back(x);
-        for (Node* in : x->inputs) stack.push_back(in);
+    for (bool front = true;; front = false) {
+        while (!stack.empty()) {
+            Node* x = stack.back();
+            stack.pop_back();
+            if (!x || !seen.insert(x).second) continue;
+            reach.push_back(x);
+            if (!front) otherScene.insert(x);
+            for (size_t i = 0; i < x->inputs.size(); ++i) (front && picture(x, (int)i) ? behind : stack).push_back(x->inputs[i]);
+        }
+        if (!front) break;
+        stack.swap(behind);
     }
     bool any = false;
     for (Node* x : reach) any = any || is3D(x) || x->type == "CameraTracker" || x->type == "VanishingCamera" || x->type == "Plane3D" || x->type == "Scene3D";
     if (!any) {
         reach.clear();
+        otherScene.clear();
         for (auto& x : comp.nodes) reach.push_back(x.get());
     }
     std::set<Node*> rs(reach.begin(), reach.end());
@@ -729,11 +741,12 @@ SceneData viewerScene(Comp& comp, Node* n, double f, Engine* e) {
             x->params.str("camera_from", "auto") != "imported")
             scene3dFed.insert(x->input(1));
     for (Node* x : reach) {
-        if (isGeoFlow(x) && !consumed.count(x)) {
+        const bool here = !otherScene.count(x);
+        if (here && isGeoFlow(x) && !consumed.count(x)) {
             auto g = geometryOf(x, f, e);
             s.objects.insert(s.objects.end(), g.begin(), g.end());
         }
-        if (x->type == "SceneRender") {
+        if (here && x->type == "SceneRender") {
             auto g = geometryOf(x, f, e);
             s.objects.insert(s.objects.end(), g.begin(), g.end());
         }

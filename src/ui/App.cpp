@@ -1156,7 +1156,7 @@ void App::workerLoop() {
             target = viewScale_;
             region = viewRegion_;
             compare = compareNode_;
-            coarseAllowed = !playing && autoProxy;  // playback wants finished frames, not previews
+            coarseAllowed = !playing && autoProxy && !editsPreviewed;  // playback wants finished frames, not previews
         }
         if (revalPending_) {
             // an edit left cached frames to check: this one may well still be good (#137)
@@ -1291,6 +1291,7 @@ void App::workerLoop() {
             if (prof) engine_->resetProfile();
             try {
                 r = renderView(*engine_, nodeName, compare, f, sc, region);
+                r.edits = eg;
                 passMs_[{nodeName, sc}] = r.ms;
                 if (sc == target) lastMs_ = r.ms;
                 if (prof && sc == target) {  // the Performance panel's numbers for this render
@@ -1487,6 +1488,7 @@ bool App::takeCached(const std::string& node, double f, uint64_t forGen) {
     if (c.image) result_.image = unpackFrame(*c.image, !lazy);
     if (compare.empty() && !c.compare.empty()) result_.nodeB.clear();  // (A of an A/B frame: the plain view)
     else if (c.imageB) result_.imageB = unpackFrame(*c.imageB);
+    result_.edits = editGen_;  // (servesView: it is what the comp renders now)
     result_.serial = ++resultSerial_;
     shownScale_ = c.scale;  // (finer than asked, when servesView took a full-res frame)
     {

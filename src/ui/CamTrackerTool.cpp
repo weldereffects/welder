@@ -358,6 +358,7 @@ bool camTrackerHotkeys(App& app, UiState& ui) {
 }
 
 void drawCamTrackerPanel(App& app, UiState& ui, Node* n) {
+    const PanelToolState own(app, n, ui.camTracker);
     CamTrackerState& st = ui.camTracker;
     if (st.node != n->name) {
         st.node = n->name;

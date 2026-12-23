@@ -287,6 +287,13 @@ bool sequenceRange(const std::string& pattern, int& first, int& last) {
     return true;
 }
 
+// `name` in `file`'s folder. (By hand: fs::path rebuilds \\server\share as /server/share, #235.)
+static std::string besideFile(const std::string& file, const std::string& name) {
+    const std::string g = netpath::genericPath(file);
+    const size_t slash = g.rfind('/');
+    return slash == std::string::npos ? name : g.substr(0, slash + 1) + name;
+}
+
 std::string framePatternOf(const std::string& file) {
     namespace fs = std::filesystem;
     fs::path fp(file);
@@ -295,7 +302,7 @@ std::string framePatternOf(const std::string& file) {
     while (e > 0 && std::isdigit((unsigned char)stem[e - 1])) --e;
     const size_t digits = stem.size() - e;
     if (digits == 0 || digits > 9) return "";
-    return (fp.parent_path() / (stem.substr(0, e) + std::string(digits, '#') + fp.extension().string())).generic_string();
+    return besideFile(file, stem.substr(0, e) + std::string(digits, '#') + fp.extension().string());
 }
 
 int frameNumberOf(const std::string& file) {
@@ -319,7 +326,7 @@ std::string sequencePatternFor(const std::string& file) {
     const size_t digits = stem.size() - e;
     if (digits == 0 || digits > 9) return file;
     std::string pattern = stem.substr(0, e) + std::string(stem.size() - e, '#') + fp.extension().string();
-    std::string full = (fp.parent_path() / pattern).generic_string();
+    const std::string full = besideFile(file, pattern);
     int a = 0, b = 0;
     if (!sequenceRange(full, a, b) || a == b) return file;  // a lone numbered file stays a still
     return full;

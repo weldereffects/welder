@@ -1,5 +1,6 @@
 #include "NetPath.h"
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <filesystem>
@@ -153,6 +154,29 @@ bool isDirectory(const std::string& path) {
     std::error_code ec;
     return std::filesystem::is_directory(std::filesystem::path((const char8_t*)path.c_str()), ec);
 #endif
+}
+
+std::string genericPath(const std::string& path) {
+    std::string s = path;
+#ifdef _WIN32
+    std::replace(s.begin(), s.end(), '\\', '/');
+#endif
+    return s;
+}
+
+std::string keepUncRoot(const std::string& path, std::string rebuilt) {
+    auto sep = [](char c) { return c == '/' || c == '\\'; };
+    const bool unc = path.size() > 2 && sep(path[0]) && sep(path[1]) && !sep(path[2]);
+    if (unc && !rebuilt.empty() && sep(rebuilt[0]) && !(rebuilt.size() > 1 && sep(rebuilt[1]))) rebuilt.insert(rebuilt.begin(), rebuilt[0]);
+    return rebuilt;
+}
+
+std::string uncShareOf(const std::string& path) {
+    const auto parts = uncParts(path);
+    if (parts.size() < 2) return "";
+    std::string s = "//" + parts[0] + "/" + parts[1];
+    for (auto& c : s) c = (char)std::tolower((unsigned char)c);
+    return s;
 }
 
 bool& enabled() {

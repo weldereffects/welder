@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -74,6 +75,7 @@ struct DetectRun {
     std::string node, error, device;
     std::string target;  // Find on this frame: the AI Target looked for ("" for Auto-Detect)
     double frame = 0, W = 0, H = 0;
+    std::chrono::steady_clock::time_point started;
     std::vector<aitrack::Detection> found;
     ~DetectRun() {
         if (thread.joinable()) thread.join();
@@ -153,6 +155,15 @@ void deleteSelected(App& app, Node* n) {
             if (*it < (int)pts.size()) pts.erase(pts.begin() + *it);
     });
     gS.sel.clear();
+}
+
+// What Auto-Detect or Find is looking for, and for how long ("" when neither runs): on a slow machine
+// loading the model alone takes long enough to look as if the button did nothing (#235).
+std::string findingLine() {
+    if (!gDetect.running) return "";
+    const int s = (int)std::chrono::duration<double>(std::chrono::steady_clock::now() - gDetect.started).count();
+    const std::string what = gDetect.target.empty() ? std::string("subjects") : "\"" + gDetect.target + "\"";
+    return gDetect.node + ": finding " + what + " on frame " + std::to_string((int)gDetect.frame) + "...  " + std::to_string(s) + " s";
 }
 
 }  // namespace
@@ -270,6 +281,8 @@ void drawAITrackerViewer(App& app, UiState&, ImDrawList* dl, ImVec2 p0, ImVec2 p
                           pts[gS.hot].value("name", std::string()).c_str(), s.x, s.y, nv.x, nv.y, (int)std::lround(s.vis * 100));
             dl->AddText(ImVec2(p0.x + 10, p0.y + 24), IM_COL32(220, 220, 220, 220), label);
         }
+        const std::string fl = findingLine();
+        if (!fl.empty()) dl->AddText(ImVec2(p0.x + 10, p0.y + 40), IM_COL32(255, 220, 90, 240), fl.c_str());
         const std::string tl = trackingLine();
         if (!tl.empty()) dl->AddText(ImVec2(p0.x + 10, p0.y + 40), IM_COL32(255, 220, 90, 240), (tl + "   (Esc cancels)").c_str());
     }
@@ -342,7 +355,12 @@ bool aiTrackerHotkeys(App& app, UiState&) {
 
 bool aiTrackerInfo(App& app, Node* n, const std::string& info) {
     if (info != "aitracker_points") return false;
+    const PanelToolState own(app, n, gS);
     syncNode(n);
+    if (gDetect.running && gDetect.node == n->name) {
+        ImGui::ProgressBar(-1.0f * (float)ImGui::GetTime(), ImVec2(-1, 0), "");
+        ImGui::TextWrapped("%s", findingLine().c_str());
+    }
     if (gRun.worker.running()) {
         const auto st = gRun.worker.status();
         const float f = st.total > 0 ? (float)st.done / st.total : 0.0f;
@@ -603,6 +621,7 @@ bool startAutoDetect(App& app, Node* n) {
     gDetect.node = name, gDetect.frame = frame, gDetect.W = fmt.width, gDetect.H = fmt.height;
     gDetect.error.clear(), gDetect.found.clear(), gDetect.device.clear(), gDetect.target.clear();
     gDetect.reported = false;
+    gDetect.started = std::chrono::steady_clock::now();
     gDetect.running = true;
     App* ap = &app;
     gDetect.thread = std::thread([ap, name, dir, o, frame, config, working, display, view] {
@@ -675,6 +694,7 @@ bool startFindTarget(App& app, Node* n, const std::string& typed) {
     gDetect.error.clear(), gDetect.found.clear(), gDetect.device.clear();
     gDetect.target = target;
     gDetect.reported = false;
+    gDetect.started = std::chrono::steady_clock::now();
     gDetect.running = true;
     App* ap = &app;
     gDetect.thread = std::thread([ap, name, dir, target, frame, config, working, display, view] {

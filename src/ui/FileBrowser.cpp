@@ -484,6 +484,8 @@ void openFileDialog(UiState& ui, const std::string& title, bool saving, std::vec
     d.allowNext = false;
     d.title = title;
     d.exts = std::move(exts);
+    static const std::set<std::string> kDocuments = {".weld", ".strata", ".nk", ".nkind", ".nknc", ".json", ".py"};
+    d.documents = !d.exts.empty() && std::all_of(d.exts.begin(), d.exts.end(), [](const std::string& e) { return kDocuments.count(e) > 0; });
     d.onOk = std::move(onOk);
     d.error.clear();
     d.filename.clear();
@@ -532,9 +534,10 @@ void drawFileDialog(App& app, UiState& ui) {
     bool next = false;           // Next: open and stay
 
     // the listing (again when the folder, flags or filter change, and every few seconds)
-    const std::string listKey = d.dir + "|" + (d.sequences ? "s" : "") + (d.splitSeq ? "p" : "") + "|" + d.filter;
+    bool& sequences = d.documents ? d.documentSequences : d.sequences;
+    const std::string listKey = d.dir + "|" + (sequences ? "s" : "") + (d.splitSeq ? "p" : "") + "|" + d.filter;
     if (listKey != gB.listed || ImGui::GetTime() - gB.listedAt > 3.0) {
-        gB.rows = listDir(d.dir, d.sequences, d.splitSeq, d.filter, d.pickDir);
+        gB.rows = listDir(d.dir, sequences, d.splitSeq, d.filter, d.pickDir);
         gB.listed = listKey;
         gB.listedAt = ImGui::GetTime();
     }
@@ -778,7 +781,7 @@ void drawFileDialog(App& app, UiState& ui) {
     }
 
     // ---------------- sequences, split seq, filter, buttons
-    kit::checkbox("sequences", &d.sequences, "show numbered files as one sequence row");
+    kit::checkbox("sequences", &sequences, "show numbered files as one sequence row");
     ImGui::SameLine();
     kit::checkbox("split seq", &d.splitSeq, "a row per run of consecutive frames");
     ImGui::SameLine();

@@ -116,7 +116,11 @@ struct ViewerState {
     // Pixel Analyzer (its panel open: Shift+Ctrl+drag a box in the viewer)
     // Follow a Tracker: the view moves with the track (stabilised viewing while painting)
     std::string follow;
-    double followRef[2] = {0, 0};  // the view centre, in the tracker's reference frame
+    std::string followPoint;       // one of its points, by name ("": the tracker's own solve)
+    double followRef[2] = {0, 0};  // the view centre, in the tracker's reference frame (or from the point)
+    double followFrame = 0;        // the frame and view centre Follow last set, to tell a pan since
+    ImVec2 followPan;
+    ImVec2 screenCentre;           // where the view's centre is on screen (scripted tests)
     Box analyzeBox;  // full-res pixels
     bool analyzeDrag = false;
     ImVec2 analyzeStart;
@@ -275,9 +279,14 @@ struct RotoState {
     // finished strokes, still previewed until the viewer's render has them all (no gap, no flicker).
     // All of them: painting the next stroke before the render caught up used to hide the ones
     // before it until it did (#166).
-    std::vector<json> pendingStrokes;
-    uint64_t pendingSerial = 0;
-    double pendingT = 0;
+    // Each goes when the picture in the viewer has it, and not before: a render of the strokes before
+    // it, or a quick low-res pass, used to count, and the newest stroke blinked out (#235).
+    struct PendingStroke {
+        json stroke;
+        double t = 0;        // when it was let go
+        uint64_t edits = 0;  // the edit that added it (0: not in the comp yet)
+    };
+    std::vector<PendingStroke> pendingStrokes;
     float brushColor[4] = {1, 1, 1, 1};
     std::string brushRange = "all";        // dodge / burn: all, shadows, midtones, highlights
     float brushSize = 25, brushHardness = 0.2f, brushOpacity = 1;
@@ -398,6 +407,9 @@ struct FileDialogState {
     std::string error;
     std::string filter;      // "*.exr *.png" (empty: everything)
     bool sequences = true, splitSeq = false, preview = true;
+    // Comps, scripts and settings: numbered ones are versions, each a file of its own (#235). Its own
+    // switch, so turning either on or off leaves the other alone.
+    bool documents = false, documentSequences = false;
 };
 
 // Curve editor / dope sheet: a curve is a node's param, or one component of a vector param.
@@ -599,6 +611,8 @@ std::string workspaceName(int slot);  // "" = nothing saved there (slot 1: "Comp
 bool workspaceSaved(int slot);
 std::string workspaceLayout(int slot);  // the saved layout ("" = none)
 void drawToolbar(App& app, UiState& ui);
+// Follow (the viewer's menu): a Tracker or AITracker, or one of its points by name.
+bool followInViewer(App& app, ViewerState& v, const std::string& node, const std::string& point);
 void drawViewer(App& app, UiState& ui);
 void drawTimeline(App& app, UiState& ui);
 // The timeline's fixed height (it never resizes vertically) and keeping its dock node at it.
@@ -687,6 +701,31 @@ struct ViewXf {
 // A node's format at full resolution (the UI's engine; the project's format if it can't be read).
 Format nodeFormatUI(App& app, Node* n, double f);
 Node* activeToolNode(App& app);  // Roto, RotoPaint or Tracker whose panel was opened last
+
+// A tool's viewer state (selection, a drag, an armed button) belongs to the node whose tools are
+// live in the viewer. Another node's Properties panel draws with a state of its own while this is in
+// scope: sharing it, two panels of one kind each cleared the selection every frame, and nothing in
+// the viewer could be selected or moved (#65, #235).
+template <class State>
+class PanelToolState {
+public:
+    PanelToolState(App& app, const Node* n, State& live) : live_(live) {
+        static std::map<std::string, State> parked;
+        if (activeToolNode(app) == n) return;
+        own_ = &parked[n->name];
+        std::swap(live_, *own_);
+    }
+    ~PanelToolState() {
+        if (own_) std::swap(live_, *own_);
+    }
+    PanelToolState(const PanelToolState&) = delete;
+    PanelToolState& operator=(const PanelToolState&) = delete;
+
+private:
+    State& live_;
+    State* own_ = nullptr;
+};
+
 Node* activeRoto(App& app);
 Node* activeTracker(App& app);
 Node* activePlanar(App& app);
