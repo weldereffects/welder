@@ -57,8 +57,8 @@ public:
         return true;
     }
     Format format(Engine& e, double frame) override {
-        Node* to = nullptr;
-        redirect(frame, to);
+        Node* to = input(0);  // (disabled: its first input)
+        if (!bypassed(frame)) redirect(frame, to);
         return to ? to->format(e, frame) : Node::format(e, frame);
     }
     void render(RenderArgs&, Image& out) override { std::fill(out.data.begin(), out.data.end(), 0.0f); }

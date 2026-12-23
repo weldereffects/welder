@@ -1877,12 +1877,23 @@ void knobBody(Ctx& c, const KnobDef& k) {
             }
             if (!cur.empty() && std::find(opts.begin(), opts.end(), cur) == opts.end()) opts.push_back(cur);
         }
+        // the whole list where there's room above or below the field, never over it (letting go of the click
+        // would pick what's there); a list that scrolls opens at the current one (#232)
+        {
+            const ImGuiViewport* vp = ImGui::GetWindowViewport();
+            const float y = ImGui::GetCursorScreenPos().y, pad = ImGui::GetStyle().DisplaySafeAreaPadding.y + 4;
+            const float room = std::max(y - vp->WorkPos.y, vp->WorkPos.y + vp->WorkSize.y - y - ImGui::GetFrameHeight()) - pad;
+            const float row = ImGui::GetTextLineHeightWithSpacing(), most = 30 * row + 2 * ImGui::GetStyle().WindowPadding.y;
+            ImGui::SetNextWindowSizeConstraints(ImVec2(0, 0), ImVec2(FLT_MAX, std::max(4 * row, std::min(room, most))));
+        }
         if (kit::beginCombo("##c", cur.c_str(), k.width > 0 ? k.width * theme().uiScale : std::min(avail, 220.0f * theme().uiScale))) {
-            for (auto& o : opts)
+            for (auto& o : opts) {
                 if (ImGui::Selectable(o.c_str(), o == cur)) {
                     c.app.checkpoint();
                     change(c, k.name, [o](json& j) { j = o; });
                 }
+                if (o == cur) ImGui::SetItemDefaultFocus();
+            }
             ImGui::EndCombo();
         }
     } else if (k.type == Knob::Format) {

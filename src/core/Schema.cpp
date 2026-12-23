@@ -196,10 +196,10 @@ std::vector<KnobDef> ccRange(const std::string& pre) {
     return r;
 }
 
-const std::vector<std::string> kMergeOps = {
-    "over", "under", "plus", "minus", "from", "multiply", "screen", "max", "min", "difference", "divide", "in",
-    "out", "atop", "xor", "mask", "stencil", "copy", "average", "hypot", "overlay", "hard-light",
-    "conjoint-over", "disjoint-over", "geometric"};
+const std::vector<std::string> kMergeOps = {  // alphabetical, as the menu shows them (#232)
+    "atop", "average", "conjoint-over", "copy", "difference", "disjoint-over", "divide", "from", "geometric",
+    "hard-light", "hypot", "in", "mask", "max", "min", "minus", "multiply", "out", "over", "overlay", "plus",
+    "screen", "stencil", "under", "xor"};
 
 std::vector<NodeDef> build() {
     std::vector<NodeDef> d;

@@ -1366,6 +1366,36 @@ int main(int argc, char** argv) {
         CHECK_NEAR(p[img->ch("G")], 0.5f * 2 + 0.125f, 1e-5);
         auto e2 = render(*c, "Empty");  // no Output: its first input
         CHECK_NEAR(e2->px(3, 3)[e2->ch("B")], 1.0f, 1e-6);
+        {  // disabled, or outside its lifetime, a group passes its first input, also where it had rendered already (#231)
+            Engine e;
+            auto red = [&](const char* node, double f) {
+                Node* n = c->find(node);
+                return e.renderRegion(n, f, n->format(e, f).box())->px(10, 10)[0];
+            };
+            Node* g = c->find("G");
+            const float on = 0.25f * 2 + 1 + 0.125f, off = 0.25f;
+            CHECK_NEAR(red("After", 1), on, 1e-5);
+            const uint64_t was = e.hash(g, 1);
+            g->params.data["disable"] = true;
+            Engine::graphChanged();
+            CHECK(e.hash(g, 1) != was);
+            CHECK_NEAR(red("G", 1), off, 1e-6);
+            CHECK_NEAR(red("After", 1), off, 1e-6);
+            g->params.data.erase("disable");
+            Engine::graphChanged();
+            CHECK_NEAR(red("After", 1), on, 1e-5);
+            c->find("C2")->params.data["format"] = {48, 32};  // (the group's own format isn't its input's)
+            c->find("O")->inputs = {c->find("Ib")};
+            g->params.data.update({{"useLifetime", true}, {"lifetimeStart", 5}, {"lifetimeEnd", 9}});
+            Engine::graphChanged();
+            CHECK(g->format(e, 5).width == 48 && c->format.width != 48 && g->format(e, 4).width == c->format.width);
+            CHECK_NEAR(red("After", 5), 1.0f, 1e-6);
+            CHECK_NEAR(red("After", 4), off, 1e-6);
+            for (const char* k : {"useLifetime", "lifetimeStart", "lifetimeEnd"}) g->params.data.erase(k);
+            c->find("C2")->params.data.erase("format");
+            c->find("O")->inputs = {c->find("N")};
+            Engine::graphChanged();
+        }
         auto lone = render(*c, "Lone");  // an Input outside a group: black
         CHECK_NEAR(lone->px(3, 3)[lone->ch("R")], 0.0f, 1e-6);
         // loops through a group are refused
