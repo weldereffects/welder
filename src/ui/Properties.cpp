@@ -2868,7 +2868,7 @@ void infoKnob(Ctx& c, const KnobDef& k) {
         ro("center", "%.2f", {sh.cx, sh.cy});
         return;
     }
-    if (k.info == "tracker_panel") return;  // (drawn by drawTrackerPanel)
+    if (k.info == "tracker_panel" || k.info == "planar_panel") return;  // (drawn by drawTrackerPanel / drawPlanarPanel)
     if (k.info == "scene3d") {  // Scene3D: what the scene holds, and its cards
         Node* n = c.node;
         auto* src = dynamic_cast<scene3d::SceneSource*>(n);
@@ -3145,7 +3145,7 @@ void infoKnob(Ctx& c, const KnobDef& k) {
         else if (!st.empty()) ImGui::TextColored(ImVec4(0.55f, 0.85f, 0.5f, 1), "%s", st.c_str());
         return;
     }
-    if (aiTrackerInfo(c.app, c.node, k.info)) return;  // AITracker: the points list
+    if (aiTrackerInfo(c.app, c.ui, c.node, k.info)) return;  // AITracker: the points, tracking and export
     if (vanishCamInfo(c.app, c.node, k.info)) return;  // VanishingCamera: the solve and the lines
     if (k.info == "flowpaint") {  // FlowField: the painted strokes and how to paint
         const json* st = findParam(c.node, "strokes");
@@ -3534,7 +3534,7 @@ void buttonAction(Ctx& c, const std::string& action) {
         });
         return;
     }
-    if (aiTrackerButton(c.app, c.node, action)) return;  // AITracker: Track / Add Point / Clear Points
+    if (aiTrackerButton(c.app, c.node, action)) return;  // AITracker: the ait_* actions (track, add, clear)
     if (vanishCamButton(c.app, c.node, action)) return;  // VanishingCamera: starter lines, clear, export
     if (action == "flow_paint_clear") {  // FlowField: remove every painted stroke
         std::string name = c.node->name;
@@ -3875,7 +3875,9 @@ static void nodePanelBody(App& app, UiState& ui, Node* n, bool* keepOpen) {
             shown.insert(k);
     } else if (n->type == "PlanarTracker") {
         drawPlanarPanel(app, ui, n);
-        for (const char* k : {"region", "surface", "reference_frame", "keys", "transform", "filter", "min_score"}) shown.insert(k);
+        for (const char* k : {"region", "surface", "reference_frame", "keys"}) shown.insert(k);
+        if (def)
+            for (auto& k : def->knobs) shown.insert(k.name);  // (the Settings and Transform tabs)
     } else if (n->type == "Tracker") {
         drawTrackerPanel(app, ui, n);
         for (const char* k : {"tracks", "min_score", "pattern_update"}) shown.insert(k);

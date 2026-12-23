@@ -57,7 +57,7 @@ def points(when):
 near = lambda a, b: abs(a - b) < 3
 expect("Add Point armed the viewer", "AITRACK armed 1" in out)
 armed, pts = points("added")
-expect("the click placed one point (and Add Point turned off)", pts is not None and len(pts) == 1 and armed == 0)
+expect("the click placed one point (add point stays on for the next)", pts is not None and len(pts) == 1 and armed == 1)
 if pts:
     p = pts[0]
     kx, ky, kv = p["x"]["keys"], p["y"]["keys"], p["vis"]["keys"]

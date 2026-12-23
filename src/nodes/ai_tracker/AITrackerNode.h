@@ -47,6 +47,9 @@ void setKey(json& value, double frame, double v, const char* interp = "linear");
 bool hasKeyAt(const json& value, double frame);
 // Remove the key on `frame` (the last key removed leaves the value it had).
 void removeKey(json& value, double frame);
+// Remove the point's keys after (dir > 0) or before (dir < 0) `frame`, or (0) all of them: the point
+// then keeps where it was on `frame`, keyed there.
+void clearKeys(json& point, double frame, int dir);
 // Every frame that has a key on x, y or vis, in order.
 std::vector<double> keyFrames(const json& point);
 
@@ -72,6 +75,17 @@ bool outputMatrix(const json& params, double frame, double m[9], double defaultR
 
 // A new point "point N" (the first free N) keyed at (x, y) on `frame`, visible there.
 json newPoint(const json& points, double frame, double x, double y);
+
+// A new point following the average position of points `which`, on the frames they all have.
+json averagePoint(const json& points, const std::vector<int>& which);
+
+// The points as a Tracker's tracks (nodes/Track.h), for what the two nodes share (exports, Empties):
+// a key on every frame between a point's first and last key, none where it's hidden. T is on, and
+// with two or more enabled points R and S as well.
+json toTracks(const json& params);
+// The same for a motion with rotation and scale from a Track Scale point (as outputMatrix takes it):
+// that point, and a second one held to it at a fixed distance. toTracks when there is no such point.
+json motionTracks(const json& params);
 
 // The Curve Editor's names for a point's curves: "x", "y", "visibility", "rotate", "scale".
 inline std::string curveLabel(const std::string& key) { return key == "vis" ? "visibility" : key; }

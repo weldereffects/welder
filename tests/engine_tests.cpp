@@ -5693,6 +5693,40 @@ int main(int argc, char** argv) {
         CHECK_NEAR(px(k, 21, 24, "R"), 0.2, 1e-5);
     });
 
+    test("PlanarTracker: another reference frame, clearing keys (#235)", [] {
+        // a plane that turns, grows and shifts: frame 1 is the reference
+        json keys = json::array();
+        auto H = [](double f) {
+            const double t = f - 1;
+            return planar::H3{1 + 0.01 * t, -0.02 * t, 4 * t, 0.02 * t, 1 + 0.01 * t, -3 * t, 0.00001 * t, 0.00002 * t, 1};
+        };
+        for (int f = 1; f <= 10; ++f) planar::setKey(keys, f, H(f), 0.9);
+        const json before = {{"region", {{100, 100}, {300, 110}, {290, 220}}}, {"surface", {{100, 100}, {300, 100}, {300, 220}, {100, 220}}},
+                             {"reference_frame", 1}, {"keys", keys}};
+        json after = before;
+        CHECK(!planar::setReference(after, 12) && after == before);  // not tracked there
+        CHECK(planar::setReference(after, 6));
+        CHECK(after["reference_frame"] == 6 && after["keys"].size() == 10);
+        double worst = 0;  // the region and surface are where they were, on every frame
+        for (int f = 1; f <= 10; ++f)
+            for (const char* shape : {"region", "surface"})
+                for (size_t i = 0; i < before[shape].size(); ++i) {
+                    double ax, ay, bx, by;
+                    planar::apply(*planar::homographyAt(before["keys"], f), before[shape][i][0], before[shape][i][1], ax, ay);
+                    planar::apply(*planar::homographyAt(after["keys"], f), after[shape][i][0], after[shape][i][1], bx, by);
+                    worst = std::max(worst, std::hypot(ax - bx, ay - by));
+                }
+        CHECK(worst < 0.005);
+        const auto I = *planar::homographyAt(after["keys"], 6);
+        CHECK(I == planar::identity());
+        // clearing keeps the reference frame's key
+        json c = before;
+        planar::clearTracked(c, 5, -1);
+        CHECK(c["keys"].size() == 7 && c["keys"][0][0] == 1 && c["keys"][1][0] == 5);
+        planar::clearTracked(c, 5, 0);
+        CHECK(c["keys"].size() == 1 && c["keys"][0][0] == 1);
+    });
+
     test("planar tracking: perspective motion recovered to a fraction of a pixel", [] {
         auto tex = [](double x, double y) {
             return (float)(0.5 + 0.25 * std::sin(x * 0.21) * std::cos(y * 0.17) + 0.15 * std::sin((x - 2 * y) * 0.05) +
@@ -6755,6 +6789,60 @@ int main(int argc, char** argv) {
         CHECK(r1 && a1 && r1->data == a1->data);
     });
 
+    test("AITracker: its points as tracks (exports), averaging, clearing, read by expressions (#235)", [] {
+        using namespace aitrack;
+        json pts = json::array();
+        pts.push_back(newPoint(pts, 1, 100, 100));
+        pts.push_back(newPoint(pts, 1, 200, 100));
+        keyPosition(pts[0], 11, 120, 100);  // the pair turns 90 degrees and moves
+        keyPosition(pts[1], 11, 120, 200);
+        keyVisibility(pts[1], 5, 1), keyVisibility(pts[1], 6, 0), keyVisibility(pts[1], 7, 0), keyVisibility(pts[1], 8, 1);
+        json P = {{"points", pts}, {"reference_frame", 1}, {"output", "MatchMove"}};
+        const json tr = toTracks(P);
+        CHECK(tr.size() == 2 && tr[0]["name"] == "point 1" && tr[0]["R"] == true);
+        CHECK(track::keysOf(tr[0]).size() == 11);                            // every frame
+        CHECK(track::keysOf(tr[1]).size() == 9 && !track::trackedAt(tr[1], 6));  // but not where it's hidden
+        CHECK_NEAR(track::positionAt(tr[0], 6)->first, 110, 1e-9);
+        // the match-move solved from the tracks is the node's own
+        auto same = [](const json& params, double f) {
+            double m[9];
+            CHECK(outputMatrix(params, f, m, 1));
+            json p = {{"tracks", motionTracks(params)}, {"transform", "match-move"}, {"reference_frame", 1}};
+            const track::Affine A = track::trackerTransform(p, f);
+            for (auto [x, y] : {std::pair<double, double>{0, 0}, {300, 50}}) {
+                double ax, ay;
+                A.apply(x, y, ax, ay);
+                CHECK_NEAR(ax, m[0] * x + m[1] * y + m[2], 1e-6);
+                CHECK_NEAR(ay, m[3] * x + m[4] * y + m[5], 1e-6);
+            }
+        };
+        same(P, 11);
+        json Q = P;  // a Track Scale point: its own rotation and scale
+        keyRotateScale(Q["points"][0], 1, 0, 1);
+        keyRotateScale(Q["points"][0], 11, 30, 1.5);
+        same(Q, 11);
+        // average, on the frames both have
+        const json av = averagePoint(pts, {0, 1});
+        CHECK(av["name"] == "average");
+        CHECK_NEAR(sampleAt(av, 1).x, 150, 1e-9);
+        CHECK_NEAR(sampleAt(av, 11).y, 150, 1e-9);
+        // clear: before, after, all (keeps where it was)
+        json p = pts[1];
+        clearKeys(p, 6, 1);
+        CHECK((keyFrames(p) == std::vector<double>{1, 5, 6}));
+        p = pts[0];
+        clearKeys(p, 6, 0);
+        CHECK(keyFrames(p) == std::vector<double>{6});
+        CHECK_NEAR(sampleAt(p, 6).x, 110, 1e-9);
+        // expressions, as a Tracker's tracks
+        auto c = comp(json::array({{{"name", "C"}, {"type", "Constant"}},
+                                   {{"name", "A1"}, {"type", "AITracker"}, {"inputs", {"C"}}, {"params", P}},
+                                   {{"name", "T"}, {"type", "Transform"}, {"inputs", {"C"}},
+                                    {"params", {{"translate", {json{{"expr", "A1.point_1.x"}}, json{{"expr", "A1.point_2.y"}}}}}}}}));
+        const auto v = c->find("T")->params.vec<2>("translate", 6, {0, 0});
+        CHECK_NEAR(v[0], 110, 1e-9);
+        CHECK_NEAR(v[1], 150, 1e-9);
+    });
     test("AITracker: passes the plate through; point keys are native curves", [] {
         using namespace aitrack;
         // no points yet: the same pixels as its input, whatever the knobs say

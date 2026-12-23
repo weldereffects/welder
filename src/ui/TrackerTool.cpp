@@ -29,6 +29,7 @@
 #include "ViewerGL.h"
 #include "imgui_internal.h"
 #include "PanelKit.h"
+#include "TrackControls.h"
 #include "nodes/Track.h"
 
 namespace strata::ui {
@@ -303,50 +304,6 @@ void drawPatch(ImDrawList* dl, const Tex* t, const Box& box, const Box& region, 
     dl->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
 }
 
-// An Empty on each of these tracks' points: a 2D null whose position follows the track point
-// (pattern centre plus its offset) on every tracked frame, as keys. Something to link other
-// nodes to (Empty1.position), parked beside the Tracker.
-void addEmpties(App& app, Node* n, std::vector<int> which) {
-    if (!n) return;
-    const json tracks = n->params.data.value("tracks", json::array());
-    if (which.empty()) {
-        app.message("select a track first: its point gets the Empty");
-        return;
-    }
-    struct Made { std::string base; json params; json ui; };
-    std::vector<Made> made;
-    int row = 0;
-    for (int i : which) {
-        if (i < 0 || i >= (int)tracks.size()) continue;
-        const json& t = tracks[i];
-        json kx = {{"keys", json::array()}, {"interp", "linear"}}, ky = kx;
-        for (double f : track::trackedFrames(json::array({t}))) {
-            auto k = track::sampleAt(t, f);
-            if (!k) continue;
-            auto [ox, oy] = track::offsetAt(t, f);
-            kx["keys"].push_back({f, std::round((k->x + ox) * 1000) / 1000});
-            ky["keys"].push_back({f, std::round((k->y + oy) * 1000) / 1000});
-        }
-        if (kx["keys"].empty()) continue;
-        const std::string tn = t.value("name", "track " + std::to_string(i + 1));
-        json params = {{"position", {kx, ky}}, {"follows", n->name + " / " + tn}};
-        json uij = {{"x", n->ui.value("x", 0.0) + 140}, {"y", n->ui.value("y", 0.0) + 50.0 * row++}};
-        made.push_back({"Empty", params, uij});
-    }
-    if (made.empty()) {
-        app.message("Empty: the selected tracks have no tracked frames yet");
-        return;
-    }
-    app.checkpoint();
-    app.edit([&app, made](Comp& c) {
-        std::set<std::string> names;
-        for (auto& m : made)
-            if (Node* e = c.addNode("Empty", "", m.params, m.ui)) names.insert(e->name);
-        app.selection = names;
-        app.message("placed " + std::to_string(names.size()) + " Empty node(s) on the track point(s)");
-    });
-}
-
 }  // namespace
 
 Node* activeTracker(App& app) {
@@ -375,6 +332,7 @@ void drawTrackerToolbar(App& app, UiState& ui) {
     if (st.node != n->name) {
         st.node = n->name;
         st.sel.clear();
+        st.addMode = false;
     }
     const std::string name = n->name;
     const double frame = app.frame;
@@ -409,7 +367,7 @@ void drawTrackerToolbar(App& app, UiState& ui) {
     tip("On: click in the viewer to place a track (Ctrl+Alt+click works any time)");
     ImGui::SameLine(0, 2);
     ImGui::BeginDisabled(st.sel.empty());
-    if (ImGui::SmallButton("empty")) addEmpties(app, n, std::vector<int>(st.sel.begin(), st.sel.end()));
+    if (ImGui::SmallButton("empty")) trackui::addEmpties(app, n, tracks, std::vector<int>(st.sel.begin(), st.sel.end()));
     ImGui::EndDisabled();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
         ImGui::SetTooltip("An Empty on each selected track's point: a 2D null that follows the point,\n"
@@ -461,6 +419,9 @@ void drawTrackerToolbar(App& app, UiState& ui) {
     ImGui::SameLine(0, 2);
     if (ImGui::SmallButton(">>|")) trackDir(app, ui, n, 1, true);
     tip("track forward to the end (V)");
+    ImGui::SameLine(0, 2);
+    if (ImGui::SmallButton("both")) trackDir(app, ui, n, 0, true);
+    tip("track both ways: to the end, then back to the start");
     ImGui::SameLine(0, 2);
     if (ImGui::SmallButton("R")) {
         auto [a, b] = app.visibleRange();
@@ -559,6 +520,7 @@ void drawTrackerViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 
     if (st.node != n->name) {
         st.node = n->name;
         st.sel.clear();
+        st.addMode = false;
     }
     const json& tracks = tracksOf(n);
     for (auto it = st.sel.begin(); it != st.sel.end();) it = *it < (int)tracks.size() ? std::next(it) : st.sel.erase(it);
@@ -924,7 +886,7 @@ void drawTrackerViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 
         if (tracking) std::snprintf(label, sizeof(label), "%s  tracking frame %g   Esc: stop", n->name.c_str(), ts.frame);
         else
             std::snprintf(label, sizeof(label), "%s  %s   drag: keyframe   Ctrl+drag: offset   Z X C V: track   Shift+C/V: key track",
-                          n->name.c_str(), st.addMode ? "ADD TRACK: click to place" : "Ctrl+Alt+click: add track");
+                          n->name.c_str(), st.addMode ? "ADD TRACK: click to place (Esc: done)" : "Ctrl+Alt+click: add track");
         dl->AddText(ImVec2(p0.x + 10, p1.y - 22), IM_COL32(150, 230, 160, 200), label);
     }
 
@@ -1093,6 +1055,7 @@ void drawTrackerViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 
 bool trackerHotkeys(App& app, UiState& ui) {
     Node* n = activeTracker(app);
     if (!n) return false;
+    TrackerState& st = ui.tracker;
     ImGuiIO& io = ImGui::GetIO();
     auto pressed = [&](ImGuiKey k, bool shift = false, bool ctrl = false) {
         return io.KeyCtrl == ctrl && io.KeyShift == shift && !io.KeyAlt && ImGui::IsKeyPressed(k, false);
@@ -1103,6 +1066,10 @@ bool trackerHotkeys(App& app, UiState& ui) {
             return true;
         }
         return false;
+    }
+    if (st.addMode && pressed(ImGuiKey_Escape)) {
+        st.addMode = false;
+        return true;
     }
     if (keymap::act("tracker.back_all")) { trackDir(app, ui, n, -1, true); return true; }
     if (keymap::act("tracker.back_one")) { trackDir(app, ui, n, -1, false); return true; }
@@ -1139,6 +1106,7 @@ void drawTrackerPanel(App& app, UiState& ui, Node* n) {
     if (st.node != name) {
         st.node = name;
         st.sel.clear();
+        st.addMode = false;
     }
     for (auto it = st.sel.begin(); it != st.sel.end();) it = *it < (int)tracks.size() ? std::next(it) : st.sel.erase(it);
     const bool running = app.trackStatus().running;
@@ -1276,13 +1244,8 @@ void drawTrackerPanel(App& app, UiState& ui, Node* n) {
 
     // ---- buttons
     ImGui::BeginDisabled(running);
-    if (ImGui::Button("add track")) {
-        Format f = app.comp->format;
-        int index = (int)tracks.size();
-        app.checkpoint();
-        editTracks(app, name, [f, frame](json& t) { t.push_back(track::newTrack(t, frame, f.width / 2.0, f.height / 2.0)); });
-        st.sel = {index};
-    }
+    if (trackui::armButton("add track", st.addMode, "Click in the viewer to place tracks where you want them (Ctrl+Alt+click works any time). Esc, or this again: done"))
+        st.addMode = !st.addMode;
     ImGui::SameLine();
     ImGui::BeginDisabled(st.sel.empty());
     if (ImGui::Button("delete tracks")) {
@@ -1312,6 +1275,50 @@ void drawTrackerPanel(App& app, UiState& ui, Node* n) {
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("One new track following the average of the selected tracks (steadier for stabilizing)");
     ImGui::EndDisabled();
     ImGui::EndDisabled();
+
+    // ---- tracking (the same rows on every tracker: TrackControls.h)
+    {
+        const TrackStatus ts = app.trackStatus();
+        trackui::Transport t;
+        t.running = running;
+        t.can = !tracks.empty();
+        t.what = "the selected tracks (all enabled ones, if none are selected)";
+        if (running && ts.node == name) t.done = ts.done, t.total = ts.total;
+        t.track = [&](int dir, bool all) { trackDir(app, ui, n, dir, all); };
+        t.range = [&](double a, double b) { app.startTrackingRange(name, selectedOrAll(st), a, b); };
+        t.stop = [&] { app.stopTracking(); };
+        trackui::transportRows(app, t);
+        trackui::referenceRow(app, track::referenceFrame(n->params.data, frame), true, "The frame the Transform tab and the exports measure the motion from",
+                              [&](double f) { setNodeParam(app, name, "reference_frame", f); });
+        trackui::KeyRow k;
+        k.can = !running && !st.sel.empty();
+        k.what = "the selected tracks";
+        k.set = [&] { setKeyframes(app, n, st.sel, frame); };
+        k.del = [&] { deleteKeyframes(app, n, st.sel, frame); };
+        k.clear = [&](int dir) { clearTracks(app, n, st.sel, frame, dir); };
+        trackui::keyRow(k);
+        auto tip = [](const char* text) {
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", text);
+        };
+        kit::rowLabel("keyframe tracking");
+        ImGui::BeginDisabled(running || tracks.empty());
+        if (ImGui::Button("key track")) keyTrack(app, ui, n, false);
+        tip("Track between the keyframes either side of this frame (Shift+C)");
+        ImGui::SameLine();
+        if (ImGui::Button("key track all")) keyTrack(app, ui, n, true);
+        tip("Track between every pair of keyframes (Shift+V)");
+        ImGui::EndDisabled();
+        kit::rowLabel("pattern");
+        ImGui::BeginDisabled(running || st.sel.empty());
+        if (ImGui::Button("grab here")) setKeyframes(app, n, st.sel, frame);
+        tip("Take a new pattern for the selected tracks from this frame (keyframes them here). When tracking does it by itself: the Settings tab");
+        ImGui::SameLine();
+        if (ImGui::Button("clear offset")) clearOffsets(app, n, st.sel);
+        tip("Remove the selected tracks' offsets");
+        ImGui::EndDisabled();
+        kit::rowLabel("viewer");
+        kit::checkbox("centre on selected", &st.centerViewer, "The viewer follows the selected tracks: a good track's feature sits still");
+    }
 
     // ---- fill gaps: frames where a track lost its feature
     ImGui::Spacing();
@@ -1400,162 +1407,10 @@ void drawTrackerPanel(App& app, UiState& ui, Node* n) {
         ImGui::EndDisabled();
     }
 
-    // ---- an Empty on a track point
-    ImGui::Spacing();
-    ImGui::SeparatorText("Empty");
-    ImGui::BeginDisabled(st.sel.empty());
-    if (ImGui::Button("place on selected tracks")) addEmpties(app, n, std::vector<int>(st.sel.begin(), st.sel.end()));
-    ImGui::EndDisabled();
-    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-        ImGui::SetTooltip("A 2D null on each selected track's point that follows it (baked keys), to link other nodes to");
-    {  // no Empty needed: any knob can read a track straight from the Tracker (live, follows re-tracking)
-        std::string tn = "track_1";
-        const json tr = n->params.data.value("tracks", json::array());
-        const int first = st.sel.empty() ? 0 : *st.sel.begin();
-        if (first >= 0 && first < (int)tr.size()) {
-            tn = tr[first].value("name", "track " + std::to_string(first + 1));
-            for (char& ch : tn)
-                if (!std::isalnum((unsigned char)ch)) ch = '_';
-        }
-        ImGui::TextDisabled("or link straight to a track: %s.%s.x / .y", n->name.c_str(), tn.c_str());
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Any knob's expression can read a track's point from this Tracker, live (it follows when you\n"
-                              "track again): e.g. a Transform's translate x = %s.%s.x. Outside the tracked frames it holds\n"
-                              "the first / last position.", n->name.c_str(), tn.c_str());
-    }
+    trackui::emptyRows(app, n, tracks, st.sel);
 
     // ---- export
-    ImGui::Spacing();
-    ImGui::SeparatorText("Export");
-    static const char* kExports[] = {"FourPoint (use current frame)", "FourPoint (use transform ref frame)", "FourPoint (stabilize)",
-                                     "Transform (stabilize)",           "Transform (match-move)",                "Transform (remove jitter)",
-                                     "Transform (add jitter)",          "ReferenceLink (match-move, live)",      "ReferenceLink (stabilize, live)"};
-    st.exportChoice = std::clamp(st.exportChoice, 0, (int)(sizeof(kExports) / sizeof(kExports[0])) - 1);
-    ImGui::SetNextItemWidth(300.0f * theme().uiScale);
-    if (kit::beginComboFlat("##export", kExports[st.exportChoice])) {
-        for (int k = 0; k < (int)(sizeof(kExports) / sizeof(kExports[0])); ++k)
-            if (ImGui::Selectable(kExports[k], st.exportChoice == k)) st.exportChoice = k;
-        ImGui::EndCombo();
-    }
-    ImGui::SameLine();
-    const bool create = ImGui::Button("create", ImVec2(100 * theme().uiScale, 0));
-    if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Make the chosen node beside the tracker. FourPoint uses four tracks: the selected ones, or the first four enabled.\n"
-                          "The Transform and FourPoint exports are baked (keys on every frame); ReferenceLink follows the tracker live.");
-    if (!create) return;
-    const double ref = track::referenceFrame(n->params.data, frame);
-    const std::string choice = kExports[st.exportChoice];
-    if (choice.rfind("ReferenceLink", 0) == 0) {
-        addReferenceLink(app, n, choice.find("stabilize") != std::string::npos);
-        return;
-    }
-    if (choice.rfind("Transform", 0) == 0) {
-        const std::string mode = choice.find("stabilize") != std::string::npos ? "stabilize"
-                                 : choice.find("remove") != std::string::npos  ? "remove jitter"
-                                 : choice.find("add") != std::string::npos     ? "add jitter"
-                                                                               : "match-move";
-        json p = n->params.data;
-        p["transform"] = mode;
-        p["reference_frame"] = ref;
-        auto frames = track::trackedFrames(tracks);
-        if (frames.empty()) {
-            app.message("export: no tracked frames");
-            return;
-        }
-        json tx = {{"keys", json::array()}, {"interp", "linear"}}, ty = tx, rot = tx, sc = tx;
-        double cx = 0, cy = 0;
-        int got = 0;
-        for (double f : frames) {
-            track::Solve sh;
-            track::trackerTransform(p, f, &sh);
-            if (!sh.ok) continue;
-            if (!got) {
-                cx = sh.cx;
-                cy = sh.cy;
-            }
-            // about the first frame's pivot
-            const double dxp = cx - sh.cx, dyp = cy - sh.cy;
-            const double r = sh.rotate * M_PI / 180.0, c = std::cos(r) * sh.scale, s = std::sin(r) * sh.scale;
-            const double ax = sh.cx + sh.tx + c * dxp - s * dyp - cx, ay = sh.cy + sh.ty + s * dxp + c * dyp - cy;
-            tx["keys"].push_back({f, std::round(ax * 1000) / 1000});
-            ty["keys"].push_back({f, std::round(ay * 1000) / 1000});
-            rot["keys"].push_back({f, std::round(sh.rotate * 10000) / 10000});
-            sc["keys"].push_back({f, std::round(sh.scale * 100000) / 100000});
-            ++got;
-        }
-        if (!got) {
-            app.message("export: nothing to solve (turn on T, R or S for some tracks)");
-            return;
-        }
-        json params = {{"translate", {tx, ty}}, {"rotate", rot}, {"scale", sc}, {"center", {cx, cy}}};
-        json uij = {{"x", n->ui.value("x", 0.0) + 140}, {"y", n->ui.value("y", 0.0)}};
-        app.checkpoint();
-        app.edit([&app, params, uij, mode](Comp& c) {
-            Node* t = c.addNode("Transform", "Transform", params, uij);
-            app.selection = {t->name};
-            app.message("exported " + t->name + " (" + mode + ")");
-        });
-        return;
-    }
-    // FourPoint
-    std::vector<int> use(st.sel.begin(), st.sel.end());
-    if (use.size() != 4) {
-        use.clear();
-        for (int i = 0; i < (int)tracks.size() && use.size() < 4; ++i)
-            if (tracks[i].value("enabled", true)) use.push_back(i);
-    }
-    if (use.size() != 4) {
-        app.message("FourPoint export needs four tracks (select four, or have four enabled)");
-        return;
-    }
-    const bool stabilize = choice.find("stabilize") != std::string::npos;
-    const double fromFrame = choice.find("current frame") != std::string::npos ? frame : ref;
-    json params = {{"invert", stabilize}};
-    // The corners follow the corner pin solved from all the pin tracks (the four chosen ones, plus
-    // any other enabled T tracks): frames where a corner was lost still get a corner, and extra
-    // tracks on the surface steady it. Not on the surface? Turn their T off.
-    std::vector<int> pins = track::pinTracks(tracks);
-    for (int i : use)
-        if (std::find(pins.begin(), pins.end(), i) == pins.end()) pins.push_back(i);
-    std::array<std::pair<double, double>, 4> from;
-    for (int k = 0; k < 4; ++k) {
-        const json& t = tracks[use[k]];
-        auto p = track::positionAt(t, fromFrame);
-        if (!p) {
-            app.message("FourPoint export: " + t.value("name", "track") + " has no position on frame " + std::to_string((int)fromFrame));
-            return;
-        }
-        from[k] = *p;
-        params["from" + std::to_string(k + 1)] = {p->first, p->second};
-    }
-    std::array<json, 8> curves;
-    for (auto& cv : curves) cv = {{"keys", json::array()}, {"interp", "linear"}};
-    int lost = 0;
-    for (double f : track::trackedFrames(tracks)) {
-        track::Fit fit = track::pinSolve(tracks, fromFrame, f, &pins);
-        if (!fit.ok) continue;
-        if (fit.model < 4) ++lost;
-        for (int k = 0; k < 4; ++k) {
-            double x, y;
-            if (auto own = track::trackedAt(tracks[use[k]], f); own && pins.size() == 4) {  // exactly four: their own positions
-                x = own->first;
-                y = own->second;
-            } else {
-                fit.H.apply(from[k].first, from[k].second, x, y);
-            }
-            curves[2 * k]["keys"].push_back({f, std::round(x * 1000) / 1000});
-            curves[2 * k + 1]["keys"].push_back({f, std::round(y * 1000) / 1000});
-        }
-    }
-    for (int k = 0; k < 4; ++k) params["to" + std::to_string(k + 1)] = {curves[2 * k], curves[2 * k + 1]};
-    json uij = {{"x", n->ui.value("x", 0.0) + 140}, {"y", n->ui.value("y", 0.0) + 40}};
-    app.checkpoint();
-    app.edit([&app, params, uij, lost](Comp& c) {
-        Node* t = c.addNode("FourPoint", "FourPoint", params, uij);
-        app.selection = {t->name};
-        app.message("exported " + t->name +
-                    (lost ? " (" + std::to_string(lost) + " frames had fewer than four tracks: solved from the rest; Fill gaps first for better)" : ""));
-    });
+    trackui::exportRows(app, n, tracks, st.sel, track::referenceFrame(n->params.data, frame), st.exportChoice);
 }
 
 // A ReferenceLink following `link`, referenced to the current frame, beside it.

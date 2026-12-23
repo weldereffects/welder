@@ -2000,6 +2000,7 @@ std::vector<TrackLive> App::trackLive() {
 
 void App::beginTrackJob(const std::string& name, int total, const std::string& label, std::function<void()> fn) {
     checkpoint();
+    trackHome_.reset();
     {
         std::lock_guard<std::mutex> l(trackM_);
         trackStatus_ = {true, name, frame, 0, std::max(1, total), label, steadyNow()};
@@ -2011,11 +2012,29 @@ void App::beginTrackJob(const std::string& name, int total, const std::string& l
 }
 
 void App::startTracking(const std::string& name, std::vector<int> which, int dir, bool all) {
-    auto [first, last] = visibleRange();
-    startTrackingRange(name, which, frame, all ? (dir > 0 ? last : first) : frame + dir);
+    startTrackingTo(name, std::move(which), frame, trackEnds(dir, all));
 }
 
 void App::startTrackingRange(const std::string& name, std::vector<int> which, double from, double to) {
+    startTrackingTo(name, std::move(which), from, {to});
+}
+
+// Where tracking from the current frame runs to: one end, or both (dir 0) that aren't already here.
+std::vector<double> App::trackEnds(int dir, bool all) const {
+    const auto [first, last] = visibleRange();
+    std::vector<double> to;
+    if (dir >= 0 && (!all || last > frame)) to.push_back(all ? last : frame + 1);
+    if (dir <= 0 && (!all || first < frame)) to.push_back(all ? first : frame - 1);
+    return to;
+}
+
+static int framesTo(double from, const std::vector<double>& to) {
+    int n = 0;
+    for (double t : to) n += (int)std::lround(std::fabs(t - from));
+    return n;
+}
+
+void App::startTrackingTo(const std::string& name, std::vector<int> which, double from, std::vector<double> to) {
     if (trackStatus().running) return;
     if (track_.joinable()) track_.join();
     Node* n = node(name);
@@ -2038,14 +2057,13 @@ void App::startTrackingRange(const std::string& name, std::vector<int> which, do
         ok.push_back(i);
     }
     if (ok.empty()) return;
-    if (std::fabs(to - from) < 0.5) {
+    const int total = framesTo(from, to);
+    if (total < 1) {
         message("tracking: already at the end of the frame range");
         return;
     }
-    const int dir = to > from ? 1 : -1;
-    beginTrackJob(name, (int)std::lround(std::fabs(to - from)), "tracking", [this, name, ok, from, to, dir] {
-        trackRun(name, ok, from, to, dir, {});
-    });
+    beginTrackJob(name, total, "tracking", [this, name, ok, from, to] { trackRun(name, ok, from, to, {}); });
+    if (to.size() > 1) trackHome_ = from;
 }
 
 void App::startKeyTracking(const std::string& name, std::vector<int> which, bool all) {
@@ -2080,10 +2098,10 @@ void App::startKeySegments(const std::string& name, std::vector<std::tuple<int, 
     int total = 0;
     for (auto& [i, a, b] : segs) total += 2 * std::max(0, (int)std::lround(b - a) - 1);
     if (total <= 0) return;
-    beginTrackJob(name, total, "keyframe tracking", [this, name, segs] { trackRun(name, {}, 0, 0, 0, segs); });
+    beginTrackJob(name, total, "keyframe tracking", [this, name, segs] { trackRun(name, {}, 0, {}, segs); });
 }
 
-void App::trackRun(std::string name, std::vector<int> which, double from, double to, int dir, std::vector<std::tuple<int, double, double>> segments) {
+void App::trackRun(std::string name, std::vector<int> which, double from, std::vector<double> ends, std::vector<std::tuple<int, double, double>> segments) {
     if (!trackEngine_) {
         EngineOptions o;
         o.cacheBytes = size_t(512) << 20;
@@ -2133,84 +2151,95 @@ void App::trackRun(std::string name, std::vector<int> which, double from, double
         e.setScale(1.0);
         if (segments.empty()) {
             // ---- auto-tracking: every chosen track, frame by frame, together
-            std::vector<Job> jobs;
-            track::Settings st;
-            {
-                std::shared_lock<std::shared_timed_mutex> cl(compM);
-                Node* n = comp ? comp->find(name) : nullptr;
-                Node* src = n ? n->input(0) : nullptr;
-                if (!src) throw std::runtime_error("the tracker lost its input");
-                st = track::settingsOf(n->params.data);
-                Ctx c{e, src, st};
-                const json& tracks = n->params.data["tracks"];
-                for (int i : which) {
-                    if (i >= (int)tracks.size()) continue;
-                    Job j;
-                    if (!setupJob(c, j, tracks[i], i, from)) continue;
-                    // the pattern: from the keyframe tracking comes from (no drift from stops and starts),
-                    // or from here (a keyframe here, regrab-when-stopped, or no keyframe behind)
-                    double pf = from;
-                    if (!st.regrabOnStop && !track::keyAt(tracks[i], from).value_or(track::Key{}).user) {
-                        double bestD = 1e30;
-                        for (auto& k : track::keyframesOf(tracks[i]))
-                            if ((dir > 0 ? k.frame < from : k.frame > from) && std::fabs(k.frame - from) < bestD) {
-                                bestD = std::fabs(k.frame - from);
-                                pf = k.frame;
-                            }
-                    }
-                    if (pf != from) {
-                        Job kj;
-                        setupJob(c, kj, tracks[i], i, pf);
-                        if (grab(c, kj, pf)) j.pat = kj.pat;
-                        else grab(c, j, from);
-                    } else {
-                        grab(c, j, from);
-                    }
-                    if (j.pat.ok()) jobs.push_back(j);
-                    else say(tracks[i].value("name", "track") + ": nothing to track there (a flat pattern)");
-                }
-            }
-            for (double f = from + dir; dir > 0 ? f <= to + 1e-6 : f >= to - 1e-6; f += dir) {
+            // (both ways: once each way, both from the tracks as they were when tracking began)
+            json asPlaced;
+            for (const double to : ends) {
                 if (trackCancel_) break;
-                std::vector<TrackResult> out;
-                std::vector<TrackLive> live;
-                int alive = 0;
+                const int dir = to > from ? 1 : -1;
+                std::vector<Job> jobs;
+                track::Settings st;
                 {
                     std::shared_lock<std::shared_timed_mutex> cl(compM);
                     Node* n = comp ? comp->find(name) : nullptr;
                     Node* src = n ? n->input(0) : nullptr;
                     if (!src) throw std::runtime_error("the tracker lost its input");
-                    e.clearMemo();
+                    st = track::settingsOf(n->params.data);
                     Ctx c{e, src, st};
-                    for (auto& j : jobs) {
-                        if (!j.alive) continue;
-                        // a keyframe in the way: kept (and tracking carries on from it) unless auto-tracks replace them
-                        if (!st.autoDeletesKeys) {
-                            auto k = track::keyAt(j.track, f);
-                            if (k && k->user) {
-                                setupJob(c, j, j.track, j.index, f);
-                                grab(c, j, f);
-                                ++alive;
-                                continue;
-                            }
+                    if (asPlaced.is_null()) asPlaced = n->params.data["tracks"];
+                    const json& tracks = asPlaced;
+                    for (int i : which) {
+                        if (i >= (int)tracks.size()) continue;
+                        Job j;
+                        if (!setupJob(c, j, tracks[i], i, from)) continue;
+                        // the pattern: from the keyframe tracking comes from (no drift from stops and starts),
+                        // or from here (a keyframe here, regrab-when-stopped, or no keyframe behind)
+                        double pf = from;
+                        if (!st.regrabOnStop && !track::keyAt(tracks[i], from).value_or(track::Key{}).user) {
+                            double bestD = 1e30;
+                            for (auto& k : track::keyframesOf(tracks[i]))
+                                if ((dir > 0 ? k.frame < from : k.frame > from) && std::fabs(k.frame - from) < bestD) {
+                                    bestD = std::fabs(k.frame - from);
+                                    pf = k.frame;
+                                }
                         }
-                        StepOut o = stepJob(c, j, f, dir);
-                        if (o.live.rgba) live.push_back(o.live);
-                        if (!o.ok) {
-                            j.alive = false;
-                            char b[200];
-                            std::snprintf(b, sizeof(b), "%s stopped at frame %g (error %.4f above max_error %.4f)",
-                                          j.track.value("name", "track").c_str(), f, o.error, st.maxError);
-                            say(b);
-                            continue;
+                        if (pf != from) {
+                            Job kj;
+                            setupJob(c, kj, tracks[i], i, pf);
+                            if (grab(c, kj, pf)) j.pat = kj.pat;
+                            else grab(c, j, from);
+                        } else {
+                            grab(c, j, from);
                         }
-                        out.push_back(setRes(j.index, f, o));
-                        ++alive;
+                        if (j.pat.ok()) jobs.push_back(j);
+                        else say(tracks[i].value("name", "track") + ": nothing to track there (a flat pattern)");
                     }
                 }
-                publish(out, live, f, 1);
-                if (onResult) onResult();
-                if (alive == 0) break;
+                for (double f = from + dir; dir > 0 ? f <= to + 1e-6 : f >= to - 1e-6; f += dir) {
+                    if (trackCancel_) break;
+                    std::vector<TrackResult> out;
+                    std::vector<TrackLive> live;
+                    int alive = 0;
+                    {
+                        std::shared_lock<std::shared_timed_mutex> cl(compM);
+                        Node* n = comp ? comp->find(name) : nullptr;
+                        Node* src = n ? n->input(0) : nullptr;
+                        if (!src) throw std::runtime_error("the tracker lost its input");
+                        e.clearMemo();
+                        Ctx c{e, src, st};
+                        for (auto& j : jobs) {
+                            if (!j.alive) continue;
+                            // a keyframe in the way: kept (and tracking carries on from it) unless auto-tracks replace them
+                            if (!st.autoDeletesKeys) {
+                                auto k = track::keyAt(j.track, f);
+                                if (k && k->user) {
+                                    setupJob(c, j, j.track, j.index, f);
+                                    grab(c, j, f);
+                                    ++alive;
+                                    continue;
+                                }
+                            }
+                            StepOut o = stepJob(c, j, f, dir);
+                            if (o.live.rgba) live.push_back(o.live);
+                            if (!o.ok) {
+                                j.alive = false;
+                                char b[200];
+                                std::snprintf(b, sizeof(b), "%s stopped at frame %g (error %.4f above max_error %.4f)",
+                                              j.track.value("name", "track").c_str(), f, o.error, st.maxError);
+                                say(b);
+                                continue;
+                            }
+                            out.push_back(setRes(j.index, f, o));
+                            ++alive;
+                        }
+                    }
+                    publish(out, live, f, 1);
+                    if (onResult) onResult();
+                    if (alive == 0) {  // (the rest of this way counts as done)
+                        std::lock_guard<std::mutex> l(trackM_);
+                        trackStatus_.done += (int)std::lround(std::fabs(to - f));
+                        break;
+                    }
+                }
             }
         } else {
             // ---- keyframe tracking: each pair of keyframes, forward from the first and back from the
@@ -2382,7 +2411,11 @@ void App::patchLoop() {
     }
 }
 
-void App::startPlanarTracking(const std::string& name, int dir, bool all) {
+void App::startPlanarTracking(const std::string& name, int dir, bool all) { startPlanarTo(name, frame, trackEnds(dir, all)); }
+
+void App::startPlanarTrackingRange(const std::string& name, double from, double to) { startPlanarTo(name, from, {to}); }
+
+void App::startPlanarTo(const std::string& name, double from, std::vector<double> to) {
     if (trackStatus().running) return;
     if (track_.joinable()) track_.join();
     Node* n = node(name);
@@ -2395,29 +2428,26 @@ void App::startPlanarTracking(const std::string& name, int dir, bool all) {
         message(name + ": draw a region on a flat surface first");
         return;
     }
-    double ref = n->params.num("reference_frame", frame, frame);
-    if (std::fabs(frame - ref) > 1e-6 && !planar::homographyAt(n->params.data.value("keys", json::array()), frame)) {
+    double ref = n->params.num("reference_frame", from, from);
+    if (std::fabs(from - ref) > 1e-6 && !planar::homographyAt(n->params.data.value("keys", json::array()), from)) {
         message(name + ": track from the reference frame or a tracked frame");
         return;
     }
-    auto [first, last] = visibleRange();
-    double from = frame, to = all ? (dir > 0 ? last : first) : frame + dir;
-    if ((dir > 0 && to <= from) || (dir < 0 && to >= from)) {
+    const int total = framesTo(from, to);
+    if (total < 1) {
         message("tracking: already at the end of the frame range");
         return;
     }
-    checkpoint();
     {
         std::lock_guard<std::mutex> l(trackM_);
-        trackStatus_ = {true, name, from, 0, (int)std::lround(std::fabs(to - from)), "tracking"};
         planarResults_.clear();
     }
-    trackCancel_ = false;
-    double minScore = n->params.num("min_score", frame, 0.75);
-    track_ = std::thread([this, name, from, to, dir, minScore] { planarLoop(name, from, to, dir, minScore); });
+    const double minScore = n->params.num("min_score", from, 0.75);
+    beginTrackJob(name, total, "tracking", [this, name, from, to, minScore] { planarLoop(name, from, to, minScore); });
+    if (to.size() > 1) trackHome_ = from;
 }
 
-void App::planarLoop(std::string name, double from, double to, int dir, double minScore) {
+void App::planarLoop(std::string name, double from, std::vector<double> ends, double minScore) {
     if (!trackEngine_) {
         EngineOptions o;
         o.cacheBytes = size_t(512) << 20;
@@ -2444,83 +2474,93 @@ void App::planarLoop(std::string name, double from, double to, int dir, double m
         }
         return planar::buildPyramid(std::move(lum), b.width(), b.height(), b.x1, b.y1, levels);
     };
-    try {
-        planar::Aligner al;
-        planar::H3 H = planar::identity(), Hprev;
-        bool havePrev = false;
-        int levels = 1;
+    json asPlaced;  // the keys as they were when tracking began (both ways start from the same ones)
+    for (const double& to : ends) {
+        if (trackCancel_) break;
+        const int dir = to > from ? 1 : -1;
         {
-            std::shared_lock<std::shared_timed_mutex> cl(compM);
-            Node* n = comp ? comp->find(name) : nullptr;
-            Node* src = n ? n->input(0) : nullptr;
-            if (!src) throw std::runtime_error("the planar tracker lost its input");
-            e.clearMemo();
-            e.setScale(1.0);
-            std::vector<std::array<double, 2>> poly;
-            for (auto& p : n->params.data["region"]) poly.push_back({p[0].get<double>(), p[1].get<double>()});
-            double ref = n->params.num("reference_frame", from, from);
-            double x1 = 1e30, y1 = 1e30, x2 = -1e30, y2 = -1e30;
-            for (auto& p : poly) {
-                x1 = std::min(x1, p[0]);
-                y1 = std::min(y1, p[1]);
-                x2 = std::max(x2, p[0]);
-                y2 = std::max(y2, p[1]);
-            }
-            levels = planar::levelsFor(x2 - x1, y2 - y1);
-            Box tb((int)std::floor(x1) - 8, (int)std::floor(y1) - 8, (int)std::ceil(x2) + 8, (int)std::ceil(y2) + 8);
-            if (!al.setTemplate(pyramidOf(src, ref, tb, levels), poly)) throw std::runtime_error("the region is too small or flat to track");
-            if (auto h = planar::homographyAt(n->params.data.value("keys", json::array()), from)) H = *h;
-            if (auto h = planar::homographyAt(n->params.data.value("keys", json::array()), from - dir)) {
-                Hprev = *h;
-                havePrev = true;
-            }
+            std::lock_guard<std::mutex> l(trackM_);  // (a way that stopped early counts as done)
+            if (&to != &ends.front()) trackStatus_.done = (int)std::lround(std::fabs(ends.front() - from));
         }
-        const auto tb = al.bounds();
-        for (double f = from + dir; dir > 0 ? f <= to + 1e-6 : f >= to - 1e-6; f += dir) {
-            if (trackCancel_) break;
-            // constant-velocity prediction
-            planar::H3 pred = havePrev ? planar::mul(planar::mul(H, planar::inverse(Hprev)), H) : H;
-            double bx1 = 1e30, by1 = 1e30, bx2 = -1e30, by2 = -1e30;
-            for (auto [cx, cy] : {std::pair{tb[0], tb[1]}, {tb[2], tb[1]}, {tb[2], tb[3]}, {tb[0], tb[3]}}) {
-                double x, y;
-                planar::apply(pred, cx, cy, x, y);
-                bx1 = std::min(bx1, x);
-                by1 = std::min(by1, y);
-                bx2 = std::max(bx2, x);
-                by2 = std::max(by2, y);
-            }
-            double pad = std::max(48.0, 0.3 * std::max(bx2 - bx1, by2 - by1));
-            if (bx2 - bx1 > 20000 || by2 - by1 > 20000) throw std::runtime_error("the track went off");
-            Box rb((int)std::floor(bx1 - pad), (int)std::floor(by1 - pad), (int)std::ceil(bx2 + pad), (int)std::ceil(by2 + pad));
-            double score;
-            planar::H3 Hn = pred;
+        try {
+            planar::Aligner al;
+            planar::H3 H = planar::identity(), Hprev;
+            bool havePrev = false;
+            int levels = 1;
             {
                 std::shared_lock<std::shared_timed_mutex> cl(compM);
                 Node* n = comp ? comp->find(name) : nullptr;
                 Node* src = n ? n->input(0) : nullptr;
                 if (!src) throw std::runtime_error("the planar tracker lost its input");
                 e.clearMemo();
-                score = al.track(pyramidOf(src, f, rb, levels), Hn);
+                e.setScale(1.0);
+                std::vector<std::array<double, 2>> poly;
+                for (auto& p : n->params.data["region"]) poly.push_back({p[0].get<double>(), p[1].get<double>()});
+                double ref = n->params.num("reference_frame", from, from);
+                double x1 = 1e30, y1 = 1e30, x2 = -1e30, y2 = -1e30;
+                for (auto& p : poly) {
+                    x1 = std::min(x1, p[0]);
+                    y1 = std::min(y1, p[1]);
+                    x2 = std::max(x2, p[0]);
+                    y2 = std::max(y2, p[1]);
+                }
+                levels = planar::levelsFor(x2 - x1, y2 - y1);
+                Box tb((int)std::floor(x1) - 8, (int)std::floor(y1) - 8, (int)std::ceil(x2) + 8, (int)std::ceil(y2) + 8);
+                if (!al.setTemplate(pyramidOf(src, ref, tb, levels), poly)) throw std::runtime_error("the region is too small or flat to track");
+                if (asPlaced.is_null()) asPlaced = n->params.data.value("keys", json::array());
+                if (auto h = planar::homographyAt(asPlaced, from)) H = *h;
+                if (auto h = planar::homographyAt(asPlaced, from - dir)) {
+                    Hprev = *h;
+                    havePrev = true;
+                }
             }
-            if (score < minScore) {
-                char b[160];
-                std::snprintf(b, sizeof(b), "planar track stopped at frame %g (match %.2f below %.2f)", f, score, minScore);
-                say(b);
-                break;
+            const auto tb = al.bounds();
+            for (double f = from + dir; dir > 0 ? f <= to + 1e-6 : f >= to - 1e-6; f += dir) {
+                if (trackCancel_) break;
+                // constant-velocity prediction
+                planar::H3 pred = havePrev ? planar::mul(planar::mul(H, planar::inverse(Hprev)), H) : H;
+                double bx1 = 1e30, by1 = 1e30, bx2 = -1e30, by2 = -1e30;
+                for (auto [cx, cy] : {std::pair{tb[0], tb[1]}, {tb[2], tb[1]}, {tb[2], tb[3]}, {tb[0], tb[3]}}) {
+                    double x, y;
+                    planar::apply(pred, cx, cy, x, y);
+                    bx1 = std::min(bx1, x);
+                    by1 = std::min(by1, y);
+                    bx2 = std::max(bx2, x);
+                    by2 = std::max(by2, y);
+                }
+                double pad = std::max(48.0, 0.3 * std::max(bx2 - bx1, by2 - by1));
+                if (bx2 - bx1 > 20000 || by2 - by1 > 20000) throw std::runtime_error("the track went off");
+                Box rb((int)std::floor(bx1 - pad), (int)std::floor(by1 - pad), (int)std::ceil(bx2 + pad), (int)std::ceil(by2 + pad));
+                double score;
+                planar::H3 Hn = pred;
+                {
+                    std::shared_lock<std::shared_timed_mutex> cl(compM);
+                    Node* n = comp ? comp->find(name) : nullptr;
+                    Node* src = n ? n->input(0) : nullptr;
+                    if (!src) throw std::runtime_error("the planar tracker lost its input");
+                    e.clearMemo();
+                    score = al.track(pyramidOf(src, f, rb, levels), Hn);
+                }
+                if (score < minScore) {
+                    char b[160];
+                    std::snprintf(b, sizeof(b), "planar track stopped at frame %g (match %.2f below %.2f)", f, score, minScore);
+                    say(b);
+                    break;
+                }
+                Hprev = H;
+                havePrev = true;
+                H = Hn;
+                {
+                    std::lock_guard<std::mutex> l(trackM_);
+                    planarResults_.push_back({f, score, H});
+                    trackStatus_.frame = f;
+                    ++trackStatus_.done;
+                }
+                if (onResult) onResult();
             }
-            Hprev = H;
-            havePrev = true;
-            H = Hn;
-            {
-                std::lock_guard<std::mutex> l(trackM_);
-                planarResults_.push_back({f, score, H});
-                trackStatus_.frame = f;
-                ++trackStatus_.done;
-            }
-            if (onResult) onResult();
+        } catch (const std::exception& ex) {
+            say(std::string("planar tracking: ") + ex.what());
         }
-    } catch (const std::exception& ex) {
-        say(std::string("planar tracking: ") + ex.what());
     }
     {
         std::lock_guard<std::mutex> l(trackM_);
@@ -2981,8 +3021,10 @@ void App::camSolveLoop(std::string name, json tracksJ, json opts, int w, int h) 
 void App::pollTracking() {
     std::vector<PlanarResult> pres;
     std::shared_ptr<json> ctr, csol, smo, cvr;
+    bool ended;  // (read with the results: none come after it)
     {
         std::lock_guard<std::mutex> l(trackM_);
+        ended = !trackStatus_.running;
         pres.swap(planarResults_);
         ctr.swap(camTracks_);
         csol.swap(camSolve_);
@@ -3100,8 +3142,10 @@ void App::pollTracking() {
         std::lock_guard<std::mutex> l(trackM_);
         if (!trackStatus_.running) trackLive_.clear();
     }
-    if (!running && track_.joinable()) {
+    if (ended && track_.joinable()) {
         track_.join();
+        if (trackHome_) frame = *trackHome_;
+        trackHome_.reset();
         requestView();
     }
 }

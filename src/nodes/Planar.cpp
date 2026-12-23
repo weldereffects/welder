@@ -111,6 +111,44 @@ void clearKeys(json& keys, double frame, int dir) {
     keys = r;
 }
 
+void clearTracked(json& params, double frame, int dir) {
+    json& keys = params["keys"];
+    if (!keys.is_array() || keys.empty()) return;
+    if (dir) clearKeys(keys, frame, dir);
+    else keys = json::array();
+    if (params.contains("reference_frame") && params["reference_frame"].is_number())
+        setKey(keys, params["reference_frame"].get<double>(), identity(), 1.0);
+}
+
+bool setReference(json& params, double frame) {
+    if (!params.contains("keys") || !params["keys"].is_array() || params["keys"].empty()) return false;
+    const json& keys = params["keys"];
+    if (frame < keys.front()[0].get<double>() - 1e-6 || frame > keys.back()[0].get<double>() + 1e-6) return false;
+    const auto H = homographyAt(keys, frame);
+    if (!H) return false;
+    const H3 back = inverse(*H);
+    json moved = json::array();
+    for (auto& k : keys) {
+        const double f = k[0].get<double>();
+        H3 m = mul(*homographyAt(keys, f), back);
+        if (std::fabs(m[8]) > 1e-12)
+            for (double& v : m) v /= m[8];
+        setKey(moved, f, m, scoreAt(keys, f).value_or(1.0));
+    }
+    setKey(moved, frame, identity(), 1.0);
+    for (const char* shape : {"region", "surface"}) {
+        if (!params.contains(shape) || !params[shape].is_array()) continue;
+        for (auto& p : params[shape]) {
+            double x, y;
+            apply(*H, p[0].get<double>(), p[1].get<double>(), x, y);
+            p = {std::round(x * 1000) / 1000, std::round(y * 1000) / 1000};
+        }
+    }
+    params["keys"] = moved;
+    params["reference_frame"] = frame;
+    return true;
+}
+
 // ------------------------------------------------------------------ pyramid
 
 Pyramid buildPyramid(std::vector<float> lum, int w, int h, int x0, int y0, int levels) {

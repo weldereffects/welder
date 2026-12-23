@@ -173,7 +173,7 @@ const std::vector<Shortcut>& shortcuts() {
         {"Roto", "Shift+E", "pull the selected points' feather in", true, "roto.feather_in"},
         {"Roto", "Alt+S", "Power Roto: snap the selected points to edges in the picture", true, "roto.snap_edges"},
         {"Roto", "Shift+drag", "Power Roto reshape tools: the radius", true},
-        // ---- Tracker (over the viewer while a Tracker's properties are open; the PlanarTracker too)
+        // ---- Tracker (over the viewer while a Tracker's properties are open; the PlanarTracker and AITracker too)
         {"Tracker", "Ctrl+Alt+click (or add track + click)", "add a track", true},
         {"Tracker", "drag a track", "move it: a keyframe here, and keyframe tracking to the keyframes either side", true},
         {"Tracker", "Ctrl+drag a track", "offset it: the pattern moves onto another feature, the track point stays", true},
@@ -186,12 +186,13 @@ const std::vector<Shortcut>& shortcuts() {
         {"Tracker", "Shift+V", "key track all keyframes", true, "tracker.key_all"},
         {"Tracker", "Ctrl+A", "select all tracks", true, "tracker.select_all"},
         {"Tracker", "Delete", "delete the selected tracks", true},
-        {"Tracker", "Esc", "stop tracking", true},
-        {"AITracker", "Add Point, then click (or Ctrl+Alt+click)", "place a point, keyed on this frame", true},
+        {"Tracker", "Esc", "stop tracking, or stop placing tracks", true},
+        {"AITracker", "Ctrl+Alt+click (or add point + click)", "place a point, keyed on this frame", true},
         {"AITracker", "drag a point", "move the selected points: a key on this frame", true},
         {"AITracker", "Shift+click a point", "add it to / take it from the selection", true},
         {"AITracker", "Delete / Backspace", "delete the selected points", true},
-        {"AITracker", "Esc", "stop placing points (Add Point off)", true},
+        {"AITracker", "Tracker keys", "track backward to the start / one frame / forward one frame / to the end (Z / X / C / V by default); Ctrl+A selects every point", true},
+        {"AITracker", "Esc", "stop tracking, or stop placing points", true},
         {"VanishingCamera", "drag on the image", "draw a line along the current axis; drag its ends or middle to adjust", true},
         {"VanishingCamera", "1 / 2 / 3", "new lines along X / Y (up) / Z", true},
         {"VanishingCamera", "Delete / Backspace", "remove the line under the mouse", true},
@@ -461,7 +462,7 @@ void handleHotkeys(App& app, UiState& ui) {
         if (trackerHotkeys(app, ui)) return;
         if (planarHotkeys(app, ui)) return;
         if (vanishCamHotkeys(app, ui)) return;
-        if (aiTrackerHotkeys(app, ui)) return;  // Delete removes the selected points, Esc drops Add Point  // 1 2 3 pick the axis, Delete removes the line under the mouse
+        if (aiTrackerHotkeys(app, ui)) return;  // Delete removes the selected points, Esc drops add point  // 1 2 3 pick the axis, Delete removes the line under the mouse
         if (camTrackerHotkeys(app, ui)) return;  // same keys for the PlanarTracker  // Z X C V track, Esc stops, while a Tracker is open
         if (rotoHotkeys(app, ui)) return;
         if (markupHotkeys(app, ui)) return;  // Delete / Backspace remove the selected item, Esc drops it  // roto tools take V, Z, Delete, Enter... while a Roto is open (never Q: overlays)
