@@ -15,6 +15,7 @@
 
 #include "Keyer.h"
 #include "NodeUtils.h"
+#include "Retime.h"
 #include "../core/Parallel.h"
 
 namespace strata {
@@ -537,60 +538,15 @@ public:
     }
 
 private:
-    // The clean plate is built once per frame and scale for the whole bbox, and shared by every tile.
-    // A few are kept (most recent first), so the viewer's quick preview, its full-resolution pass, other
-    // viewers and playback read-ahead don't throw each other's plates away and rebuild them for every
-    // tile (#45). Only the map is locked: different plates build at the same time, and a tile that needs
-    // a plate being built waits for that build instead of starting its own.
-    using Plate = std::shared_ptr<const std::vector<float>>;
-    struct Slot {
-        uint64_t key;
-        Box box;
-        std::shared_future<Plate> plate;
-    };
-    static constexpr size_t kPlates = 3;
-    std::mutex m_;
-    std::list<Slot> plates_;
+    // The clean plate is built once per frame and scale for the whole bbox, and shared by every tile (the
+    // viewer's quick preview, its full-resolution pass, other viewers and the playback read-ahead too, #45).
+    using Plate = std::vector<float>;
+    retime::SharedCache<Plate> plates_{3};
 
-    Plate plateFor(RenderArgs& a, uint64_t key, const Box& D) {
-        for (;;) {
-            std::shared_future<Plate> fut;
-            std::promise<Plate> mine;
-            bool build = false;
-            {
-                std::lock_guard<std::mutex> l(m_);
-                for (auto it = plates_.begin(); it != plates_.end(); ++it)
-                    if (it->key == key && it->box == D) {
-                        plates_.splice(plates_.begin(), plates_, it);
-                        fut = it->plate;
-                        break;
-                    }
-                if (!fut.valid()) {
-                    fut = mine.get_future().share();
-                    plates_.push_front({key, D, fut});
-                    while (plates_.size() > kPlates) plates_.pop_back();
-                    build = true;
-                }
-            }
-            if (build) {
-                try {
-                    mine.set_value(std::make_shared<const std::vector<float>>(this->build(a, D)));
-                } catch (...) {
-                    {  // a cancelled or failed build: forget it, so the next request starts again
-                        std::lock_guard<std::mutex> l(m_);
-                        plates_.remove_if([&](const Slot& s) { return s.key == key && s.box == D; });
-                    }
-                    mine.set_exception(std::current_exception());
-                    throw;
-                }
-            }
-            try {
-                return fut.get();
-            } catch (const RenderCancelled&) {
-                Engine::cancelPoint();  // this render was cancelled too: stop
-                // another render's build was cancelled, not ours: build it here
-            }
-        }
+    std::shared_ptr<const Plate> plateFor(RenderArgs& a, uint64_t key, const Box& D) {
+        key = hashCombine(key, ((uint64_t)(uint32_t)D.x1 << 32) ^ (uint32_t)D.y1);
+        key = hashCombine(key, ((uint64_t)(uint32_t)D.x2 << 32) ^ (uint32_t)D.y2);
+        return plates_.get(key, [&] { return std::make_shared<const Plate>(build(a, D)); });
     }
 
     // Planes r, g, b, mask of the clean plate over D.

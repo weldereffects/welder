@@ -246,6 +246,110 @@ def _progress_hooks(ctx, pipe):
         setattr(pipe, name, wrap)
 
 
+# xatlas grows charts triangle by triangle, looking at the whole patch each time: a patch of 200,000 triangles
+# takes minutes, a million never seemed to end (#235). In patches of this many the time follows the triangles.
+MAX_PATCH = 2000
+
+
+def split_patches(centres, labels, cap=MAX_PATCH):
+    """The faces of each label as index arrays of at most `cap`: larger ones are halved across their longest side."""
+    order = np.argsort(labels, kind="stable")
+    ends = np.flatnonzero(np.diff(labels[order])) + 1
+    todo, out = list(np.split(order, ends))[::-1], []
+    while todo:
+        f = todo.pop()
+        if len(f) <= cap:
+            if len(f):
+                out.append(f)
+            continue
+        c = centres[f]
+        axis = int(np.argmax(c.max(0) - c.min(0)))
+        half = len(f) // 2
+        k = np.argpartition(c[:, axis], half)
+        todo += [f[k[half:]], f[k[:half]]]
+    return out
+
+
+def unwrap_patches(atlas, vertices, faces, labels, progress=None, cap=MAX_PATCH):
+    """UVs for a mesh already cut into patches (labels: one per face), with xatlas. progress(fraction) is called
+    along the way; what it raises stops the work. Returns the source vertex of each new vertex, faces, uvs."""
+    import torch
+    # xatlas gives no UVs to a triangle under about 1e-7 in area, whatever the mesh's size. TRELLIS.2's object is
+    # one unit across, so its thin triangles were under that, and their texture was one smeared texel.
+    scale = 1000.0 / max(float((vertices.max(0) - vertices.min(0)).max()), 1e-9)
+    big = (vertices * scale).astype(np.float32)
+    maps = []
+    for f in split_patches(vertices[faces].mean(1), labels, cap):
+        used, local = np.unique(faces[f], return_inverse=True)
+        atlas.add_mesh(torch.from_numpy(big[used]), torch.from_numpy(local.reshape(-1, 3).astype(np.int32)))
+        maps.append(used)
+    stopped = []
+
+    def watch(first, share):
+        def callback(_category, percent):
+            try:
+                if progress:
+                    progress(first + share * percent / 100.0)
+            except BaseException as e:  # (xatlas stops when its callback raises, but swallows what)
+                stopped.append(e)
+                raise
+        return callback
+
+    atlas.compute_charts(watch(0.0, 0.8))
+    if not stopped:
+        atlas.pack_charts(watch(0.8, 0.2))
+    if stopped:
+        raise stopped[0]
+    vmaps, out_faces, uvs, n = [], [], [], 0
+    for i, used in enumerate(maps):
+        vmap, x_faces, x_uvs = (np.asarray(t) for t in atlas.get_mesh(i))
+        vmaps.append(used[vmap])
+        out_faces.append(x_faces + n)
+        uvs.append(x_uvs)
+        n += len(vmap)
+    return np.concatenate(vmaps), np.concatenate(out_faces), np.concatenate(uvs)
+
+
+class XAtlas:
+    """cumesh's xatlas, with a progress callback of our own (its Python wrapper only prints a bar)."""
+
+    def __init__(self):
+        from cumesh import _cumesh_xatlas
+        self.x = _cumesh_xatlas
+        self.atlas = _cumesh_xatlas.Atlas()
+
+    def add_mesh(self, vertices, faces):
+        self.atlas.add_mesh(vertices, faces, None, None)
+
+    def compute_charts(self, callback):
+        self.atlas.compute_charts(self.x.ChartOptions(), callback)
+
+    def pack_charts(self, callback):
+        o = self.x.PackOptions()
+        o.bilinear, o.rotate_charts, o.rotate_charts_to_axis = True, True, True
+        self.atlas.pack_charts(o, callback)
+
+    def get_mesh(self, i):
+        return self.atlas.get_mesh(i)
+
+
+def uv_unwrap(cm, ctx=None):
+    """cumesh's uv_unwrap (patches on the GPU, then xatlas) with unwrap_patches in place of its xatlas part."""
+    import torch
+    cm.remove_degenerate_faces()
+    cm.compute_charts(threshold_cone_half_angle_rad=float(np.radians(90.0)), refine_iterations=0, global_iterations=1,
+                      smooth_strength=1)
+    v, _ = cm.read()
+    _, _, chart_vmap, chart_faces, _, face_offset = cm.read_atlas_charts()
+    faces = chart_vmap.long()[chart_faces.long()].cpu().numpy()
+    face_offset = face_offset.long().cpu().numpy()
+    labels = np.repeat(np.arange(len(face_offset) - 1), np.diff(face_offset))
+    progress = (lambda x: ctx.progress(0.85 + 0.05 * x, f"unwrapping UVs, {100 * x:.0f}%")) if ctx else None
+    vmap, of, ouv = unwrap_patches(XAtlas(), v.cpu().numpy(), faces, labels, progress)
+    vmap = torch.from_numpy(vmap)
+    return v.cpu()[vmap], torch.from_numpy(of), torch.from_numpy(ouv), vmap
+
+
 def clean_and_unwrap(mesh, target, ctx=None):
     """TRELLIS.2's dense mesh -> a lighter, cleaned, UV-unwrapped one (cumesh on the GPU; the same steps as its
     to_glb without remeshing; its BVH, which that uses to move texels back onto the dense surface, is left
@@ -271,10 +375,10 @@ def clean_and_unwrap(mesh, target, ctx=None):
     cm.unify_face_orientations()
     if ctx:
         ctx.progress(0.85, "unwrapping UVs", force=True)
-    ov, of, ouv, vmap = cm.uv_unwrap(
-        compute_charts_kwargs={"threshold_cone_half_angle_rad": float(np.radians(90.0)), "refine_iterations": 0,
-                               "global_iterations": 1, "smooth_strength": 1},
-        return_vmaps=True, verbose=False)
+    t0 = time.time()
+    ov, of, ouv, vmap = uv_unwrap(cm, ctx)
+    if ctx:
+        ctx.log(f"GeoGen: UVs for {int(of.shape[0]):,} triangles in {time.time() - t0:.0f} s")
     cm.compute_vertex_normals()
     normals = cm.read_vertex_normals()[vmap.long().to(v0.device)]
     return ov.to(DEVICE).float(), of.to(DEVICE).long(), ouv.to(DEVICE).float(), normals.float()

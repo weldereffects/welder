@@ -200,6 +200,40 @@ class TestBake(unittest.TestCase):
 FAKE_PIPE_LOG = {}
 
 
+def fake_xatlas(uv_of):
+    """xatlas's compiled module, as cumesh binds it: every patch comes back as it went in, with uv_of(vertices)."""
+    class Atlas:
+        def __init__(self):
+            self.meshes, self.stopped = [], False
+
+        def add_mesh(self, v, f, normals, uvs):
+            assert v.dtype == torch.float32 and f.dtype == torch.int32 and v.is_contiguous() and f.is_contiguous()
+            self.meshes.append((v.clone(), f.clone()))
+
+        def _work(self, callback):
+            for i in range(0, 101, 10):
+                try:
+                    callback("work", i)
+                except Exception:  # (the binding swallows it and stops)
+                    self.stopped = True
+                    return
+
+        def compute_charts(self, options, callback):
+            self._work(callback)
+
+        def pack_charts(self, options, callback):
+            assert not self.stopped, "packed after a stop"
+            self._work(callback)
+
+        def get_mesh(self, i):
+            v, f = self.meshes[i]
+            return torch.arange(len(v)).int(), f, torch.as_tensor(uv_of(v)).float()
+
+    m = types.ModuleType("cumesh._cumesh_xatlas")
+    m.Atlas, m.ChartOptions, m.PackOptions = Atlas, types.SimpleNamespace, types.SimpleNamespace
+    return m
+
+
 def install_fakes():
     """Stand-ins for trellis2 (the pipeline: a box with position-coloured voxels) and cumesh (no simplifying;
     the box's own UV layout)."""
@@ -266,8 +300,14 @@ def install_fakes():
         def remove_small_connected_components(self, t):
             pass
 
-        def uv_unwrap(self, compute_charts_kwargs=None, return_vmaps=False, verbose=False):
-            return self.v, self.f, torch.tensor(UV), torch.arange(len(V))
+        remove_degenerate_faces = lambda self: None
+
+        def compute_charts(self, **k):
+            pass
+
+        def read_atlas_charts(self):  # one patch: the whole mesh
+            n, m = len(V), len(F)
+            return 1, torch.zeros(m), torch.arange(n), self.f, torch.tensor([0, n]), torch.tensor([0, m])
 
         def compute_vertex_normals(self):
             pass
@@ -278,7 +318,9 @@ def install_fakes():
 
     cm = types.ModuleType("cumesh")
     cm.CuMesh = CuMesh
+    cm._cumesh_xatlas = fake_xatlas(lambda vertices: UV)
     sys.modules["cumesh"] = cm
+    sys.modules["cumesh._cumesh_xatlas"] = cm._cumesh_xatlas
 
 
 @unittest.skipUnless(HAVE, "needs numpy, torch, OpenCV and Pillow")
@@ -314,7 +356,7 @@ class TestJob(unittest.TestCase):
         FAKE_PIPE_LOG.clear()
 
     def tearDown(self):
-        for m in ("trellis2", "trellis2.pipelines", "cumesh"):
+        for m in ("trellis2", "trellis2.pipelines", "cumesh", "cumesh._cumesh_xatlas"):
             sys.modules.pop(m, None)
         shutil.rmtree(self.home, ignore_errors=True)
 
@@ -429,6 +471,69 @@ class TestJob(unittest.TestCase):
             self.assertIn(m, models)
             self.assertNotIn("RMBG", models[m]["repo"])  # non-commercial: never
 
+
+
+@unittest.skipUnless(HAVE, "needs numpy, torch, OpenCV and Pillow")
+class UnwrapTest(unittest.TestCase):
+    """UVs are unwrapped in small patches at a scale xatlas can see (#235: Ultra stalled there, thin
+    triangles came back without a texture)."""
+
+    def grid(self, n):
+        x, y = np.meshgrid(np.arange(n), np.arange(n))
+        v = np.stack([x, y, np.zeros_like(x)], -1).reshape(-1, 3).astype(np.float32) / n
+        i = (np.arange(n - 1)[:, None] * n + np.arange(n - 1)).ravel()
+        f = np.concatenate([np.stack([i, i + 1, i + n], 1), np.stack([i + 1, i + n + 1, i + n], 1)])
+        return v, f
+
+    def atlas(self):
+        from strata_ml.tasks.geogen import XAtlas
+        cm = types.ModuleType("cumesh")
+        cm._cumesh_xatlas = fake_xatlas(lambda v: v[:, :2] / 1000)
+        old = sys.modules.get("cumesh")
+        sys.modules["cumesh"] = cm
+        try:
+            return XAtlas()
+        finally:
+            sys.modules.pop("cumesh")
+            if old is not None:
+                sys.modules["cumesh"] = old
+
+    def test_every_face_once_in_small_patches(self):
+        from strata_ml.tasks.geogen import unwrap_patches
+        v, f = self.grid(40)
+        labels = (f[:, 0] % 40 > 30).astype(int)
+        a, seen = self.atlas(), []
+        vmap, of, uv = unwrap_patches(a, v, f, labels, seen.append, cap=100)
+        self.assertLessEqual(max(len(m[1]) for m in a.atlas.meshes), 100)
+        area = [float(torch.linalg.cross(m[0][m[1][:, 1].long()] - m[0][m[1][:, 0].long()],
+                                         m[0][m[1][:, 2].long()] - m[0][m[1][:, 0].long()]).norm(dim=1).min())
+                for m in a.atlas.meshes]
+        self.assertGreater(min(area), 1.0)  # (1000 units across, not one)
+        key = lambda q: sorted(map(tuple, np.sort(q, 1).tolist()))
+        self.assertEqual(key(vmap[of]), key(f))
+        np.testing.assert_allclose(uv, v[vmap][:, :2] * 40 / 39, atol=1e-4)  # each corner keeps its own UV
+        self.assertEqual((seen[0], round(seen[-1], 6)), (0.0, 1.0))
+        self.assertEqual(seen, sorted(seen))
+
+    def test_cancel_stops_it(self):
+        from strata_ml.tasks.geogen import unwrap_patches
+        v, f = self.grid(10)
+
+        def stop(x):
+            if x > 0.3:
+                raise KeyboardInterrupt
+        a = self.atlas()
+        a.atlas._work = lambda cb: self._swallow(cb)
+        with self.assertRaises(KeyboardInterrupt):
+            unwrap_patches(a, v, f, np.zeros(len(f), int), stop)
+
+    @staticmethod
+    def _swallow(cb):
+        for i in range(0, 101, 10):
+            try:
+                cb("work", i)
+            except BaseException:  # noqa: BLE001
+                return
 
 
 class NvdiffrastPlaceholderTest(unittest.TestCase):

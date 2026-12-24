@@ -230,6 +230,62 @@ def read(jd, name):
         return json.load(f)
 
 
+@unittest.skipUnless(HAVE, "needs torch, diffusers, transformers, peft and opencv")
+class DecodeMemory(unittest.TestCase):
+    """The last step on a card that is nearly full (#235): make room first, tile only when that isn't enough."""
+
+    def decode(self, free_gb, free_after_gb, side=1024):
+        from unittest import mock
+        from strata_ml.tasks import imagegen as ig
+        state = {"free": free_gb, "freed": 0, "tiles": None}
+
+        class Vae:
+            dtype = torch.bfloat16
+            config = type("C", (), {"batch_norm_eps": 1e-4})
+            bn = type("B", (), {"running_mean": torch.zeros(4), "running_var": torch.ones(4)})
+            use_tiling, tile_sample_min_size, tile_latent_min_size = False, 1024, 128
+
+            def enable_tiling(self):
+                self.use_tiling = True
+
+            def disable_tiling(self):
+                self.use_tiling = False
+
+            def decode(self, lat, return_dict=False):
+                state["tiles"] = (self.use_tiling, self.tile_sample_min_size, self.tile_latent_min_size)
+                return (torch.zeros(1, 3, 8, 8),)
+
+        class Pipe:
+            vae = Vae()
+
+            def _unpatchify_latents(self, x):
+                return torch.zeros(1, 1, side // 8, side // 8)
+
+            def maybe_free_model_hooks(self):
+                state["freed"] += 1
+                state["free"] = free_after_gb
+        dev = type("D", (), {"type": "cuda"})()
+        real_to = torch.Tensor.to
+        with mock.patch.object(ig, "_vae_device", lambda p: dev), \
+                mock.patch.object(torch.Tensor, "to", lambda t, *a, **k: real_to(t, *[x for x in a if x is not dev], **k)), \
+                mock.patch.object(torch.cuda, "is_available", lambda: True), \
+                mock.patch.object(torch.cuda, "empty_cache", lambda: None), \
+                mock.patch.object(torch.cuda, "mem_get_info", lambda d: (int(state["free"] * 2 ** 30), 16 * 2 ** 30)):
+            ig.decode(Pipe(), torch.zeros(1, 4, 4), 2, 2)
+        v = Pipe.vae
+        self.assertEqual((v.use_tiling, v.tile_sample_min_size, v.tile_latent_min_size), (False, 1024, 128))  # put back
+        return state["freed"], state["tiles"]
+
+    def test_room_enough(self):
+        self.assertEqual(self.decode(8, 8), (0, (False, 1024, 128)))
+
+    def test_moving_the_transformer_is_enough(self):
+        self.assertEqual(self.decode(2, 12), (1, (False, 1024, 128)))
+
+    def test_small_tiles_when_still_short(self):
+        self.assertEqual(self.decode(2, 2), (1, (True, 512, 64)))
+
+
 @unittest.skipUnless(HAVE, "needs numpy, torch, diffusers, transformers, peft and opencv")
 class ImageGenTests(unittest.TestCase):
     @classmethod

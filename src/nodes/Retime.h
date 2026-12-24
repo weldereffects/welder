@@ -130,7 +130,9 @@ void parallelFor(int n, const std::function<void(int, int)>& fn);  // fn(begin, 
 // playback read-ahead): when the build a caller waited on was cancelled (an
 // edit stopped the read-ahead engine running it), a caller whose own render
 // goes on builds it itself instead of failing as if it had been cancelled too.
-// A build still running is never evicted (callers would start it again).
+// A build still running is never evicted (callers would start it again), and one that a render has used
+// stays until that render is over (Engine::keepForRender): with more frames rendering at once than are
+// kept here, each tile of one frame found its result pushed out by another's and made it all again (#235).
 template <class T>
 class SharedCache {
 public:
@@ -148,6 +150,19 @@ public:
                         fut = it->second;
                         break;
                     }
+                if (!fut.valid())
+                    for (auto it = gone_.begin(); it != gone_.end(); ++it)
+                        if (it->first == key) {
+                            if (auto r = it->second.lock()) {  // pushed out of here, but a render still has it
+                                std::promise<std::shared_ptr<const T>> p;
+                                p.set_value(std::move(r));
+                                fut = p.get_future().share();
+                                items_.emplace_front(key, fut);
+                            }
+                            gone_.erase(it);
+                            if (fut.valid()) trim();
+                            break;
+                        }
                 if (!fut.valid()) {
                     fut = prom.get_future().share();
                     items_.emplace_front(key, fut);
@@ -157,14 +172,14 @@ public:
             }
             if (!mine) {
                 try {
-                    return fut.get();
+                    return keep(fut.get());
                 } catch (const RenderCancelled&) {
                     if (Engine* e = Engine::current(); e && e->cancelled()) throw;  // ours was cancelled too
                     continue;  // only the builder's: build it here
                 }
             }
             try {
-                auto r = build();
+                auto r = keep(build());
                 prom.set_value(r);
                 std::lock_guard<std::mutex> l(m_);
                 trim();  // (it may have waited for this build to finish)
@@ -182,6 +197,7 @@ public:
     void clear() {
         std::lock_guard<std::mutex> l(m_);
         items_.clear();
+        gone_.clear();
     }
     // the finished result for key, or nullptr (never waits, never builds)
     std::shared_ptr<const T> peek(uint64_t key) {
@@ -198,18 +214,29 @@ public:
     }
 
 private:
+    std::shared_ptr<const T> keep(std::shared_ptr<const T> r) {
+        if (Engine* e = Engine::current()) e->keepForRender(this, r);
+        return r;
+    }
     static bool ready(const std::shared_future<std::shared_ptr<const T>>& f) {
         return f.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
     }
     void trim() {  // with m_ held: the least recent finished results go, down to the capacity
         for (auto it = items_.end(); items_.size() > cap_ && it != items_.begin();) {
             --it;
-            if (ready(it->second)) it = items_.erase(it);
+            if (!ready(it->second)) continue;
+            try {
+                gone_.emplace_front(it->first, it->second.get());
+            } catch (...) {  // (a failed build: nothing to find again)
+            }
+            it = items_.erase(it);
         }
+        gone_.remove_if([](auto& g) { return g.second.expired(); });
     }
     size_t cap_;
     std::mutex m_;
     std::list<std::pair<uint64_t, std::shared_future<std::shared_ptr<const T>>>> items_;
+    std::list<std::pair<uint64_t, std::weak_ptr<const T>>> gone_;  // pushed out, perhaps still in use
 };
 
 }  // namespace strata::retime

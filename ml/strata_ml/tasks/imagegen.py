@@ -949,9 +949,14 @@ def run(ctx, p):
 
 
 def vae_decode_bytes(height, width, dtype_bytes):
-    """About the most GPU memory a FLUX VAE decode of a height x width image takes: its last blocks work
-    on 128 full-resolution channels, a few of those tensors alive at once."""
-    return int(height) * int(width) * 128 * dtype_bytes * 4
+    """About the most GPU memory a FLUX VAE decode of a height x width image takes. Its last blocks hold six
+    tensors of 128 full-resolution channels at once (measured: 6.0 for 512 and 768 pixels), and the
+    convolutions want working memory on top."""
+    return int(height) * int(width) * 128 * dtype_bytes * 10
+
+
+# Tiles for a decode that wouldn't fit. The VAE's own are 1024 pixels, which leaves an image up to that size whole.
+SMALL_TILE = 512
 
 
 def decode(pipe, packed, h, w):
@@ -965,26 +970,40 @@ def decode(pipe, packed, h, w):
         dev = _vae_device(pipe)
         lat = lat.to(dev, pipe.vae.dtype)
         # The decode is the run's biggest burst of GPU memory, on top of the transformer still on the card.
-        # On a 16 GB card it went past what was free and Windows started paging the card's memory, which
-        # showed as flickering garbage on screen as each image finished (#225). Hand back the sampler's
-        # leftovers first, and decode in tiles when the whole image still wouldn't fit.
-        tiled = False
+        # On a 16 GB card it went past what was free and Windows started paging the card's memory: the last
+        # step took minutes and the screen flickered (#225, #235). Hand back the sampler's leftovers first;
+        # when that isn't enough, move the transformer off the card (as the job's end does anyway), then
+        # decode in small tiles.
+        vae, tiles = pipe.vae, None
         if getattr(dev, "type", str(dev)) == "cuda" and torch.cuda.is_available():
-            torch.cuda.empty_cache()
-            try:
-                free, _ = torch.cuda.mem_get_info(dev)
-            except Exception:  # noqa: BLE001
-                free = None
-            vae = pipe.vae
             need = vae_decode_bytes(lat.shape[-2] * 8, lat.shape[-1] * 8, torch.finfo(vae.dtype).bits // 8)
-            if free is not None and need > free * 0.8 and hasattr(vae, "enable_tiling") \
-                    and not getattr(vae, "use_tiling", False):
-                vae.enable_tiling()
-                tiled = True
+
+            def short():
+                torch.cuda.empty_cache()
+                try:
+                    return need > torch.cuda.mem_get_info(dev)[0] * 0.8
+                except Exception:  # noqa: BLE001
+                    return False
+            if short():
+                try:
+                    pipe.maybe_free_model_hooks()
+                except Exception:  # noqa: BLE001
+                    pass
+                if short() and hasattr(vae, "enable_tiling"):
+                    tiles = {k: getattr(vae, k) for k in ("use_tiling", "tile_sample_min_size", "tile_latent_min_size")
+                             if hasattr(vae, k)}
+                    vae.enable_tiling()
+                    if all(isinstance(tiles.get(k), int) for k in ("tile_sample_min_size", "tile_latent_min_size")):
+                        ratio = max(1, tiles["tile_sample_min_size"] // max(1, tiles["tile_latent_min_size"]))
+                        vae.tile_sample_min_size = min(SMALL_TILE, tiles["tile_sample_min_size"])
+                        vae.tile_latent_min_size = vae.tile_sample_min_size // ratio
         try:
-            img = pipe.vae.decode(lat, return_dict=False)[0]
+            img = vae.decode(lat, return_dict=False)[0]
         finally:
-            if tiled and hasattr(pipe.vae, "disable_tiling"):
-                pipe.vae.disable_tiling()
+            if tiles is not None:
+                if not tiles.get("use_tiling") and hasattr(vae, "disable_tiling"):
+                    vae.disable_tiling()
+                for k, v in tiles.items():
+                    setattr(vae, k, v)
     img = (img[0].float().clamp(-1, 1) * 0.5 + 0.5).permute(1, 2, 0).cpu().numpy()
     return img.astype(np.float32)

@@ -266,12 +266,13 @@ def run_in(python, ctx, task, params, extra_env=None):
         if proc.poll() is None:
             proc.kill()
         raise
-    try:  # (into the worker's own output, worker.log, as when the child wrote there itself)
-        with open(out_path, encoding="utf-8", errors="replace") as f:
-            sys.stdout.write(f.read())
-        sys.stdout.flush()
-    except (OSError, ValueError):
-        pass
+    finally:  # into the worker's own output, worker.log, as when the child wrote there itself: after a cancel too
+        try:  # (a job stopped because it hung is the one whose log is asked for)
+            with open(out_path, encoding="utf-8", errors="replace") as f:
+                sys.stdout.write(f.read())
+            sys.stdout.flush()
+        except (OSError, ValueError):
+            pass
     if os.path.exists(res_path):
         with open(res_path, encoding="utf-8") as f:
             return json.load(f)
