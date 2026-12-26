@@ -70,22 +70,52 @@ void ensureWorker(App& app) {
     if (!ml::launchWorker(&err)) app.message("ML worker: " + err);
 }
 
+#ifdef _WIN32
+#define SETUP_WHERE "in its own window"
+#else
+#define SETUP_WHERE "in the background"
+#endif
+
 // Run setup again (it keeps what's installed and adds what this Welder's requirements.txt has that's new).
 void updateButton(App& app, const char* id) {
     ImGui::SameLine();
     if (ImGui::SmallButton(id)) {
         std::string err;
         if (worker().online) ml::stopWorker();  // its python.exe and DLLs must be free to update
-        if (ml::runSetup(&err)) app.message("ML update started in its own window (finished steps are kept)");
+        if (ml::runSetup(&err)) app.message("ML update started " SETUP_WHERE " (finished steps are kept)");
         else app.message("ML setup: " + err);
     }
     if (ImGui::IsItemHovered())
-        ImGui::SetTooltip("Runs ML setup again in its own window: it keeps PyTorch and the models and installs\n"
+        ImGui::SetTooltip("Runs ML setup again " SETUP_WHERE ": it keeps PyTorch and the models and installs\n"
                           "the Python packages this Welder needs. Press Generate / Run again once it's done.");
+}
+
+// Setup running in the background (Linux, macOS), or how it ended: it has no window of its own there,
+// and nothing said it was running, or that it had stopped.
+void setupRow() {
+    static ml::SetupState st;
+    static double t = -1;
+    if (nowS() - t > 1.0) {
+        st = ml::setupState();
+        t = nowS();
+    }
+    if (!st.running && !st.failed) return;
+    label("ML setup");
+    ImGui::TextColored(st.running ? kWarn : kBad, st.running ? "running, this can take a while" : "stopped before it was done");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("log##setup")) ml::openFolder(st.log);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", st.log.c_str());
+    if (!st.last.empty()) {
+        label("");
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextDisabled("%s", st.last.c_str());
+        ImGui::PopTextWrapPos();
+    }
 }
 
 void workerSection(App& app, const std::string& needPkg) {
     const auto& w = worker();
+    setupRow();
     if (!ml::pythonPath().empty() && (ml::setupOutdated() ||
                                       (w.online && !needPkg.empty() && needPkg != "gsplat" && w.packages.is_object() &&
                                        !w.packages.value(needPkg, false)))) {
@@ -142,7 +172,7 @@ void workerSection(App& app, const std::string& needPkg) {
         if (ImGui::SmallButton("Set up ML")) {
             std::string err;
             if (w.online) ml::stopWorker();  // its python.exe and DLLs must be free to update
-                if (ml::runSetup(&err)) app.message("ML setup started in its own window (downloads PyTorch and friends, ~10 GB)");
+                if (ml::runSetup(&err)) app.message("ML setup started " SETUP_WHERE " (downloads PyTorch and friends, ~10 GB)");
             else app.message("ML setup: " + err);
         }
         if (ImGui::IsItemHovered())
@@ -180,7 +210,7 @@ void workerSection(App& app, const std::string& needPkg) {
             if (ImGui::SmallButton(id)) {
                 std::string err;
                 if (w.online) ml::stopWorker();  // its python.exe and DLLs must be free to update
-                if (ml::runSetup(&err)) app.message("ML setup started in its own window (finished steps are kept)");
+                if (ml::runSetup(&err)) app.message("ML setup started " SETUP_WHERE " (finished steps are kept)");
                 else app.message("ML setup: " + err);
             }
         };
@@ -214,7 +244,7 @@ void workerSection(App& app, const std::string& needPkg) {
             if (ImGui::SmallButton("Set up ML##splat")) {
                 std::string err;
                 if (w.online) ml::stopWorker();  // its python.exe and DLLs must be free to update
-                if (ml::runSetup(&err)) app.message("ML setup started in its own window: it adds the splat environment");
+                if (ml::runSetup(&err)) app.message("ML setup started " SETUP_WHERE ": it adds the splat environment");
                 else app.message("ML setup: " + err);
             }
             if (ImGui::IsItemHovered())
@@ -311,18 +341,30 @@ void modelRow(App& app, const std::string& id) {
                 std::string d = ml::prepareInstallFolder(id);
                 if (d.empty()) app.message("couldn't make the folder in " + ml::installDir());
                 else {
-                    ml::openFolder(d);
-                    app.message("put " + lbl + " in " + d + " (PUT_FILES_HERE.txt lists the files)");
+                    const bool opened = ml::openFolder(d);
+                    app.message((opened ? "put " : "no file manager found to open it: put ") + lbl + " in " + d +
+                                " (PUT_FILES_HERE.txt lists the files)");
                 }
             }
             if (ImGui::IsItemHovered()) {
                 std::string files;
                 for (auto& f : info.value("files", json::array())) files += "\n  " + f.get<std::string>();
                 if (info.value("snapshot", false)) files = "\n  the whole repository (keep its folders)";
-                ImGui::SetTooltip("Opens %s\\%s - put the model's files there:%s\nfrom huggingface.co/%s",
+                ImGui::SetTooltip("Opens %s/%s - put the model's files there:%s\nfrom huggingface.co/%s",
                                   ml::installDir().c_str(), id.c_str(), files.c_str(), info.value("repo", std::string()).c_str());
             }
             name();
+            // a model file put there that isn't the one (another size, another format)
+            static std::map<std::string, std::pair<double, std::string>> strays;
+            auto& stray = strays[id];
+            if (stray.first == 0 || nowS() - stray.first > 1.5) stray = {nowS(), ml::strayModelFile(id)};
+            if (!stray.second.empty()) {
+                std::string files;
+                for (auto& f : info.value("files", json::array())) files += (files.empty() ? "" : ", ") + f.get<std::string>();
+                ImGui::PushTextWrapPos(0);
+                ImGui::TextColored(kWarn, "Its folder has %s, but this model needs %s", stray.second.c_str(), files.c_str());
+                ImGui::PopTextWrapPos();
+            }
             if (st.state == "error") {
                 ImGui::PushTextWrapPos(0);
                 if (st.time > 0 && st.time < kSessionStart - 5) {

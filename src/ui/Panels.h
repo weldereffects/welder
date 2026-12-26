@@ -391,7 +391,9 @@ struct PickerState {
     bool fromInput = false;   // sample the node's input instead of the viewer image
     // "color" (a Color knob), "crypto add" / "crypto remove" (a Cryptomatte's matte
     // list, from its input's ids), "focus" (a DepthDefocus's focus plane, from its input's depth)
+    // "apply" (a colour that isn't a knob: a brush, a shape ...: pickColorButton)
     std::string mode = "color";
+    std::function<void(const float*)> apply;  // "apply": given the picked rgba, once
     bool dragging = false;
     ImVec2 startImg;          // image coordinates where the drag started
 };
@@ -727,6 +729,12 @@ private:
     State* own_ = nullptr;
 };
 
+// The eyedropper beside a colour that isn't a Color knob (a paint brush, a shape, a gradient stop):
+// arms the picker, and `apply` gets the rgba of the next click or box in the viewer. `what` names
+// the colour within `node`. `apply` runs later: capture by value. (Viewer.cpp)
+void pickColorButton(UiState& ui, const char* id, const std::string& node, const std::string& what,
+                     std::function<void(const float*)> apply);
+
 Node* activeRoto(App& app);
 Node* activeTracker(App& app);
 Node* activePlanar(App& app);
@@ -831,6 +839,8 @@ void drawRotoPanel(App& app, UiState& ui, Node* n);
 // RotoPaint's 6 Stroke and 7 Clone.
 void drawRotoTab(App& app, UiState& ui, Node* n, int section);
 void drawSplineWarpSwitch(App& app, UiState& ui, Node* n);  // SplineWarp: edit the A or the B curves
+// LayerRouter's table of output layers (Properties).
+void drawLayerRouterPanel(App& app, Node* n);
 // Shuffle's channel-routing knobs (Properties).
 void drawShufflePanel(App& app, UiState& ui, Node* n);
 // Hotkeys

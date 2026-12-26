@@ -334,6 +334,7 @@ All keyers write the matte to alpha and pass other channels through.
 | Node | Params |
 |---|---|
 | Shuffle | `mapping`: `[["R", "B"], ["A", "1"], ["depth.Z", "in2:A"]]` — source is a channel of input 0 (B), `in2:<ch>` for input 1 (A), `0` or `1`; output channels not listed pass through. Editor layout only: `in1`/`in2` (input layers), `in1_input`/`in2_input` (`B` or `A`), `out1`/`out2` (output layers), `new_layers` (`{"matte": ["alpha"]}`) |
+| LayerRouter | inputs: any number. `layers`: `[{"name": "beauty", "channels": [["red", "2:R"], ["alpha", "white"]]}]`, a source is `<input>:<channel>` with inputs counted from 1, `black` or `white`; the layer `rgba` is the plain R G B A. `others` (`keep`, `drop`): the rest of input 1's layers; `drop`: names of its layers that don't pass |
 | Remove | `operation` (`remove`, `keep`), `channels` |
 | FrameHold | `first_frame`, `increment` |
 | TimeEcho | `frames` (5, including the current one), `step` (1), `falloff` (0.7: each earlier frame's weight), `method` (`max`, `plus`, `average`, `screen`) |

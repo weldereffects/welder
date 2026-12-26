@@ -63,7 +63,11 @@ std::string modelLocation(const std::string& id);  // the ready model's folder (
 void writeModelDirs();                              // <ml home>/model_dirs.json, for the worker
 // Makes <installDir>/<id> with a PUT_FILES_HERE.txt naming the files; returns the folder.
 std::string prepareInstallFolder(const std::string& id);
-void openFolder(const std::string& dir);  // a folder or a file, in the system's own app
+// A model file in this model's folder that isn't one it needs (another version, another format): said
+// next to "missing", or a model dropped in just seems not to work (#243). "" = none.
+std::string strayModelFile(const std::string& id);
+// A folder, a file or a web page, in the system's own app. False when there's nothing to open it with.
+bool openFolder(const std::string& dir);
 std::string splatPythonPath();                      // venv-splat's python ("" when not set up)
 std::string modelLabel(const std::string& id);
 double modelSizeGB(const std::string& id);
@@ -106,6 +110,13 @@ void releaseWorker();
 bool setupOutdated();
 // Open a console window running setup-ml (Windows) / run setup-ml.sh in the background (log: <home>/setup.log).
 bool runSetup(std::string* err);
+// How that background setup is going (Linux, macOS; Windows shows it in its own window).
+struct SetupState {
+    bool running = false, failed = false;
+    std::string last;  // the last line it printed
+    std::string log;
+};
+SetupState setupState();
 
 // ------------------------------------------------------------ jobs
 struct JobStatus {

@@ -376,6 +376,26 @@ static void drawDeepReadout(App& app, ViewerState& v, int x, int y) {
     ImGui::EndTooltip();
 }
 
+void pickColorButton(UiState& ui, const char* id, const std::string& node, const std::string& what,
+                     std::function<void(const float*)> apply) {
+    PickerState& pk = ui.picker;
+    const bool on = pk.active && pk.mode == "apply" && pk.node == node && pk.knob == what;
+    if (kit::iconButton(id, kit::Icon::Eyedropper, on)) {
+        pk.active = !on;
+        if (!on) {
+            pk.node = node;
+            pk.knob = what;
+            pk.comps = 4;
+            pk.fromInput = false;
+            pk.dragging = false;
+            pk.mode = "apply";
+            pk.apply = std::move(apply);
+        }
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Pick from the viewer: click or drag a box (samples what the viewer shows).\nEsc or pick again to stop.");
+}
+
 // Cryptomatte / focus picking: one click in the viewer, read from the node's input.
 static void pickSpecial(App& app, PickerState& pk, int x, int y) {
     Node* n = app.node(pk.node);
@@ -1358,7 +1378,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
                 std::snprintf(msg, sizeof msg, "%s.%s = %g %g", node.c_str(), knob.c_str(), x, y);
                 app.message(msg);
                 pk.active = false;
-            } else if (pk.mode != "color") {
+            } else if (pk.mode != "color" && pk.mode != "apply") {
                 pickSpecial(app, pk, (int)std::floor(mi.x), (int)std::floor(mi.y));
             } else if (pk.fromInput) {
                 ok = app.samplePixels(pk.node, 0, Box(x1, y1, x2, y2), app.frame, rgba);
@@ -1380,7 +1400,13 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
                     ok = true;
                 }
             }
-            if (ok) {
+            if (ok && pk.mode == "apply") {  // once: the next click is the brush's (or the shape tool's) again
+                pk.active = false;
+                if (pk.apply) pk.apply(rgba);
+                char msg[200];
+                std::snprintf(msg, sizeof(msg), "%s %s = %.4f %.4f %.4f", pk.node.c_str(), pk.knob.c_str(), rgba[0], rgba[1], rgba[2]);
+                app.message(msg);
+            } else if (ok) {
                 std::string node = pk.node, knob = pk.knob;
                 json val = json::array({rgba[0], rgba[1], rgba[2], rgba[3]});
                 app.checkpoint();

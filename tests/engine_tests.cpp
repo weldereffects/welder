@@ -30,6 +30,8 @@
 #include "core/DevMode.h"
 #include "core/Sha256.h"
 #include "core/Deep.h"
+#include "nodes/LayerRoute.h"
+#include "nodes/ShuffleMap.h"
 #include "nodes/DeepNodes.h"
 #include "io/ExrIO.h"
 #include "io/ImageIO.h"
@@ -1849,6 +1851,28 @@ int main(int argc, char** argv) {
         CHECK(!mlnodes::saveGeoGenFiles(none, (out / "x.glb").string(), &err) && !err.empty());
         ml::setHome("");
     });
+#if !defined(_WIN32) && !defined(__APPLE__)
+    test("open a folder or the manual: xdg-open is found in PATH, and says when there's none (#243)", [&] {
+        auto d = tmp / "opener dir";
+        std::filesystem::remove_all(d);
+        std::filesystem::create_directories(d);
+        const std::string old = std::getenv("PATH") ? std::getenv("PATH") : "";
+        setenv("PATH", d.c_str(), 1);
+        CHECK(!ml::openFolder("/nowhere"));
+        const auto got = d / "got", sh = d / "xdg-open";
+        std::ofstream(sh) << "#!/bin/sh\necho \"$1\" > '" << got.string() << "'\n";
+        std::filesystem::permissions(sh, std::filesystem::perms::owner_all);
+        CHECK(ml::openFolder("/a b/Welder-Manual.html"));
+        setenv("PATH", old.c_str(), 1);
+        std::string line;
+        for (int i = 0; i < 100 && line.empty(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            std::ifstream f(got);
+            std::getline(f, line);
+        }
+        CHECK(line == "/a b/Welder-Manual.html");
+    });
+#endif
     test("ML: models installed by hand in the Welder folder's models/ are found", [&] {
         const json& reg = ml::registry();  // loaded before the app dir changes
         if (!reg.contains("models")) {
@@ -1879,6 +1903,12 @@ int main(int argc, char** argv) {
         std::ofstream(m / "config.json") << "{}";
         CHECK(std::filesystem::weakly_canonical(ml::modelLocation("mapanything")) == std::filesystem::weakly_canonical(m));  // (macOS: /var is /private/var)
         CHECK(!ml::modelReady("ltx-ic-relight"));
+        // SAM's other format dropped in: not ready, and it says which file is there (#243)
+        const std::string sam = ml::prepareInstallFolder("sam2.1-hiera-tiny");
+        CHECK(ml::strayModelFile("sam2.1-hiera-tiny").empty());
+        std::ofstream(std::filesystem::path(sam) / "model.safetensors") << "x";
+        CHECK(!ml::modelReady("sam2.1-hiera-tiny") && ml::strayModelFile("sam2.1-hiera-tiny") == "model.safetensors");
+        CHECK(ml::strayModelFile("ltx-ic-alpha-gen").empty());
         ml::writeModelDirs();
         std::ifstream md(root / "home" / "model_dirs.json");
         json j = json::parse(md);
@@ -4128,6 +4158,97 @@ int main(int argc, char** argv) {
         CHECK_NEAR(px(img, 7, 3, "B"), 0, 1e-6);
         CHECK_NEAR(px(img, 7, 3, "A"), 1, 1e-6);
         CHECK_NEAR(px(img, 7, 3, "matte.alpha"), 7, 1e-6);
+    });
+
+    test("shuffle: a layer the panel's rows move off passes through again (#241)", [] {
+        using namespace shuffle;
+        const ChannelSet in = {"R", "G", "B", "A", "one.red", "two.red"};
+        const std::string was[2] = {"two", "none"}, now[2] = {"three", "none"}, both[2] = {"three", "two"};
+        // a Shuffle copied down the chain still has the wires of "two"
+        const Mapping m = {{"two.red", "in2:R"}, {"mine.red", "G"}, {"R", "R"}};
+        CHECK(leaveLayers(m, was, now, in) == (Mapping{{"mine.red", "G"}, {"R", "R"}}));
+        CHECK(leaveLayers(m, was, both, in) == m);                    // still shown in the other row
+        CHECK(leaveLayers(m, was, now, {"R", "G", "B", "A"}) == m);  // only made here: kept, a Shuffle can make several
+        const std::string rgba[2] = {"rgba", "none"};
+        CHECK(leaveLayers({{"R", "in2:R"}}, rgba, now, in).empty());
+        CHECK(hiddenLayers(m, now) == (std::vector<std::string>{"two", "mine"}));
+        CHECK(hiddenLayers(m, was) == (std::vector<std::string>{"mine"}));
+        // four in a chain: every layer keeps its own picture
+        json nodes = json::array({{{"name", "P"}, {"type", "TestPattern"}}});
+        std::string prev = "P";
+        for (int i = 1; i <= 4; ++i) {
+            const std::string l = "l" + std::to_string(i), src = i % 2 ? "R" : "G";
+            nodes.push_back({{"name", "S" + std::to_string(i)}, {"type", "Shuffle"}, {"inputs", {prev}},
+                             {"params", {{"mapping", {{l + ".red", src}, {l + ".green", std::to_string(i % 2)}}}}}});
+            prev = "S" + std::to_string(i);
+        }
+        auto c = comp(nodes);
+        auto img = render(*c, "S4");
+        for (int i = 1; i <= 4; ++i) {
+            const std::string l = "l" + std::to_string(i);
+            CHECK_NEAR(px(img, 7, 3, l + ".red"), px(img, 7, 3, i % 2 ? "R" : "G"), 1e-6);
+            CHECK_NEAR(px(img, 7, 3, l + ".green"), i % 2, 1e-6);
+        }
+    });
+
+    test("LayerRouter: layers from any input, renamed, combined, dropped", [] {
+        auto c = comp(json::array({
+            {{"name", "P"}, {"type", "TestPattern"}},
+            {{"name", "S"}, {"type", "Shuffle"}, {"inputs", {"P"}},
+             {"params", {{"mapping", {{"diff.red", "R"}, {"diff.green", "G"}, {"depth.Z", "1"}, {"junk.red", "G"}}}}}},
+            {{"name", "K"}, {"type", "Constant"}, {"params", {{"color", {0.1, 0.2, 0.3, 0.4}}}}},
+            {{"name", "Pass"}, {"type", "LayerRouter"}, {"inputs", {"S"}}},
+            {{"name", "L"}, {"type", "LayerRouter"}, {"inputs", {"S", "P", "K"}},
+             {"params", {{"drop", {"junk", "diff"}},
+                         {"layers", {{{"name", "diffuse"}, {"channels", {{"red", "1:diff.red"}, {"green", "1:diff.green"}}}},
+                                     {{"name", "mix"}, {"channels", {{"red", "3:R"}, {"green", "2:G"}, {"blue", "white"}, {"alpha", "9:A"}}}},
+                                     {{"name", "rgba"}, {"channels", {{"red", "3:B"}, {"blue", "1:R"}}}}}}}}},
+            {{"name", "Only"}, {"type", "LayerRouter"}, {"inputs", {"S", "K"}},
+             {"params", {{"others", "drop"}, {"layers", {{{"name", "k"}, {"channels", {{"alpha", "2:A"}}}}}}}}},
+            {{"name", "Bad"}, {"type", "LayerRouter"}, {"inputs", {"S"}},
+             {"params", {{"drop", 3}, {"layers", {1, {{"name", 2}}, {{"name", "x"}, {"channels", {{"red"}, {"green", 4}, {"blue", "nonsense"}}}}}}}}},
+        }));
+        CHECK(render(*c, "Pass")->channels == render(*c, "S")->channels);
+        CHECK_NEAR(px(render(*c, "Pass"), 7, 3, "diff.red"), px(render(*c, "P"), 7, 3, "R"), 1e-6);
+        auto p = render(*c, "P"), img = render(*c, "L");
+        CHECK(img->channels == (ChannelSet{"depth.Z", "diffuse.red", "diffuse.green", "mix.red", "mix.green", "mix.blue", "mix.alpha", "R", "B"}));
+        CHECK_NEAR(px(img, 7, 3, "depth.Z"), 1, 1e-6);
+        CHECK_NEAR(px(img, 7, 3, "diffuse.red"), px(p, 7, 3, "R"), 1e-6);
+        CHECK_NEAR(px(img, 7, 3, "diffuse.green"), px(p, 7, 3, "G"), 1e-6);
+        CHECK_NEAR(px(img, 7, 3, "mix.red"), 0.1, 1e-6);
+        CHECK_NEAR(px(img, 7, 3, "mix.green"), px(p, 7, 3, "G"), 1e-6);
+        CHECK_NEAR(px(img, 7, 3, "mix.blue"), 1, 1e-6);
+        CHECK_NEAR(px(img, 7, 3, "mix.alpha"), 0, 1e-6);  // no input 9
+        CHECK_NEAR(px(img, 7, 3, "R"), 0.3, 1e-6);
+        CHECK_NEAR(px(img, 7, 3, "B"), px(p, 7, 3, "R"), 1e-6);
+        auto only = render(*c, "Only");
+        CHECK(only->channels == ChannelSet{"k.alpha"});
+        CHECK_NEAR(px(only, 7, 3, "k.alpha"), 0.4, 1e-6);
+        CHECK_NEAR(px(render(*c, "Bad"), 7, 3, "x.blue"), 0, 1e-6);
+    });
+    test("LayerRouter: what its panel does to the table", [] {
+        using namespace layerroute;
+        const ChannelSet in = {"depth.Z", "diff.blue", "diff.green", "diff.red", "R", "G", "B", "A", "N.X", "N.Y", "N.Z"};
+        CHECK(layersIn(in) == (std::vector<std::string>{"rgba", "depth", "diff", "N"}));
+        CHECK(channelsFrom(1, "diff", in) == (decltype(Layer::channels){{"red", "2:diff.red"}, {"green", "2:diff.green"}, {"blue", "2:diff.blue"}}));
+        Table t;
+        t.layers = {{"diff", channelsFrom(0, "diff", in)}, {"extra", channelsFrom(1, "diff", in)}};
+        CHECK(!rename(t, 0, "extra") && !rename(t, 0, " "));
+        CHECK(rename(t, 0, "key light") && t.layers[0].name == "key_light" && t.dropped("diff"));  // renamed: the old name goes
+        CHECK(rename(t, 1, "spec") && t.drop.size() == 1);
+        CHECK(channelIndex(outputs(t, in), "diff.red") < 0 && channelIndex(outputs(t, in), "key_light.red") >= 0);
+        CHECK(freeName(t, "spec") == "spec_2" && freeName(t, "new") == "new");
+        Layer main{"rgba", {}};
+        setSource(main, 0, "depth", in);  // a single channel shows as grey, with input 1's alpha
+        CHECK(main.channels == (decltype(Layer::channels){{"red", "1:depth.Z"}, {"green", "1:depth.Z"}, {"blue", "1:depth.Z"}, {"alpha", "1:A"}}));
+        setSource(main, 0, "N", in);
+        CHECK(main.channels[2] == (std::pair<std::string, std::string>{"blue", "1:N.Z"}));
+        setSource(main, 1, "diff", in);
+        CHECK(main.channels[1].second == "2:diff.green" && main.channels[3].second == "1:A");
+        Params p;
+        write(p, t);
+        const Table back = read(p);
+        CHECK(back.layers == t.layers && back.drop == t.drop && back.keepOthers);
     });
 
     test("roto: layers, extra matrix, points as tracks", [] {

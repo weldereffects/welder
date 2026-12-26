@@ -403,7 +403,7 @@ Node* activeMarkup(App& app) {
 
 // ------------------------------------------------------------------ the tool row (over the viewer, and in the panel)
 
-void drawMarkupToolbar(App& app, UiState&) {
+void drawMarkupToolbar(App& app, UiState& ui) {
     Node* n = activeMarkup(app);
     if (!n) return;
     syncNode(app, n);
@@ -425,6 +425,11 @@ void drawMarkupToolbar(App& app, UiState&) {
     if (ImGui::ColorEdit4("##color", gBrush.color, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_Float))
         setSelected(app, n, "color", colorJson(gBrush.color), colorGestureStart());
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Colour of new items (and of the selected one)");
+    ImGui::SameLine(0, 2);
+    pickColorButton(ui, "##colorpick", n->name, "color", [&app, node = n->name](const float* c) {
+        std::copy(c, c + 3, gBrush.color);
+        if (Node* m = app.node(node)) setSelected(app, m, "color", colorJson(gBrush.color), true);
+    });
     ImGui::SameLine(0, 10);
     const bool shapeTool = gM.tool == Tool::Box || gM.tool == Tool::Circle || selKind == "box" || selKind == "circle";
     const bool textTool = gM.tool == Tool::Text || selKind == "text";
@@ -826,11 +831,20 @@ void drawMarkupPanel(App& app, UiState& ui, Node* n) {
         kit::rowLabel("color");
         auto c = markup::itemColor(it);
         float col[4] = {(float)c[0], (float)c[1], (float)c[2], (float)c[3]};
-        ImGui::SetNextItemWidth(-1);
+        ImGui::SetNextItemWidth(-ImGui::GetFrameHeight() - ImGui::GetStyle().ItemSpacing.x);
         if (ImGui::ColorEdit4("##icol", col, ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_Float)) {
             std::copy(col, col + 4, gBrush.color);
             set("color", colorJson(col), colorGestureStart());
         }
+        ImGui::SameLine();
+        pickColorButton(ui, "##icolpick", name, "item " + std::to_string(i + 1) + " color", [&app, name = std::string(name), i, al = col[3]](const float* c) {
+            const float picked[4] = {c[0], c[1], c[2], al};
+            std::copy(picked, picked + 4, gBrush.color);
+            app.checkpoint();
+            editItems(app, name, [i, v = colorJson(picked)](json& a) {
+                if (i < (int)a.size()) a[i]["color"] = v;
+            });
+        });
         // position: the item's lower left corner (a text: its top left)
         double px = 0, py = 0;
         double r[4] = {0, 0, 0, 0};

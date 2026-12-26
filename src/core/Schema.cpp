@@ -1528,6 +1528,11 @@ std::vector<NodeDef> build() {
                  {J("mapping", "mapping", json::array(),
                     "[[\"out\", \"src\"], ...]  src: a channel, in2:<channel>, 0 or 1")},
                  "Rearranges channels. Unmapped channels pass through."});
+    d.push_back({"LayerRouter", "Channel",
+                 {J("layers", "layers", json::array(),
+                    "[{\"name\": \"beauty\", \"channels\": [[\"red\", \"2:R\"], ...]}, ...]  source: <input>:<channel> (inputs from 1), black or white"),
+                  C("others", "other layers of 1", "keep", {"keep", "drop"}), J("drop", "dropped", json::array(), "layers of input 1 that don't pass")},
+                 "Rewires, renames and combines layers and channels from any number of inputs."});
     d.push_back({"Copy", "Channel",
                  withMask({InfoRow("copy_rows", "Copy channel"), Ch("layer_copy", "channels", "none"),
                            Width(C("bbox", "set bbox to", "B", {"B", "A", "union", "intersection"}), 110)}),

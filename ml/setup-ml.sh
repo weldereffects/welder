@@ -14,13 +14,19 @@ DEFAULT="$DATA/welder/ml"
 MLHOME="${1:-$DEFAULT}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 mkdir -p "$MLHOME"
+# Welder's ML section shows how it's going from these (setup.log has what it prints)
+rm -f "$MLHOME/setup-failed.txt"
+echo $$ > "$MLHOME/setup.pid"
+trap 'rc=$?; rm -f "$MLHOME/setup.pid"; [ "$rc" = 0 ] || echo "$rc" > "$MLHOME/setup-failed.txt"' EXIT
 GPU="${2:-${WELDER_ML_GPU:-}}"
 if [ -z "$GPU" ]; then
     CARDS="$(lspci 2>/dev/null | grep -Ei 'vga|3d|display' || true)"
     if command -v nvidia-smi >/dev/null 2>&1 || echo "$CARDS" | grep -qi nvidia; then GPU=nvidia
-    elif [ -e /dev/kfd ] || echo "$CARDS" | grep -Eqi 'amd|ati|radeon'; then GPU=amd
-    elif echo "$CARDS" | grep -Eqi 'intel.*(arc|dg2|battlemage|alchemist)'; then GPU=intel
-    else GPU=nvidia   # nothing found: CUDA's build (it runs on the CPU too), as before
+    # (whole words: "compATIble" and "CorporATIon" are in every lspci line, and made an Intel laptop an AMD one, #243)
+    elif [ -e /dev/kfd ] || echo "$CARDS" | grep -Eqiw 'amd|ati|radeon'; then GPU=amd
+    elif echo "$CARDS" | grep -Eqi 'intel.*(\barc\b|dg2|battlemage|alchemist)'; then GPU=intel
+    elif [ -n "$CARDS" ]; then GPU=cpu   # a card PyTorch can't use (Intel's older built-in graphics, a virtual one)
+    else GPU=nvidia   # no list of cards: CUDA's build (it runs on the CPU too), as before
     fi
 fi
 case "$GPU" in

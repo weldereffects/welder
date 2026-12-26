@@ -1,6 +1,7 @@
 #include "ML.h"
 
 #include "../core/CacheDir.h"
+#include "../core/Process.h"
 
 #include <algorithm>
 #include <atomic>
@@ -236,7 +237,7 @@ bool spawn(const std::vector<std::string>& args, const std::string& logPath, std
         std::vector<char*> av;
         for (auto& a : args) av.push_back(const_cast<char*>(a.c_str()));
         av.push_back(nullptr);
-        execv(av[0], av.data());
+        execvp(av[0], av.data());
         _exit(127);
     }
     int st = 0;
@@ -717,15 +718,47 @@ std::string prepareInstallFolder(const std::string& id) {
     return S(d);
 }
 
-void openFolder(const std::string& dir) {
+std::string strayModelFile(const std::string& id) {
+    const json& r = registry();
+    const json info = r.contains("models") && r["models"].contains(id) ? r["models"][id] : json::object();
+    const json files = info.value("files", json::array());
+    if (files.empty() || info.value("snapshot", false)) return "";
+    std::error_code ec;
+    for (auto& base : modelDirs()) {
+        const fs::path d = P(base) / P(id);
+        if (!fs::is_directory(d, ec) || downloadUnfinished(d)) continue;
+        for (auto& e : fs::directory_iterator(d, fs::directory_options::skip_permission_denied, ec)) {
+            if (!e.is_regular_file(ec)) continue;
+            const std::string name = S(e.path().filename());
+            std::string ext = S(e.path().extension());
+            std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+            if (ext != ".pt" && ext != ".pth" && ext != ".ckpt" && ext != ".bin" && ext != ".onnx" && ext != ".safetensors") continue;
+            bool listed = false;
+            for (auto& f : files) listed = listed || (f.is_string() && S(P(f.get<std::string>()).filename()) == name);
+            if (!listed) return name;
+        }
+    }
+    return "";
+}
+
+bool openFolder(const std::string& dir) {
 #ifdef _WIN32
-    ShellExecuteW(nullptr, L"open", W(dir).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-#elif defined(__APPLE__)
-    std::string err;
-    spawn({"open", dir}, "/dev/null", &err);
+    return (INT_PTR)ShellExecuteW(nullptr, L"open", W(dir).c_str(), nullptr, nullptr, SW_SHOWNORMAL) > 32;
 #else
-    std::string err;
-    spawn({"xdg-open", dir}, "/dev/null", &err);
+    // the full path of the opener: it was started by its bare name with no PATH search, so nothing ever opened (#243)
+#ifdef __APPLE__
+    const std::vector<std::vector<std::string>> openers = {{"open"}};
+#else
+    const std::vector<std::vector<std::string>> openers = {{"xdg-open"}, {"gio", "open"}, {"kde-open"}, {"kde-open5"}, {"exo-open"}};
+#endif
+    for (std::vector<std::string> cmd : openers) {
+        cmd[0] = Process::findInPath(cmd[0]);
+        if (cmd[0].empty()) continue;
+        cmd.push_back(dir);
+        std::string err;
+        return spawn(cmd, "/dev/null", &err);
+    }
+    return false;
 #endif
 }
 
@@ -909,7 +942,33 @@ bool setupOutdated() {
     return last = !want.empty() && want != text(S(P(home()) / "requirements-installed.txt"));
 }
 
+SetupState setupState() {
+    SetupState s;
+#ifndef _WIN32  // (Windows runs it in a console window)
+    std::string pid;
+    if (readFile(S(P(home()) / "setup.pid"), pid)) {
+        const long p = std::atol(pid.c_str());
+        s.running = p > 0 && (kill((pid_t)p, 0) == 0 || errno == EPERM);
+    }
+    s.failed = !s.running && exists(S(P(home()) / "setup-failed.txt"));
+    if (!s.running && !s.failed) return s;
+    s.log = S(P(home()) / "setup.log");
+    std::ifstream f(P(s.log), std::ios::binary);
+    f.seekg(0, std::ios::end);
+    const std::streamoff size = f.tellg();
+    f.seekg(std::max<std::streamoff>(0, size - 4096));
+    std::string line;
+    while (std::getline(f, line))
+        if (line.find_first_not_of(" \t\r") != std::string::npos) s.last = line;
+#endif
+    return s;
+}
+
 bool runSetup(std::string* err) {
+    if (setupState().running) {
+        if (err) *err = "it's already running";
+        return false;
+    }
     std::string pkg = packageDir();
     if (pkg.empty()) {
         if (err) *err = "the ml folder is missing next to Welder";
