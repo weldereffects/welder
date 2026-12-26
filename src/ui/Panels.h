@@ -839,6 +839,8 @@ void drawRotoPanel(App& app, UiState& ui, Node* n);
 // RotoPaint's 6 Stroke and 7 Clone.
 void drawRotoTab(App& app, UiState& ui, Node* n, int section);
 void drawSplineWarpSwitch(App& app, UiState& ui, Node* n);  // SplineWarp: edit the A or the B curves
+// LayerRouter's table of output layers (Properties).
+void drawLayerRouterPanel(App& app, Node* n);
 // Shuffle's channel-routing knobs (Properties).
 void drawShufflePanel(App& app, UiState& ui, Node* n);
 // Hotkeys

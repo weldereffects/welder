@@ -7,9 +7,12 @@
 #include <cstdio>
 #include <algorithm>
 
+#include "LayerRoute.h"
 #include "NodeUtils.h"
 #include "Cam3D.h"
+#include <map>
 #include <optional>
+#include <set>
 
 namespace strata {
 
@@ -83,6 +86,85 @@ public:
                 for (size_t k = 0; k < srcs.size(); ++k)
                     vals[k] = rows[k] ? rows[k][(size_t)x * srcs[k].img->nch() + srcs[k].ch] : srcs[k].constant;
                 for (size_t k = 0; k < srcs.size(); ++k) o[srcs[k].out] = vals[k];
+            }
+        }
+    }
+};
+
+// LayerRouter: any number of output layers, each channel from any channel of any input (LayerRoute.h).
+class LayerRouterNode : public Node {
+public:
+    int maxInputs() const override { return std::max<int>(2, (int)inputs.size() + 1); }
+    std::string inputLabel(int i) const override { return std::to_string(i + 1); }
+    ChannelSet channels(Engine& e, double frame) override {
+        return layerroute::outputs(layerroute::read(params), input(0) ? e.channels(input(0), frame) : rgbaChannels());
+    }
+    Box dod(Engine& e, double frame) override {
+        const layerroute::Table t = layerroute::read(params);
+        Box b;
+        bool white = false;
+        std::set<int> used;
+        for (auto& l : t.layers)
+            for (auto& [c, s] : l.channels) {
+                const layerroute::Source src = layerroute::parseSource(s);
+                if (src.input >= 0) used.insert(src.input);
+                else white = white || src.constant != 0;
+            }
+        if (t.keepOthers) used.insert(0);
+        for (int i : used)
+            if (input((size_t)i)) b = b.empty() ? e.dod(input((size_t)i), frame) : b.unite(e.dod(input((size_t)i), frame));
+        if (white) {
+            const Box f = nodeFormat(e, this, input(0), frame).box();
+            b = b.empty() ? f : b.unite(f);
+        }
+        return b;
+    }
+    void render(RenderArgs& a, Image& out) override {
+        const layerroute::Table t = layerroute::read(params);
+        std::map<int, ImagePtr> in;
+        auto image = [&](int i) -> const Image* {
+            auto it = in.find(i);
+            if (it == in.end()) it = in.emplace(i, input((size_t)i) ? a.fetch(input((size_t)i), a.region) : nullptr).first;
+            return it->second.get();
+        };
+        struct Src {
+            int out;
+            const Image* img;
+            int ch;
+            float constant;
+        };
+        std::vector<Src> srcs;
+        std::vector<char> set(out.channels.size(), 0);
+        auto add = [&](int oi, int input, const std::string& ch, float constant) {
+            Src s{oi, nullptr, -1, constant};
+            if (input >= 0) {
+                s.constant = 0;
+                if (const Image* img = image(input)) s.ch = img->ch(ch), s.img = s.ch >= 0 ? img : nullptr;
+            }
+            srcs.push_back(s);
+            set[(size_t)oi] = 1;
+        };
+        for (auto& l : t.layers)
+            for (auto& [c, s] : l.channels) {
+                const int oi = out.ch(layerroute::fullName(l.name, c));
+                if (oi < 0 || set[(size_t)oi]) continue;  // (a name twice: the first one)
+                const layerroute::Source src = layerroute::parseSource(s);
+                add(oi, src.input, src.channel, src.constant);
+            }
+        for (size_t i = 0; i < out.channels.size(); ++i)
+            if (!set[i]) add((int)i, 0, out.channels[i], 0);
+        const int n = out.nch(), W = out.bounds.width();
+        for (int y = out.bounds.y1; y < out.bounds.y2; ++y) {
+            float* o = out.row(y);
+            for (auto& s : srcs) {  // a channel at a time along the row: the row stays in the cache
+                float* d = o + s.out;
+                if (!s.img) {
+                    for (int x = 0; x < W; ++x, d += n) *d = s.constant;
+                    continue;
+                }
+                const int sn = s.img->nch();
+                const float* p = s.img->px(out.bounds.x1, y) + s.ch;
+                for (int x = 0; x < W; ++x, d += n, p += sn) *d = *p;
             }
         }
     }
@@ -254,6 +336,7 @@ public:
 void registerUtilityNodes() {
     auto& r = NodeRegistry::instance();
     r.add("Shuffle", [] { return std::make_unique<ShuffleNode>(); });
+    r.add("LayerRouter", [] { return std::make_unique<LayerRouterNode>(); });
     r.add("Remove", [] { return std::make_unique<RemoveNode>(); });
     r.add("FrameHold", [] { return std::make_unique<FrameHoldNode>(); });
     r.add("TimeOffset", [] { return std::make_unique<TimeOffsetNode>(); });

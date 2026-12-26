@@ -3939,6 +3939,9 @@ static void nodePanelBody(App& app, UiState& ui, Node* n, bool* keepOpen) {
         });
         for (auto& k : def->knobs) shown.insert(k.name);
         for (const char* k : {"ml", "history", "promoted"}) shown.insert(k);
+    } else if (n->type == "LayerRouter") {
+        drawLayerRouterPanel(app, n);
+        for (const char* k : {"layers", "others", "drop"}) shown.insert(k);
     } else if (n->type == "Shuffle") {
         drawShufflePanel(app, ui, n);
         for (const char* k : {"mapping", "in1", "in2", "in1_input", "in2_input", "out1", "out2", "new_layers"}) shown.insert(k);

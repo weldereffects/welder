@@ -30,6 +30,7 @@
 #include "core/DevMode.h"
 #include "core/Sha256.h"
 #include "core/Deep.h"
+#include "nodes/LayerRoute.h"
 #include "nodes/ShuffleMap.h"
 #include "nodes/DeepNodes.h"
 #include "io/ExrIO.h"
@@ -4188,6 +4189,66 @@ int main(int argc, char** argv) {
             CHECK_NEAR(px(img, 7, 3, l + ".red"), px(img, 7, 3, i % 2 ? "R" : "G"), 1e-6);
             CHECK_NEAR(px(img, 7, 3, l + ".green"), i % 2, 1e-6);
         }
+    });
+
+    test("LayerRouter: layers from any input, renamed, combined, dropped", [] {
+        auto c = comp(json::array({
+            {{"name", "P"}, {"type", "TestPattern"}},
+            {{"name", "S"}, {"type", "Shuffle"}, {"inputs", {"P"}},
+             {"params", {{"mapping", {{"diff.red", "R"}, {"diff.green", "G"}, {"depth.Z", "1"}, {"junk.red", "G"}}}}}},
+            {{"name", "K"}, {"type", "Constant"}, {"params", {{"color", {0.1, 0.2, 0.3, 0.4}}}}},
+            {{"name", "Pass"}, {"type", "LayerRouter"}, {"inputs", {"S"}}},
+            {{"name", "L"}, {"type", "LayerRouter"}, {"inputs", {"S", "P", "K"}},
+             {"params", {{"drop", {"junk", "diff"}},
+                         {"layers", {{{"name", "diffuse"}, {"channels", {{"red", "1:diff.red"}, {"green", "1:diff.green"}}}},
+                                     {{"name", "mix"}, {"channels", {{"red", "3:R"}, {"green", "2:G"}, {"blue", "white"}, {"alpha", "9:A"}}}},
+                                     {{"name", "rgba"}, {"channels", {{"red", "3:B"}, {"blue", "1:R"}}}}}}}}},
+            {{"name", "Only"}, {"type", "LayerRouter"}, {"inputs", {"S", "K"}},
+             {"params", {{"others", "drop"}, {"layers", {{{"name", "k"}, {"channels", {{"alpha", "2:A"}}}}}}}}},
+            {{"name", "Bad"}, {"type", "LayerRouter"}, {"inputs", {"S"}},
+             {"params", {{"drop", 3}, {"layers", {1, {{"name", 2}}, {{"name", "x"}, {"channels", {{"red"}, {"green", 4}, {"blue", "nonsense"}}}}}}}}},
+        }));
+        CHECK(render(*c, "Pass")->channels == render(*c, "S")->channels);
+        CHECK_NEAR(px(render(*c, "Pass"), 7, 3, "diff.red"), px(render(*c, "P"), 7, 3, "R"), 1e-6);
+        auto p = render(*c, "P"), img = render(*c, "L");
+        CHECK(img->channels == (ChannelSet{"depth.Z", "diffuse.red", "diffuse.green", "mix.red", "mix.green", "mix.blue", "mix.alpha", "R", "B"}));
+        CHECK_NEAR(px(img, 7, 3, "depth.Z"), 1, 1e-6);
+        CHECK_NEAR(px(img, 7, 3, "diffuse.red"), px(p, 7, 3, "R"), 1e-6);
+        CHECK_NEAR(px(img, 7, 3, "diffuse.green"), px(p, 7, 3, "G"), 1e-6);
+        CHECK_NEAR(px(img, 7, 3, "mix.red"), 0.1, 1e-6);
+        CHECK_NEAR(px(img, 7, 3, "mix.green"), px(p, 7, 3, "G"), 1e-6);
+        CHECK_NEAR(px(img, 7, 3, "mix.blue"), 1, 1e-6);
+        CHECK_NEAR(px(img, 7, 3, "mix.alpha"), 0, 1e-6);  // no input 9
+        CHECK_NEAR(px(img, 7, 3, "R"), 0.3, 1e-6);
+        CHECK_NEAR(px(img, 7, 3, "B"), px(p, 7, 3, "R"), 1e-6);
+        auto only = render(*c, "Only");
+        CHECK(only->channels == ChannelSet{"k.alpha"});
+        CHECK_NEAR(px(only, 7, 3, "k.alpha"), 0.4, 1e-6);
+        CHECK_NEAR(px(render(*c, "Bad"), 7, 3, "x.blue"), 0, 1e-6);
+    });
+    test("LayerRouter: what its panel does to the table", [] {
+        using namespace layerroute;
+        const ChannelSet in = {"depth.Z", "diff.blue", "diff.green", "diff.red", "R", "G", "B", "A", "N.X", "N.Y", "N.Z"};
+        CHECK(layersIn(in) == (std::vector<std::string>{"rgba", "depth", "diff", "N"}));
+        CHECK(channelsFrom(1, "diff", in) == (decltype(Layer::channels){{"red", "2:diff.red"}, {"green", "2:diff.green"}, {"blue", "2:diff.blue"}}));
+        Table t;
+        t.layers = {{"diff", channelsFrom(0, "diff", in)}, {"extra", channelsFrom(1, "diff", in)}};
+        CHECK(!rename(t, 0, "extra") && !rename(t, 0, " "));
+        CHECK(rename(t, 0, "key light") && t.layers[0].name == "key_light" && t.dropped("diff"));  // renamed: the old name goes
+        CHECK(rename(t, 1, "spec") && t.drop.size() == 1);
+        CHECK(channelIndex(outputs(t, in), "diff.red") < 0 && channelIndex(outputs(t, in), "key_light.red") >= 0);
+        CHECK(freeName(t, "spec") == "spec_2" && freeName(t, "new") == "new");
+        Layer main{"rgba", {}};
+        setSource(main, 0, "depth", in);  // a single channel shows as grey, with input 1's alpha
+        CHECK(main.channels == (decltype(Layer::channels){{"red", "1:depth.Z"}, {"green", "1:depth.Z"}, {"blue", "1:depth.Z"}, {"alpha", "1:A"}}));
+        setSource(main, 0, "N", in);
+        CHECK(main.channels[2] == (std::pair<std::string, std::string>{"blue", "1:N.Z"}));
+        setSource(main, 1, "diff", in);
+        CHECK(main.channels[1].second == "2:diff.green" && main.channels[3].second == "1:A");
+        Params p;
+        write(p, t);
+        const Table back = read(p);
+        CHECK(back.layers == t.layers && back.drop == t.drop && back.keepOthers);
     });
 
     test("roto: layers, extra matrix, points as tracks", [] {

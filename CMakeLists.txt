@@ -505,6 +505,7 @@ if(STRATA_BUILD_UI)
     src/ui/Hotkeys.cpp
     src/ui/Keymap.cpp
     src/ui/ShufflePanel.cpp
+    src/ui/LayerRouterPanel.cpp
     src/ui/RotoTool.cpp
     src/ui/TrackerTool.cpp
     src/ui/TrackControls.cpp
