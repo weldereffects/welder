@@ -18,12 +18,14 @@
 
 #include "Panels.h"
 #include "PanelKit.h"
+#include "nodes/ShuffleMap.h"
 
 namespace strata::ui {
 
 namespace {
 
-using Mapping = std::vector<std::pair<std::string, std::string>>;
+using shuffle::Mapping;
+using shuffle::layerOf;
 
 Mapping readMapping(const Node* n) {
     Mapping m;
@@ -44,11 +46,6 @@ json mappingJson(const Mapping& m) {
     json a = json::array();
     for (auto& [o, s] : m) a.push_back({o, s});
     return a;
-}
-
-std::string layerOf(const std::string& ch) {
-    auto dot = ch.find('.');
-    return dot == std::string::npos ? "rgba" : ch.substr(0, dot);
 }
 
 // Layers in a channel list: rgba first (always offered), then the others in order.
@@ -215,8 +212,9 @@ void drawShufflePanel(App& app, UiState& ui, Node* n) {
                 m.emplace_back(outs[i], pre + ch);
             }
         }
-        // Keep entries for channels outside the shown layers.
-        for (auto& e : map)
+        // Keep entries for channels outside the shown layers, but not those of an incoming layer a row
+        // just moved off: that one passes through again (#241).
+        for (auto& e : shuffle::leaveLayers(map, rowOut, out, chB))
             if (!covered.count(e.first)) m.push_back(e);
         std::string i0 = in[0], i1 = in[1], p0 = input[0], p1 = input[1], o0 = out[0], o1 = out[1];
         editNode([m, i0, i1, p0, p1, o0, o1](Node* nd) {
@@ -398,7 +396,8 @@ void drawShufflePanel(App& app, UiState& ui, Node* n) {
                 std::string pre = ip[sr] == "A" ? "in2:" : "";
                 for (size_t i = 0; i < chs.size(); ++i)
                     m.emplace_back(l + "." + chs[i], ins.empty() ? std::string("0") : pre + ins[std::min(i, ins.size() - 1)]);
-                for (auto& e : map) m.push_back(e);
+                for (auto& e : shuffle::leaveLayers(map, rowOut, out, chB))
+                    if (layerOf(e.first) != l) m.push_back(e);
                 std::string o0 = out[0], o1 = out[1];
                 app.edit([nm, m, o0, o1](Comp& c) {
                     if (Node* x = c.find(nm)) {
@@ -552,6 +551,35 @@ void drawShufflePanel(App& app, UiState& ui, Node* n) {
         }
     }
     ImGui::PopID();
+    // Layers this node writes that neither row shows (made here earlier, or left by an older Welder):
+    // said out loud, or a layer coming down the pipe is replaced with nothing to see why (#241).
+    const std::vector<std::string> hidden = shuffle::hiddenLayers(map, rowOut);
+    if (!hidden.empty()) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("also writes");
+        for (auto& l : hidden) {
+            const bool incoming = l == "rgba" || std::any_of(chB.begin(), chB.end(), [&](const std::string& c) { return layerOf(c) == l; });
+            ImGui::PushID(l.c_str());
+            ImGui::SameLine();
+            if (incoming) ImGui::TextColored(ImVec4(1, 0.8f, 0.35f, 1), "%s", l.c_str());
+            else ImGui::TextUnformatted(l.c_str());
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(incoming ? "Replaces the %s layer coming in on B. Pick it as an output layer to see its wires,\nor x to let it pass through."
+                                           : "The %s layer, made here. Pick it as an output layer to see its wires, or x to drop it.",
+                                  l.c_str());
+            ImGui::SameLine(0, 3);
+            if (ImGui::SmallButton("x")) {
+                Mapping m = map;
+                m.erase(std::remove_if(m.begin(), m.end(), [&](const auto& e) { return layerOf(e.first) == l; }), m.end());
+                editNode([m, l](Node* nd) {
+                    nd->params.data["mapping"] = mappingJson(m);
+                    if (nd->params.has("new_layers") && nd->params.data["new_layers"].is_object()) nd->params.data["new_layers"].erase(l);
+                });
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip(incoming ? "let %s pass through" : "drop %s", l.c_str());
+            ImGui::PopID();
+        }
+    }
     ImGui::TextDisabled("drag between dots to route; drag a wire off an output for black");
 }
 

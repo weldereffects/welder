@@ -327,6 +327,33 @@ void editShapes(App& app, const std::string& node, std::function<void(json&)> fn
     });
 }
 
+// The eyedropper for the colour of shapes / strokes `to`. Their alpha stays: a plate's is often 0.
+void pickItemsColor(App& app, UiState& ui, const char* id, const std::string& node, std::set<int> to) {
+    const std::string what = to.empty() ? "color" : "item " + std::to_string(*to.begin() + 1) + " color";
+    pickColorButton(ui, id, node, what, [&app, node, to](const float* c) {
+        app.checkpoint();
+        editShapes(app, node, [to, rgb = std::array<float, 3>{c[0], c[1], c[2]}](json& sh) {
+            for (int j : to) {
+                if (j >= (int)sh.size()) continue;
+                json a = 1.0;
+                if (sh[j].contains("color") && sh[j]["color"].is_array() && sh[j]["color"].size() > 3) a = sh[j]["color"][3];
+                sh[j]["color"] = json::array({rgb[0], rgb[1], rgb[2], a});
+            }
+        });
+    });
+}
+
+// A row's colour fields, with room after them for the eyedropper and the keyframe button.
+void colorFieldWidth() {
+    const float after = (ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x) * 2;
+    ImGui::SetNextItemWidth(std::clamp(ImGui::GetContentRegionAvail().x - after, 80.0f, ImGui::CalcItemWidth()));
+}
+
+// The eyedropper for a tool's colour (the brush, new shapes): `to` is one of RotoState's.
+void pickToolColor(UiState& ui, const char* id, const std::string& node, const char* what, float* to) {
+    pickColorButton(ui, id, node, what, [to](const float* c) { std::copy(c, c + 3, to); });
+}
+
 std::string uniqueName(const json& items, const std::string& base) {
     for (int i = 1;; ++i) {
         std::string nm = base + std::to_string(i);
@@ -2912,6 +2939,8 @@ void drawRotoToolbar(App& app, UiState& ui) {
         label("new shape");
         ImGui::ColorEdit3("##newcol", r.newColor, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("colour (rgb output)");
+        ImGui::SameLine(0, 2);
+        pickToolColor(ui, "##newpick", n->name, "new shape color", r.newColor);
         ImGui::SameLine();
         ImGui::SetNextItemWidth(80.0f * theme().uiScale);
         if (kit::beginComboFlat("##newblend", r.newBlend.c_str())) {
@@ -3070,6 +3099,8 @@ void drawRotoToolbar(App& app, UiState& ui) {
         if (r.tool == Tool::Brush) {
             ImGui::ColorEdit4("##bcol", r.brushColor, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("brush colour");
+            ImGui::SameLine(0, 2);
+            pickToolColor(ui, "##bpick", n->name, "brush color", r.brushColor);
             ImGui::SameLine();
         }
         label("size");
@@ -3643,14 +3674,19 @@ static void rotoCurvesTable(App& app, UiState& ui, Node* n) {
                 if (ImGui::IsItemHovered()) ImGui::SetTooltip(rgb ? "colour" : "colour (shown with an rgb / rgba output)");
                 if (ImGui::BeginPopup("##colpick")) {
                     if (ImGui::IsWindowAppearing()) app.checkpoint();
+                    std::set<int> to{i};
+                    if (picked.count(i))  // the selected shapes / paint strokes too
+                        for (int j : picked)
+                            if (j < (int)items.size() && !roto::isLayer(items[j]) &&
+                                (!roto::isStroke(items[j]) || items[j].value("tool", std::string("paint")) == "paint"))
+                                to.insert(j);
+                    const bool armed = ui.picker.active;
+                    pickItemsColor(app, ui, "##listpick", name, to);
+                    if (!armed && ui.picker.active) ImGui::CloseCurrentPopup();  // (open, it would take the viewer's click)
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("pick from the viewer");
                     if (ImGui::ColorPicker3("##cp", col, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR))
                     {
-                        std::set<int> to{i};
-                        if (picked.count(i))  // the selected shapes / paint strokes too
-                            for (int j : picked)
-                                if (j < (int)items.size() && !roto::isLayer(items[j]) &&
-                                    (!roto::isStroke(items[j]) || items[j].value("tool", std::string("paint")) == "paint"))
-                                    to.insert(j);
                         editShapes(app, name, [to, c = std::array<float, 4>{col[0], col[1], col[2], col[3]}](json& sh) {
                             for (int j : to)
                                 if (j < (int)sh.size()) sh[j]["color"] = {c[0], c[1], c[2], c[3]};
@@ -3976,7 +4012,10 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
         if (paint) {
             ImGui::SeparatorText("brush");
             row("color");
+            colorFieldWidth();
             ImGui::ColorEdit4("##bcol", r.brushColor, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR | ImGuiColorEditFlags_AlphaBar);
+            ImGui::SameLine();
+            pickToolColor(ui, "##bpick", name, "brush color", r.brushColor);
             row("size");
             ImGui::SetNextItemWidth(220.0f * theme().uiScale);
             ImGui::DragFloat("##bsize", &r.brushSize, 0.5f, 1.0f, 2000.0f, "%.0f px");
@@ -4288,9 +4327,12 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
                 float col[4] = {1, 1, 1, 1};
                 if (s.contains("color") && s["color"].is_array())
                     for (size_t k = 0; k < 4 && k < s["color"].size(); ++k) col[k] = (float)params::evalScalar(s["color"][k], frame, 1);
+                colorFieldWidth();
                 bool ch = ImGui::ColorEdit4("##col", col, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
                 if (ImGui::IsItemActivated()) app.checkpoint();
                 if (ch) itemSet("color", json::array({col[0], col[1], col[2], col[3]}));
+                ImGui::SameLine();
+                pickItemsColor(app, ui, "##coldrop", name, targets);
                 reset("color", false, false);
             }
         } else {
@@ -4351,9 +4393,12 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
                 float col[3] = {1, 1, 1};
                 if (s.contains("color") && s["color"].is_array())
                     for (size_t k = 0; k < 3 && k < s["color"].size(); ++k) col[k] = (float)params::evalScalar(s["color"][k], frame, 1);
+                colorFieldWidth();
                 bool ch = ImGui::ColorEdit3("##col", col, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
                 if (ImGui::IsItemActivated()) app.checkpoint();
                 if (ch) itemSet("color", json::array({col[0], col[1], col[2], 1.0}));
+                ImGui::SameLine();
+                pickItemsColor(app, ui, "##coldrop", name, targets);
                 reset("color", false, false);
             }
             }  // (makesMatte)
@@ -4544,9 +4589,12 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
                 float col[4] = {1, 1, 1, 1};
                 if (s.contains("color") && s["color"].is_array())
                     for (size_t k = 0; k < 4 && k < s["color"].size(); ++k) col[k] = (float)params::evalScalar(s["color"][k], frame, 1);
+                colorFieldWidth();
                 bool ch = ImGui::ColorEdit4("##col", col, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
                 if (ImGui::IsItemActivated()) app.checkpoint();
                 if (ch) itemSet("color", json::array({col[0], col[1], col[2], col[3]}));
+                ImGui::SameLine();
+                pickItemsColor(app, ui, "##coldrop", name, targets);
                 reset("color", false, false);
             }
             row("build up");

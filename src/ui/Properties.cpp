@@ -1088,6 +1088,18 @@ void gradientKnob(Ctx& c, const KnobDef& k, float avail) {
             commit(ns);
         }
         ImGui::SameLine();
+        pickColorButton(c.ui, "##stoppick", c.node->name, k.name + " stop " + std::to_string(stt.sel + 1),
+                        [&app = c.app, node = c.node->name, key = k.name, ns = st, i = stt.sel](const float* rgba) mutable {
+                            for (int q = 0; q < 3; ++q) ns[i][q + 1] = rgba[q];
+                            app.checkpoint();
+                            app.edit([node, key, j = stopsJson(ns)](Comp& comp) {
+                                if (Node* n = comp.find(node)) {
+                                    slotFor(n, key) = j;
+                                    n->paramsChanged();
+                                }
+                            });
+                        });
+        ImGui::SameLine();
         float pos = s[0];
         ImGui::SetNextItemWidth(70.0f * theme().uiScale);
         if (ImGui::DragFloat("##stoppos", &pos, 0.002f, 0.0f, 1.0f, "%.3f")) {
@@ -3927,6 +3939,9 @@ static void nodePanelBody(App& app, UiState& ui, Node* n, bool* keepOpen) {
         });
         for (auto& k : def->knobs) shown.insert(k.name);
         for (const char* k : {"ml", "history", "promoted"}) shown.insert(k);
+    } else if (n->type == "LayerRouter") {
+        drawLayerRouterPanel(app, n);
+        for (const char* k : {"layers", "others", "drop"}) shown.insert(k);
     } else if (n->type == "Shuffle") {
         drawShufflePanel(app, ui, n);
         for (const char* k : {"mapping", "in1", "in2", "in1_input", "in2_input", "out1", "out2", "new_layers"}) shown.insert(k);

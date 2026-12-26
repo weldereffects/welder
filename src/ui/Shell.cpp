@@ -578,7 +578,7 @@ void drawMenuBar(App& app, UiState& ui) {
                 }
             }
             if (found.empty()) app.message("Welder-Manual.html isn't next to Welder (build it with tools/build_manual.py)");
-            else ml::openFolder(found);
+            else if (!ml::openFolder(found)) app.message("nothing found to open it with: the manual is " + found);
         }
         if (ImGui::MenuItem("Keyboard Shortcuts...")) ui.showShortcuts = true;
         ImGui::Separator();

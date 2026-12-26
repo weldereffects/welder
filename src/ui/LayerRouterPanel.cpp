@@ -1,0 +1,296 @@
+// LayerRouter's properties: the layers it puts out, one a row, each with a name and where it comes
+// from. A row opens to its channels, which can each come from anywhere. Below, the layers of input 1
+// that pass through, each with a box to drop it. The params and the edits are in nodes/LayerRoute.h.
+#include <algorithm>
+#include <cstdio>
+#include <set>
+
+#include "PanelKit.h"
+#include "Panels.h"
+#include "nodes/LayerRoute.h"
+
+namespace strata::ui {
+
+namespace {
+
+using layerroute::Layer;
+using layerroute::Table;
+
+struct Input {
+    int index = 0;  // from 0
+    std::string node;
+    ChannelSet channels;
+};
+
+// "2: diffuse.red" for a source.
+std::string sourceText(const std::string& s) {
+    const layerroute::Source src = layerroute::parseSource(s);
+    if (src.input < 0) return src.constant != 0 ? "white" : "black";
+    static const char* names[] = {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"};
+    const bool plain = src.channel.find('.') == std::string::npos;
+    const int k = layerroute::rank(src.channel);
+    return std::to_string(src.input + 1) + ": " + (plain && k < 4 ? std::string(names[k]) : src.channel);
+}
+
+// What a row reads: "2: diffuse" when it's all one layer, else "mixed".
+std::string rowText(const Layer& l) {
+    std::string r;
+    for (auto& [c, s] : l.channels) {
+        const layerroute::Source src = layerroute::parseSource(s);
+        const std::string t = src.input < 0 ? sourceText(s) : std::to_string(src.input + 1) + ": " + shuffle::layerOf(src.channel);
+        if (!r.empty() && t != r) return "mixed";
+        r = t;
+    }
+    return r.empty() ? "no channels" : r;
+}
+
+// A name field: true once it's been edited, with the new text in `v`.
+bool nameField(const char* id, std::string& v, float width) {
+    char buf[96];
+    std::snprintf(buf, sizeof buf, "%s", v.c_str());
+    ImGui::SetNextItemWidth(width);
+    ImGui::InputText(id, buf, sizeof buf, ImGuiInputTextFlags_AutoSelectAll);
+    if (!ImGui::IsItemDeactivatedAfterEdit() || v == buf) return false;
+    v = buf;
+    return true;
+}
+
+// An input's heading in a menu: "1  Read3".
+std::string inputText(const Input& in) { return std::to_string(in.index + 1) + "  " + in.node; }
+
+}  // namespace
+
+void drawLayerRouterPanel(App& app, Node* n) {
+    const std::string name = n->name;
+    std::vector<Input> ins;
+    bool reading = false;
+    for (int i = 0; i < (int)n->inputs.size(); ++i)
+        if (Node* x = n->input((size_t)i)) {
+            bool ready = true;
+            Input in{i, x->name, app.channelsOf(x->name, &ready)};
+            reading = reading || (!ready && in.channels.empty());
+            ins.push_back(std::move(in));
+        }
+    const Input* first = !ins.empty() && ins[0].index == 0 ? &ins[0] : nullptr;
+    const Table t = layerroute::read(n->params);
+    auto save = [&](const Table& to) {
+        app.checkpoint();
+        app.edit([name, to](Comp& c) {
+            if (Node* x = c.find(name)) {
+                layerroute::write(x->params, to);
+                x->paramsChanged();
+            }
+        });
+    };
+    // which rows are open: by node and layer name, for this session
+    static std::set<std::string> open;
+    if (reading) ImGui::TextDisabled("reading channels...");
+
+    const float button = ImGui::GetFrameHeight(), gap = 6;
+    ImGui::TextDisabled("output layers");
+    if (t.layers.empty()) ImGui::TextDisabled("none yet: input 1 passes through. Add a layer, or edit one below.");
+    for (size_t i = 0; i < t.layers.size(); ++i) {
+        const Layer& l = t.layers[i];
+        ImGui::PushID((int)i);
+        const std::string key = name + "/" + l.name;
+        const bool isOpen = open.count(key) > 0;
+        if (ImGui::ArrowButton("##open", isOpen ? ImGuiDir_Down : ImGuiDir_Right)) {
+            if (isOpen) open.erase(key);
+            else open.insert(key);
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("its channels");
+        ImGui::SameLine(0, gap);
+        const float rest = ImGui::GetContentRegionAvail().x - button - gap * 4 - ImGui::CalcTextSize("from").x;
+        std::string v = l.name;
+        if (nameField("##name", v, std::max(60.0f, rest * 0.45f))) {
+            Table to = t;
+            if (layerroute::rename(to, i, v)) {
+                if (isOpen) open.erase(key), open.insert(name + "/" + to.layers[i].name);
+                save(to);
+            } else if (layerroute::cleanName(v) != l.name) {
+                app.message(name + ": there's already a layer called " + layerroute::cleanName(v));
+            }
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("The layer's name. \"rgba\" is the main picture.");
+        ImGui::SameLine(0, gap);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("from");
+        ImGui::SameLine(0, gap);
+        ImGui::SetNextItemWidth(std::max(60.0f, rest * 0.55f));
+        if (kit::beginComboFlat("##from", rowText(l).c_str(), ImGuiComboFlags_HeightLarge)) {
+            for (auto& in : ins) {
+                ImGui::PushID(in.index);
+                ImGui::SeparatorText(inputText(in).c_str());
+                for (auto& src : layerroute::layersIn(in.channels))
+                    if (ImGui::Selectable(src.c_str())) {
+                        Table to = t;
+                        layerroute::setSource(to.layers[i], in.index, src, in.channels);
+                        save(to);
+                    }
+                ImGui::PopID();
+            }
+            if (ins.empty()) ImGui::TextDisabled("connect an input first");
+            ImGui::EndCombo();
+        }
+        ImGui::SameLine(0, gap);
+        if (ImGui::Button("x", ImVec2(button, 0))) {
+            Table to = t;
+            to.layers.erase(to.layers.begin() + (long)i);
+            save(to);
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("take this layer off the list");
+        if (isOpen) {
+            ImGui::Indent(button + gap);
+            for (size_t k = 0; k < l.channels.size(); ++k) {
+                ImGui::PushID((int)k);
+                const auto& [ch, src] = l.channels[k];
+                const float cr = ImGui::GetContentRegionAvail().x - button - gap * 4 - ImGui::CalcTextSize("from").x;
+                std::string cv = ch;
+                if (nameField("##ch", cv, std::max(50.0f, cr * 0.35f))) {
+                    cv = layerroute::cleanName(cv);
+                    const bool taken = std::any_of(l.channels.begin(), l.channels.end(), [&](const auto& c) { return c.first == cv; });
+                    if (!cv.empty() && !taken) {
+                        Table to = t;
+                        to.layers[i].channels[k].first = cv;
+                        save(to);
+                    }
+                }
+                ImGui::SameLine(0, gap);
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextDisabled("from");
+                ImGui::SameLine(0, gap);
+                ImGui::SetNextItemWidth(std::max(70.0f, cr * 0.65f));
+                if (kit::beginComboFlat("##src", sourceText(src).c_str(), ImGuiComboFlags_HeightLarge)) {
+                    std::string pick;
+                    for (auto& in : ins) {
+                        ImGui::PushID(in.index);
+                        ImGui::SeparatorText(inputText(in).c_str());
+                        for (auto& ln : layerroute::layersIn(in.channels))
+                            for (auto& [c2, s2] : layerroute::channelsFrom(in.index, ln, in.channels))
+                                if (ImGui::Selectable((ln + "." + c2).c_str(), s2 == src)) pick = s2;
+                        ImGui::PopID();
+                    }
+                    ImGui::Separator();
+                    if (ImGui::Selectable("black", src == "black")) pick = "black";
+                    if (ImGui::Selectable("white", src == "white")) pick = "white";
+                    ImGui::EndCombo();
+                    if (!pick.empty() && pick != src) {
+                        Table to = t;
+                        to.layers[i].channels[k].second = pick;
+                        save(to);
+                    }
+                }
+                ImGui::SameLine(0, gap);
+                if (ImGui::Button("x", ImVec2(button, 0))) {
+                    Table to = t;
+                    to.layers[i].channels.erase(to.layers[i].channels.begin() + (long)k);
+                    save(to);
+                }
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("take this channel off the layer");
+                ImGui::PopID();
+            }
+            if (ImGui::SmallButton("+ channel")) {
+                Table to = t;
+                auto& cs = to.layers[i].channels;
+                std::string cn;
+                auto taken = [&](const std::string& s) { return std::any_of(cs.begin(), cs.end(), [&](const auto& c) { return c.first == s; }); };
+                for (const char* c : {"red", "green", "blue", "alpha"})
+                    if (cn.empty() && !taken(c)) cn = c;
+                for (int q = 1; cn.empty(); ++q)
+                    if (!taken("channel" + std::to_string(q))) cn = "channel" + std::to_string(q);
+                cs.emplace_back(cn, "black");
+                save(to);
+            }
+            ImGui::Unindent(button + gap);
+        }
+        ImGui::PopID();
+    }
+
+    // ---- adding
+    if (ImGui::Button("+ layer")) ImGui::OpenPopup("##addlayer");
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add an output layer: a layer of any input, all of an input's, or an empty one");
+    if (ImGui::BeginPopup("##addlayer")) {
+        auto addFrom = [&](Table& to, const Input& in, const std::string& src) {
+            // rgba of a second picture is a new layer, named after its node; other layers keep their name
+            const std::string want = src == "rgba" && in.index > 0 ? layerroute::cleanName(in.node) : src;
+            Layer l{layerroute::freeName(to, want), layerroute::channelsFrom(in.index, src, in.channels)};
+            open.erase(name + "/" + l.name);
+            to.layers.push_back(std::move(l));
+        };
+        for (auto& in : ins) {
+            ImGui::PushID(in.index);
+            if (ImGui::BeginMenu(inputText(in).c_str(), !in.channels.empty())) {
+                const auto ls = layerroute::layersIn(in.channels);
+                if (ls.size() > 1) {
+                    if (ImGui::MenuItem("all its layers")) {
+                        Table to = t;
+                        for (auto& l : ls) addFrom(to, in, l);
+                        save(to);
+                    }
+                    ImGui::Separator();
+                }
+                for (auto& l : ls)
+                    if (ImGui::MenuItem(l.c_str())) {
+                        Table to = t;
+                        addFrom(to, in, l);
+                        save(to);
+                    }
+                ImGui::EndMenu();
+            }
+            ImGui::PopID();
+        }
+        if (!ins.empty()) ImGui::Separator();
+        if (ImGui::MenuItem("empty layer")) {
+            Table to = t;
+            Layer l{layerroute::freeName(to, "layer"), {}};
+            for (const char* c : {"red", "green", "blue", "alpha"}) l.channels.emplace_back(c, "black");
+            open.insert(name + "/" + l.name);
+            to.layers.push_back(std::move(l));
+            save(to);
+        }
+        ImGui::EndPopup();
+    }
+
+    // ---- what else comes through
+    ImGui::Spacing();
+    bool keep = t.keepOthers;
+    if (kit::checkbox("pass input 1's other layers", &keep)) {
+        Table to = t;
+        to.keepOthers = keep;
+        save(to);
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Off: only the layers listed above come out");
+    if (!keep || !first) return;
+    const auto ls = layerroute::layersIn(first->channels);
+    for (auto& l : ls) {
+        ImGui::PushID(l.c_str());
+        ImGui::Indent(button);
+        const bool replaced = t.find(l) != nullptr;
+        bool pass = !replaced && !t.dropped(l);
+        ImGui::BeginDisabled(replaced);
+        if (kit::checkbox(l.c_str(), &pass)) {
+            Table to = t;
+            if (pass) to.drop.erase(std::remove(to.drop.begin(), to.drop.end(), l), to.drop.end());
+            else to.drop.push_back(l);
+            save(to);
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (replaced) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("(replaced above)");
+        } else {
+            if (ImGui::Button("edit")) {
+                Table to = t;
+                to.layers.push_back({l, layerroute::channelsFrom(0, l, first->channels)});
+                to.drop.erase(std::remove(to.drop.begin(), to.drop.end(), l), to.drop.end());
+                save(to);
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Put %s on the list above, to rename or rewire it", l.c_str());
+        }
+        ImGui::Unindent(button);
+        ImGui::PopID();
+    }
+}
+
+}  // namespace strata::ui
