@@ -30,6 +30,7 @@
 #include "core/DevMode.h"
 #include "core/Sha256.h"
 #include "core/Deep.h"
+#include "nodes/ShuffleMap.h"
 #include "nodes/DeepNodes.h"
 #include "io/ExrIO.h"
 #include "io/ImageIO.h"
@@ -1849,6 +1850,28 @@ int main(int argc, char** argv) {
         CHECK(!mlnodes::saveGeoGenFiles(none, (out / "x.glb").string(), &err) && !err.empty());
         ml::setHome("");
     });
+#if !defined(_WIN32) && !defined(__APPLE__)
+    test("open a folder or the manual: xdg-open is found in PATH, and says when there's none (#243)", [&] {
+        auto d = tmp / "opener dir";
+        std::filesystem::remove_all(d);
+        std::filesystem::create_directories(d);
+        const std::string old = std::getenv("PATH") ? std::getenv("PATH") : "";
+        setenv("PATH", d.c_str(), 1);
+        CHECK(!ml::openFolder("/nowhere"));
+        const auto got = d / "got", sh = d / "xdg-open";
+        std::ofstream(sh) << "#!/bin/sh\necho \"$1\" > '" << got.string() << "'\n";
+        std::filesystem::permissions(sh, std::filesystem::perms::owner_all);
+        CHECK(ml::openFolder("/a b/Welder-Manual.html"));
+        setenv("PATH", old.c_str(), 1);
+        std::string line;
+        for (int i = 0; i < 100 && line.empty(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            std::ifstream f(got);
+            std::getline(f, line);
+        }
+        CHECK(line == "/a b/Welder-Manual.html");
+    });
+#endif
     test("ML: models installed by hand in the Welder folder's models/ are found", [&] {
         const json& reg = ml::registry();  // loaded before the app dir changes
         if (!reg.contains("models")) {
@@ -1879,6 +1902,12 @@ int main(int argc, char** argv) {
         std::ofstream(m / "config.json") << "{}";
         CHECK(std::filesystem::weakly_canonical(ml::modelLocation("mapanything")) == std::filesystem::weakly_canonical(m));  // (macOS: /var is /private/var)
         CHECK(!ml::modelReady("ltx-ic-relight"));
+        // SAM's other format dropped in: not ready, and it says which file is there (#243)
+        const std::string sam = ml::prepareInstallFolder("sam2.1-hiera-tiny");
+        CHECK(ml::strayModelFile("sam2.1-hiera-tiny").empty());
+        std::ofstream(std::filesystem::path(sam) / "model.safetensors") << "x";
+        CHECK(!ml::modelReady("sam2.1-hiera-tiny") && ml::strayModelFile("sam2.1-hiera-tiny") == "model.safetensors");
+        CHECK(ml::strayModelFile("ltx-ic-alpha-gen").empty());
         ml::writeModelDirs();
         std::ifstream md(root / "home" / "model_dirs.json");
         json j = json::parse(md);
@@ -4128,6 +4157,37 @@ int main(int argc, char** argv) {
         CHECK_NEAR(px(img, 7, 3, "B"), 0, 1e-6);
         CHECK_NEAR(px(img, 7, 3, "A"), 1, 1e-6);
         CHECK_NEAR(px(img, 7, 3, "matte.alpha"), 7, 1e-6);
+    });
+
+    test("shuffle: a layer the panel's rows move off passes through again (#241)", [] {
+        using namespace shuffle;
+        const ChannelSet in = {"R", "G", "B", "A", "one.red", "two.red"};
+        const std::string was[2] = {"two", "none"}, now[2] = {"three", "none"}, both[2] = {"three", "two"};
+        // a Shuffle copied down the chain still has the wires of "two"
+        const Mapping m = {{"two.red", "in2:R"}, {"mine.red", "G"}, {"R", "R"}};
+        CHECK(leaveLayers(m, was, now, in) == (Mapping{{"mine.red", "G"}, {"R", "R"}}));
+        CHECK(leaveLayers(m, was, both, in) == m);                    // still shown in the other row
+        CHECK(leaveLayers(m, was, now, {"R", "G", "B", "A"}) == m);  // only made here: kept, a Shuffle can make several
+        const std::string rgba[2] = {"rgba", "none"};
+        CHECK(leaveLayers({{"R", "in2:R"}}, rgba, now, in).empty());
+        CHECK(hiddenLayers(m, now) == (std::vector<std::string>{"two", "mine"}));
+        CHECK(hiddenLayers(m, was) == (std::vector<std::string>{"mine"}));
+        // four in a chain: every layer keeps its own picture
+        json nodes = json::array({{{"name", "P"}, {"type", "TestPattern"}}});
+        std::string prev = "P";
+        for (int i = 1; i <= 4; ++i) {
+            const std::string l = "l" + std::to_string(i), src = i % 2 ? "R" : "G";
+            nodes.push_back({{"name", "S" + std::to_string(i)}, {"type", "Shuffle"}, {"inputs", {prev}},
+                             {"params", {{"mapping", {{l + ".red", src}, {l + ".green", std::to_string(i % 2)}}}}}});
+            prev = "S" + std::to_string(i);
+        }
+        auto c = comp(nodes);
+        auto img = render(*c, "S4");
+        for (int i = 1; i <= 4; ++i) {
+            const std::string l = "l" + std::to_string(i);
+            CHECK_NEAR(px(img, 7, 3, l + ".red"), px(img, 7, 3, i % 2 ? "R" : "G"), 1e-6);
+            CHECK_NEAR(px(img, 7, 3, l + ".green"), i % 2, 1e-6);
+        }
     });
 
     test("roto: layers, extra matrix, points as tracks", [] {
