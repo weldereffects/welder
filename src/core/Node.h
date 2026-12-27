@@ -51,10 +51,20 @@ inline Format scaledFormat(Format f, double s) {
     return f;
 }
 
+// How a node sees the pictures it fetches, when something stands between (nodes/Masked.h: a layer
+// shown as RGBA).
+struct FetchView {
+    virtual ~FetchView() = default;
+    virtual ImagePtr see(Node* in, ImagePtr img) const = 0;
+};
+
 struct RenderArgs {
     Engine& engine;
     double frame;
     Box region;  // the region this call must fill (already clipped to the node's dod)
+    const FetchView* view = nullptr;
+    // What fetch would give for a picture the node got from the engine itself (renderRegion).
+    ImagePtr seen(Node* in, ImagePtr img) const { return view ? view->see(in, std::move(img)) : img; }
 
     // Pull `box` of `input` at `frame` (defaults to this frame).
     ImagePtr fetch(Node* input, const Box& box) const;

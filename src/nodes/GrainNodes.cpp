@@ -384,8 +384,7 @@ private:
             }
         });
         // where the plate's grain is replaced: the mask, and (optionally) where the comp changed
-        if (Node* mk = input(3)) {
-            MaskPlane mp = maskPlane(a.fetch(mk, A), maskSetting(this));
+        if (MaskPlane mp = nodeMatte(a, this, 3, maskSetting(this), A); mp.img) {
             if (mp.ch < 0) mp = maskPlane(mp.img, "auto");  // (a channel it hasn't: as auto)
             const ImagePtr m = mp.img;
             const int ch = mp.ch;

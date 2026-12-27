@@ -19,6 +19,7 @@
 
 #include "../core/Engine.h"
 #include "../core/Node.h"
+#include "Masked.h"
 #include "NodeUtils.h"
 #include "Retime.h"
 #include "Stabilize.h"
@@ -336,7 +337,7 @@ private:
         const int W = D.width(), H = D.height();
         ChannelSet chans = channels(e, f);
         auto frameImg = [&](double fr) {
-            auto src = e.renderRegion(input(0), fr, D);
+            auto src = a.seen(input(0), e.renderRegion(input(0), fr, D));
             auto img = std::make_shared<Image>(D, chans);
             img->copyFrom(*src);
             return img;
@@ -391,6 +392,7 @@ private:
                 o.cancelled = [&e] { return e.cancelled(); };
                 uint64_t fk = hashCombine(hashCombine(e.hash(input(0), f), e.hash(input(0), nf)), (uint64_t)(o.detail * 1e6));
                 fk = hashCombine(fk, ((uint64_t)(uint32_t)D.x2 << 32) ^ (uint32_t)D.y2);
+                if (a.view) fk = hashString(params.data.value("channels", json()).dump(), fk);
                 fl = flows_.get(fk, [&] {
                     Plane ln = luminance(*nb, wts);
                     return std::make_shared<Flow>(estimateFlow(*lc, ln, o));
@@ -876,7 +878,7 @@ private:
 
 void registerRestoreNodes() {
     auto& r = NodeRegistry::instance();
-    r.add("Denoise", [] { return std::make_unique<DenoiseNode>(); });
+    r.add("Denoise", [] { return masked<DenoiseNode>("Denoise"); });
     r.add("MorphDissolve", [] { return std::make_unique<MorphDissolveNode>(); });
 }
 

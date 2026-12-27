@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "../core/Parallel.h"
+#include "Masked.h"
 #include "NodeUtils.h"
 #include "Retime.h"
 
@@ -720,11 +721,11 @@ void pushPullFill(std::vector<float>& col, std::vector<float>& w, int W, int H, 
 
 void registerKeyingExtraNodes() {
     auto& r = NodeRegistry::instance();
-    r.add("SpillSuppress", [] { return std::make_unique<SpillSuppressNode>(); });
+    r.add("SpillSuppress", [] { return masked<SpillSuppressNode>("SpillSuppress"); });
     r.add("ScreenClean", [] { return std::make_unique<ScreenCleanNode>(); });
-    r.add("LightWrap", [] { return std::make_unique<LightWrapNode>(); });
+    r.add("LightWrap", [] { return masked<LightWrapNode>("LightWrap"); });
     r.add("Bandpass", [] { return std::make_unique<BandpassNode>(); });
-    r.add("ChromaBlur", [] { return std::make_unique<ChromaBlurNode>(); });
+    r.add("ChromaBlur", [] { return masked<ChromaBlurNode>("ChromaBlur"); });
     r.add("ErodeFine", [] { return std::make_unique<ErodeFineNode>(); });
     r.add("MatteRefine", [] { return std::make_unique<MatteRefineNode>(); });
 }

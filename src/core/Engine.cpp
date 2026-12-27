@@ -83,8 +83,9 @@ void Image::dropResident() {
     resident.reset();
 }
 
-ImagePtr RenderArgs::fetch(Node* in, const Box& box) const { return engine.request(in, frame, box); }
+ImagePtr RenderArgs::fetch(Node* in, const Box& box) const { return seen(in, engine.request(in, frame, box)); }
 ImagePtr RenderArgs::fetchResident(Node* in, const Box& box) const {
+    if (view) return fetch(in, box);
     t_allowResident = true;
     try {
         ImagePtr r = engine.request(in, frame, box);
@@ -96,7 +97,7 @@ ImagePtr RenderArgs::fetchResident(Node* in, const Box& box) const {
     }
 }
 ImagePtr RenderArgs::fetch(Node* in, const Box& box, double atFrame) const {
-    return engine.request(in, atFrame, box);
+    return seen(in, engine.request(in, atFrame, box));
 }
 
 DeepPtr RenderArgs::fetchDeep(Node* in, const Box& box) const { return engine.requestDeep(in, frame, box); }

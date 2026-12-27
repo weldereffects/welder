@@ -1,3 +1,4 @@
+#include "../nodes/Masked.h"
 #include "NkExport.h"
 #include "Node.h"
 #include "Studio.h"
@@ -344,6 +345,10 @@ struct Writer {
             std::string mc = p["mask_channel"].get<std::string>(), l = mc;
             for (auto& ch : l) ch = (char)std::tolower((unsigned char)ch);
             if (l == "auto" || l.empty()) return;
+            if (l.rfind("in:", 0) == 0) {
+                warnings.push_back(name + ": the mask from its own input's channel " + mc.substr(3) + " was not written");
+                return;
+            }
             if (l == "luminance" || l == "luma" || l == "lum") {
                 warnings.push_back(name + ": mask from luminance has no .nk equivalent; exported as the mask's alpha");
                 return;
@@ -361,6 +366,11 @@ struct Writer {
             if (maskAt >= 0) b.mask = in(n, maskAt);
         };
         auto warn = [&](const std::string& w) { warnings.push_back(name + ": " + w); };
+        if (const int common = maskedFlags(type)) {  // (Masked.h's: the format's own classes differ in what they have)
+            if ((common & kMaskedMask) && (!in(n, maskedInput(type)).empty() || p.value("mask_channel", std::string()).rfind("in:", 0) == 0))
+                warn("its mask was not written");
+            if ((common & kMaskedChannels) && has("channels") && p["channels"] != "all") warn("its channel choice was not written");
+        }
         auto filter = [&] {  // Welder's filter names are the classic, lower-case (plus bilinear)
             if (!has("filter") || !p["filter"].is_string()) return;
             std::string f = p["filter"].get<std::string>();

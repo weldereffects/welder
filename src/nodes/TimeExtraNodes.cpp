@@ -7,6 +7,7 @@
 #include <cmath>
 #include <optional>
 
+#include "Masked.h"
 #include "NodeUtils.h"
 
 namespace strata {
@@ -370,9 +371,9 @@ void registerTimeExtraNodes() {
     r.add("FrameRange", [] { return std::make_unique<FrameRangeNode>(); });
     r.add("TimeClip", [] { return std::make_unique<TimeClipNode>(); });
     r.add("AppendClip", [] { return std::make_unique<AppendClipNode>(); });
-    r.add("FrameBlend", [] { return std::make_unique<FrameBlendNode>(); });
-    r.add("TimeBlur", [] { return std::make_unique<TimeBlurNode>(); });
-    r.add("TemporalMedian", [] { return std::make_unique<TemporalMedianNode>(); });
+    r.add("FrameBlend", [] { return masked<FrameBlendNode>("FrameBlend"); });
+    r.add("TimeBlur", [] { return masked<TimeBlurNode>("TimeBlur"); });
+    r.add("TemporalMedian", [] { return masked<TemporalMedianNode>("TemporalMedian"); });
     r.add("NoTimeBlur", [] { return std::make_unique<NoTimeBlurNode>(); });
     r.add("Add32Pulldown", [] { return std::make_unique<Add32PulldownNode>(); });
     r.add("Remove32Pulldown", [] { return std::make_unique<Remove32PulldownNode>(); });

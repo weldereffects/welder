@@ -29,6 +29,7 @@
 #endif
 #include <windows.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 #ifndef PROCESS_QUERY_LIMITED_INFORMATION
 #define PROCESS_QUERY_LIMITED_INFORMATION 0x1000
 #endif
@@ -905,6 +906,34 @@ bool launchWorker(std::string* err) {
     return ok;
 }
 
+// Cancels the worker hasn't obeyed yet. It looks at the cancel file between steps, so one stuck inside a
+// step (a picture far too big for the card, the whole machine swapping) never sees it, and the only way out
+// was the Task Manager (#235). poll() ends its process once it has had gCancelGrace seconds.
+namespace {
+double gCancelGrace = 15;  // (a job's own subprocess gets 10 of them from subtask.py)
+struct PendingCancel {
+    std::string job;    // the job to stop ("": the worker as a whole)
+    long long pid = 0;  // the worker that had it
+    double when = 0;
+};
+std::mutex gCancelM;
+std::atomic<double> gKilledAt{-1e9};  // when poll() last ended a worker
+std::vector<PendingCancel> gCancels;
+
+void watchCancel(const std::string& job, long long pid) {
+    if (pid <= 0) return;
+    std::lock_guard<std::mutex> l(gCancelM);
+    for (auto& c : gCancels)
+        if (c.job == job && c.pid == pid) return;
+    gCancels.push_back({job, pid, nowSeconds()});
+}
+}  // namespace
+
+void setCancelGrace(double seconds) {
+    std::lock_guard<std::mutex> l(gCancelM);
+    gCancelGrace = seconds;
+}
+
 void stopWorker(bool cancelRunning) {
     {
         std::ofstream f(P(home()) / "stop");
@@ -917,6 +946,7 @@ void stopWorker(bool cancelRunning) {
     // the worker reads "stop" between jobs: cancel the one it's running so it gets there
     const WorkerInfo w = workerInfo();
     if (!w.job.empty()) cancelJob(w.job);
+    if (w.startedByWelder) watchCancel("", w.pid);
 }
 
 
@@ -1063,15 +1093,47 @@ static bool otherCode(const WorkerInfo& w) {
     return norm(w.code) != norm(mine);
 }
 
-// End a worker process that has stopped answering (its heartbeat thread still runs, its main loop doesn't).
+// End a worker process that has stopped answering (its heartbeat thread still runs, its main loop doesn't),
+// and the processes it started for its jobs, which hold the GPU as much as it does.
 static void killWorkerProcess(long long pid) {
     if (pid <= 0) return;
 #ifdef _WIN32
-    if (HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid)) {
-        TerminateProcess(h, 1);
-        CloseHandle(h);
+    std::vector<DWORD> all{(DWORD)pid};
+    if (HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); snap != INVALID_HANDLE_VALUE) {
+        std::vector<std::pair<DWORD, DWORD>> procs;  // (process, its parent)
+        PROCESSENTRY32W pe{};
+        pe.dwSize = sizeof(pe);
+        for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe))
+            procs.push_back({pe.th32ProcessID, pe.th32ParentProcessID});
+        CloseHandle(snap);
+        // a parent's id can be a dead process's, taken over since: a child is younger than its parent
+        auto born = [](DWORD id) {
+            ULONGLONG t = 0;
+            if (HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id)) {
+                FILETIME c, e, k, u;
+                if (GetProcessTimes(h, &c, &e, &k, &u)) t = (ULONGLONG(c.dwHighDateTime) << 32) | c.dwLowDateTime;
+                CloseHandle(h);
+            }
+            return t;
+        };
+        for (size_t i = 0; i < all.size(); ++i) {
+            const ULONGLONG parent = born(all[i]);
+            for (auto& [id, up] : procs)
+                if (up == all[i] && std::find(all.begin(), all.end(), id) == all.end()) {
+                    const ULONGLONG t = born(id);
+                    if (parent && t >= parent) all.push_back(id);
+                }
+        }
     }
+    for (DWORD id : all)
+        if (HANDLE h = OpenProcess(PROCESS_TERMINATE, FALSE, id)) {
+            TerminateProcess(h, 1);
+            CloseHandle(h);
+        }
 #else
+    // one Welder started leads no terminal: it has a process group of its own, with its children in it
+    const pid_t group = ::getpgid((pid_t)pid);
+    if (group > 1 && group != ::getpgrp() && workerInfo().pid == pid && workerInfo().startedByWelder) ::kill(-group, SIGKILL);
     ::kill((pid_t)pid, SIGKILL);
 #endif
     std::error_code ec;
@@ -1112,6 +1174,65 @@ static bool pidAlive(long long pid) {
 #endif
     return true;
 #endif
+}
+
+// Whether `pid` still is a Python process: ids are used again, and what worker.json says may be old.
+static bool isPython(long long pid) {
+#ifdef _WIN32
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+    if (!h) return false;
+    wchar_t name[2048];
+    DWORD n = 2048;
+    const bool ok = QueryFullProcessImageNameW(h, 0, name, &n) != 0;
+    CloseHandle(h);
+    if (!ok) return false;
+    std::wstring s(name, n);
+    s = s.substr(s.find_last_of(L"\\/") + 1);
+    std::transform(s.begin(), s.end(), s.begin(), [](wchar_t c) { return (wchar_t)std::towlower(c); });
+    return s.rfind(L"python", 0) == 0;
+#elif defined(__linux__)
+    std::ifstream f("/proc/" + std::to_string(pid) + "/cmdline", std::ios::binary);
+    const std::string s((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    return s.find("strata_ml") != std::string::npos;
+#else
+    return pidAlive(pid);
+#endif
+}
+
+void poll() {
+    std::vector<PendingCancel> due;
+    {
+        std::lock_guard<std::mutex> l(gCancelM);
+        if (gCancels.empty()) return;
+        const WorkerInfo w = workerInfo();
+        const double now = nowSeconds();
+        for (size_t i = 0; i < gCancels.size();) {
+            const PendingCancel& c = gCancels[i];
+            const bool over = w.pid != c.pid || !pidAlive(c.pid) || (!c.job.empty() && w.job != c.job);
+            if (!over && now - c.when < gCancelGrace) {
+                ++i;
+                continue;
+            }
+            if (!over) due.push_back(c);
+            gCancels.erase(gCancels.begin() + (std::ptrdiff_t)i);
+        }
+    }
+    for (auto& c : due) {
+        const std::string job = workerInfo().job;
+        // asked to stop as a whole: only with the job cancelled too (it may be on a new one by now)
+        if (!isPython(c.pid) || (!job.empty() && !exists(S(P(jobDir(job)) / "cancel")))) continue;
+        killWorkerProcess(c.pid);
+        gLastLaunch = -1e9;  // the next job can start a new one right away
+        gKilledAt = nowSeconds();
+        if (job.empty()) continue;
+        std::error_code ec;
+        fs::remove(P(home()) / "queue" / (".taken." + job), ec);
+        writeFileAtomic(S(P(jobDir(job)) / "status.json"),
+                        json{{"state", "cancelled"},
+                             {"progress", 0.0},
+                             {"message", "cancelled (the ML worker didn't answer, so it was ended)"},
+                             {"time", nowSeconds()}}.dump());
+    }
 }
 
 // The lines worker.log got after `from` (the last `maxLines` of them).
@@ -1226,6 +1347,7 @@ bool ensureWorkerFor(const std::string& key, std::string* err) {
     std::lock_guard<std::mutex> l(m);
     registerClient();
     const double now = nowSeconds();
+    if (gKilledAt.load() > lastLaunch) lastLaunch = -1e9;  // (the one it started is gone: no minute's wait for it)
     WorkerInfo w = workerInfo();
     // Online but idle, with its main loop stuck for a while: it will never take the queued job
     // (#87: jobs sat on "waiting for the worker" until stray python processes were killed).
@@ -1289,7 +1411,9 @@ void cancelJob(const std::string& key) {
         fs::remove(P(home()) / "queue" / key, ec);
         writeFileAtomic(S(P(jobDir(key)) / "status.json"),
                         json{{"state", "cancelled"}, {"progress", 0.0}, {"message", "cancelled"}}.dump());
+        return;
     }
+    if (const WorkerInfo w = workerInfo(); w.job == key && w.startedByWelder) watchCancel(key, w.pid);
 }
 
 std::string submitSimple(const std::string& task, const json& params, const std::string& key) {

@@ -6,6 +6,7 @@
 #include <cmath>
 #include <numeric>
 
+#include "Masked.h"
 #include "MoGraph.h"
 
 namespace strata {
@@ -772,25 +773,25 @@ class SliceShiftNode : public FxBase {
 
 void registerMoGraphFx() {
     auto& r = NodeRegistry::instance();
-    r.add("GlitchBlocks", [] { return std::make_unique<GlitchBlocksNode>(); });
-    r.add("Tear", [] { return std::make_unique<TearNode>(); });
-    r.add("RGBSplit", [] { return std::make_unique<RGBSplitNode>(); });
-    r.add("PixelSort", [] { return std::make_unique<PixelSortNode>(); });
-    r.add("CRT", [] { return std::make_unique<CRTNode>(); });
-    r.add("VHS", [] { return std::make_unique<VHSNode>(); });
-    r.add("Hologram", [] { return std::make_unique<HologramNode>(); });
-    r.add("BitCrush", [] { return std::make_unique<BitCrushNode>(); });
-    r.add("SignalLoss", [] { return std::make_unique<SignalLossNode>(); });
-    r.add("Stutter", [] { return std::make_unique<StutterNode>(); });
+    r.add("GlitchBlocks", [] { return masked<GlitchBlocksNode>("GlitchBlocks"); });
+    r.add("Tear", [] { return masked<TearNode>("Tear"); });
+    r.add("RGBSplit", [] { return masked<RGBSplitNode>("RGBSplit"); });
+    r.add("PixelSort", [] { return masked<PixelSortNode>("PixelSort"); });
+    r.add("CRT", [] { return masked<CRTNode>("CRT"); });
+    r.add("VHS", [] { return masked<VHSNode>("VHS"); });
+    r.add("Hologram", [] { return masked<HologramNode>("Hologram"); });
+    r.add("BitCrush", [] { return masked<BitCrushNode>("BitCrush"); });
+    r.add("SignalLoss", [] { return masked<SignalLossNode>("SignalLoss"); });
+    r.add("Stutter", [] { return masked<StutterNode>("Stutter"); });
     r.add("WipeTransition", [] { return std::make_unique<WipeTransitionNode>(); });
     r.add("WarpTransition", [] { return std::make_unique<WarpTransitionNode>(); });
     r.add("GlitchTransition", [] { return std::make_unique<GlitchTransitionNode>(); });
     r.add("PixelTransition", [] { return std::make_unique<PixelTransitionNode>(); });
     r.add("ZoomTransition", [] { return std::make_unique<ZoomTransitionNode>(); });
     r.add("PushTransition", [] { return std::make_unique<PushTransitionNode>(); });
-    r.add("WaveWarp", [] { return std::make_unique<WaveWarpNode>(); });
-    r.add("Bulge", [] { return std::make_unique<BulgeNode>(); });
-    r.add("SliceShift", [] { return std::make_unique<SliceShiftNode>(); });
+    r.add("WaveWarp", [] { return masked<WaveWarpNode>("WaveWarp"); });
+    r.add("Bulge", [] { return masked<BulgeNode>("Bulge"); });
+    r.add("SliceShift", [] { return masked<SliceShiftNode>("SliceShift"); });
 }
 
 }  // namespace strata

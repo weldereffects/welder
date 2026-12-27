@@ -18,6 +18,7 @@
 
 #include "../core/Comp.h"
 #include "../core/Engine.h"
+#include "Masked.h"
 #include "NodeUtils.h"
 #include "Roto.h"
 #include "Sample.h"
@@ -271,9 +272,13 @@ public:
                     const V2 d = tps->eval(x, y);
                     grid[(size_t)j * GW + i] = {d.x * sc * mix, d.y * sc * mix};
                 }
-        ImagePtr mask = input(1) ? a.fetch(input(1), R) : nullptr;
-        int mc = -1;
-        if (mask) {
+        // the warp mask: its alpha, else its red ("auto"); a channel; or one of the picture's own (#245)
+        const std::string ms = maskSetting(this);
+        const bool autoMask = ms == "auto" || ms.empty(), invMask = params.flag("invert_mask", false);
+        const MaskPlane mp = autoMask ? MaskPlane{} : nodeMatte(a, this, 1, ms, R);
+        ImagePtr mask = !autoMask ? mp.img : input(1) ? a.fetch(input(1), R) : nullptr;
+        int mc = mp.ch;
+        if (mask && autoMask) {
             mc = mask->ch("A");
             if (mc < 0) mc = mask->ch("R");
             if (mc < 0 && mask->nch() > 0) mc = 0;
@@ -291,7 +296,8 @@ public:
                 double dx = (d00.x * (1 - tx) + d10.x * tx) * (1 - ty) + (d01.x * (1 - tx) + d11.x * tx) * ty;
                 double dy = (d00.y * (1 - tx) + d10.y * tx) * (1 - ty) + (d01.y * (1 - tx) + d11.y * tx) * ty;
                 if (mask) {
-                    const double m = mc >= 0 ? std::clamp((double)mask->at(x, y, mc), 0.0, 1.0) : 0.0;
+                    double m = mc >= 0 ? std::clamp((double)mask->at(x, y, mc), 0.0, 1.0) : 0.0;
+                    if (invMask) m = 1 - m;
                     dx *= m;
                     dy *= m;
                 }
@@ -309,7 +315,7 @@ private:
 }  // namespace
 
 void registerSplineWarp() {
-    NodeRegistry::instance().add("SplineWarp", [] { return std::make_unique<SplineWarpNode>(); });
+    NodeRegistry::instance().add("SplineWarp", [] { return masked<SplineWarpNode>("SplineWarp"); });
 }
 
 }  // namespace strata

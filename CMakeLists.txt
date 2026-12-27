@@ -197,6 +197,7 @@ add_library(strata_core STATIC
   src/nodes/TransformNodes.cpp
   src/nodes/FilterNodes.cpp
   src/nodes/GlowNodes.cpp
+  src/nodes/Masked.cpp
   src/nodes/PrecompNode.cpp
   src/nodes/UtilityNodes.cpp
   src/ofx/OfxHost.cpp)

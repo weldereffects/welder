@@ -5,6 +5,7 @@
 #include <cmath>
 #include <vector>
 
+#include "Masked.h"
 #include "MoGraph.h"
 #include "Retime.h"
 
@@ -232,10 +233,11 @@ public:
         }
         const Box D = a.engine.dod(input(0), f);
         uint64_t key = hashCombine(a.engine.hash(input(0), f), ((uint64_t)(uint32_t)D.x2 << 32) ^ (uint32_t)D.y2);
+        if (a.view) key = hashString(params.data.value("channels", json()).dump(), key);
         auto h = haze_.get(key, [&] {
             auto res = std::make_shared<std::array<float, 3>>(std::array<float, 3>{1, 1, 1});
             if (D.empty()) return std::shared_ptr<const std::array<float, 3>>(res);
-            ImagePtr im = a.engine.renderRegion(input(0), f, D);
+            ImagePtr im = a.seen(input(0), a.engine.renderRegion(input(0), f, D));
             const int R = im->ch("R"), G = im->ch("G"), B = im->ch("B");
             if (R < 0 || G < 0 || B < 0) return std::shared_ptr<const std::array<float, 3>>(res);
             const int step = std::max(1, (int)std::sqrt((double)D.width() * D.height() / 200000.0));
@@ -712,16 +714,16 @@ protected:
 
 void registerToolkitNodes() {
     auto& r = NodeRegistry::instance();
-    r.add("Halation", [] { return std::make_unique<HalationNode>(); });
-    r.add("Diffusion", [] { return std::make_unique<DiffusionNode>(); });
-    r.add("HighlightSuppress", [] { return std::make_unique<HighlightSuppressNode>(); });
-    r.add("DeHaze", [] { return std::make_unique<DeHazeNode>(); });
-    r.add("NaNKiller", [] { return std::make_unique<NaNKillerNode>(); });
+    r.add("Halation", [] { return masked<HalationNode>("Halation"); });
+    r.add("Diffusion", [] { return masked<DiffusionNode>("Diffusion"); });
+    r.add("HighlightSuppress", [] { return masked<HighlightSuppressNode>("HighlightSuppress"); });
+    r.add("DeHaze", [] { return masked<DeHazeNode>("DeHaze"); });
+    r.add("NaNKiller", [] { return masked<NaNKillerNode>("NaNKiller"); });
     r.add("MirrorBorder", [] { return std::make_unique<MirrorBorderNode>(); });
     r.add("Deflicker", [] { return std::make_unique<DeflickerNode>(); });
-    r.add("HeatWave", [] { return std::make_unique<HeatWaveNode>(); });
-    r.add("Rain", [] { return std::make_unique<RainNode>(); });
-    r.add("LensDroplets", [] { return std::make_unique<LensDropletsNode>(); });
+    r.add("HeatWave", [] { return masked<HeatWaveNode>("HeatWave"); });
+    r.add("Rain", [] { return masked<RainNode>("Rain"); });
+    r.add("LensDroplets", [] { return masked<LensDropletsNode>("LensDroplets"); });
 }
 
 }  // namespace strata

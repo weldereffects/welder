@@ -1785,6 +1785,72 @@ void knob(Ctx& c, const KnobDef& k) {
     if (!enabled) ImGui::EndDisabled();
 }
 
+// The input a matte's channel knob reads ("mask_channel": "mask"), or null when it isn't one.
+const char* matteInputOf(const std::string& knob) {
+    return knob == "mask_channel" ? "mask" : knob == "matte_channel" ? "matte" : knob == "garbage_channel" ? "garbage" : knob == "core_channel" ? "core" : nullptr;
+}
+
+// A mask's, matte's, garbage or core matte's channel: from its own input ("auto" shows what it picked:
+// resolveMaskChannel), or one of the channels in the picture going through the node (#245).
+void matteChannelKnob(Ctx& c, const KnobDef& k, float avail) {
+    const std::string def = k.def.is_string() ? k.def.get<std::string>() : "auto", cur = getString(c.node, k.name, def);
+    const std::string label = matteInputOf(k.name);
+    const bool isMask = k.name == "mask_channel";
+    Node* mk = nullptr;
+    for (int i = 0; i < c.node->maxInputs() && !mk; ++i)
+        if (c.node->inputLabel(i) == label) mk = c.node->input((size_t)i);
+    Node* main = c.node->input((size_t)c.node->mainInput());
+    const ChannelSet chans = mk ? c.app.channelsOf(mk->name) : ChannelSet{};
+    const ChannelSet own = main ? c.app.channelsOf(main->name) : ChannelSet{};
+    const bool stream = matteFromStream(cur);
+    const std::string pick = stream ? cur.substr(3) : cur;
+    std::string lc = cur;
+    for (auto& ch : lc) ch = (char)std::tolower((unsigned char)ch);
+    const bool isAuto = lc == "auto" || lc.empty();
+    const MaskChannel res = resolveMaskChannel(stream ? own : chans, pick);
+    std::string preview = pick;
+    if (isAuto) {
+        preview = "auto";
+        if (isMask && mk && !res.name.empty()) preview += " (" + (res.luma ? std::string("luma") : res.name) + ")";
+    } else if ((stream ? main : mk) && !res.luma && res.ch < 0) preview += " (missing)";
+    if (stream) preview = "in: " + preview;
+    const float w = k.width > 0 ? k.width * theme().uiScale : std::min(avail, 220.0f * theme().uiScale);
+    if (kit::beginCombo("##maskch", preview.c_str(), w)) {
+        auto entry = [&](const std::string& text, const std::string& value) {
+            const bool sel = value == "auto" ? isAuto : value == cur;
+            ImGui::PushID(value.c_str());
+            if (ImGui::Selectable(text.c_str(), sel)) {
+                c.app.checkpoint();
+                change(c, k.name, [value](json& j) { j = value; });
+            }
+            ImGui::PopID();
+        };
+        std::vector<std::string> opts = {"A", "luminance", "R", "G", "B"};
+        if (def == "auto") opts.insert(opts.begin(), "auto");
+        for (auto& ch : chans)
+            if (std::find(opts.begin(), opts.end(), ch) == opts.end()) opts.push_back(ch);
+        if (!isAuto && !stream && std::find(opts.begin(), opts.end(), cur) == opts.end()) opts.push_back(cur);
+        ImGui::TextDisabled("%s input", label.c_str());
+        for (auto& o : opts) {
+            entry(o, o);
+            if (o == "auto" && ImGui::IsItemHovered())
+                ImGui::SetTooltip(isMask ? "The mask's alpha; with no alpha, its luminance (Rec.709 of R G B);\nwith neither, its red (or first) channel"
+                                         : "The matte's alpha; with no alpha, its red channel");
+        }
+        ImGui::Separator();
+        ImGui::TextDisabled("in the picture");
+        if (own.empty()) ImGui::TextDisabled("(nothing connected)");
+        for (auto& ch : own) entry(ch, "in:" + ch);
+        if (stream && channelIndex(own, pick) < 0 && !pick.empty()) entry(pick, cur);
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered() && !ImGui::IsPopupOpen("##maskch"))
+        ImGui::SetTooltip("%s", stream   ? ("Reads " + pick + " of the picture coming in; the " + label + " input isn't used").c_str()
+                                : isAuto ? (isMask ? "auto: the mask input's alpha, else luminance, else red.\nA channel of the picture coming in can be picked too"
+                                                   : "auto: the input's alpha, else red.\nA channel of the picture coming in can be picked too")
+                                         : ("A channel of the " + label + " input, or of the picture coming in").c_str());
+}
+
 void knobBody(Ctx& c, const KnobDef& k) {
     switch (k.type) {
         case Knob::Divider: {  // (in a knob list a titled divider opens a card: drawKnobs)
@@ -1963,39 +2029,8 @@ void knobBody(Ctx& c, const KnobDef& k) {
         curvesKnob(c, k, avail);
     } else if (k.type == Knob::Text) {
         textEdit(c, k, getString(c.node, k.name, k.def.is_string() ? k.def.get<std::string>() : ""), avail);
-    } else if (k.type == Knob::String && k.name == "mask_channel") {
-        // the mask's channel: auto (alpha, else luminance, else red: resolveMaskChannel) shows what it
-        // picked from what's connected; or pick one, or type a layer's channel (mask.a)
-        const std::string cur = getString(c.node, k.name, "auto");
-        Node* mk = nullptr;
-        for (int i = 0; i < c.node->maxInputs() && !mk; ++i)
-            if (c.node->inputLabel(i) == "mask") mk = c.node->input(i);
-        const ChannelSet chans = mk ? c.app.channelsOf(mk->name) : ChannelSet{};
-        const MaskChannel res = resolveMaskChannel(chans, cur);
-        std::string lc = cur;
-        for (auto& ch : lc) ch = (char)std::tolower((unsigned char)ch);
-        const bool isAuto = lc == "auto" || lc.empty();
-        std::string preview = isAuto ? (mk && !res.name.empty() ? "auto (" + (res.luma ? std::string("luma") : res.name) + ")" : "auto") : cur;
-        if (!isAuto && mk && !res.luma && res.ch < 0) preview += " (missing)";
-        const float w = k.width > 0 ? k.width * theme().uiScale : std::min(avail, 220.0f * theme().uiScale);
-        if (kit::beginCombo("##maskch", preview.c_str(), w)) {
-            std::vector<std::string> opts = {"auto", "A", "luminance", "R", "G", "B"};
-            for (auto& ch : chans)
-                if (std::find(opts.begin(), opts.end(), ch) == opts.end()) opts.push_back(ch);
-            if (!isAuto && std::find(opts.begin(), opts.end(), cur) == opts.end()) opts.push_back(cur);
-            for (auto& o : opts) {
-                const bool sel = isAuto ? o == "auto" : o == cur;
-                if (ImGui::Selectable(o.c_str(), sel)) {
-                    c.app.checkpoint();
-                    change(c, k.name, [o](json& j) { j = o; });
-                }
-                if (o == "auto" && ImGui::IsItemHovered())
-                    ImGui::SetTooltip("The mask's alpha; with no alpha, its luminance (Rec.709 of R G B);\nwith neither, its red (or first) channel");
-            }
-            ImGui::EndCombo();
-        }
-        if (ImGui::IsItemHovered() && !ImGui::IsPopupOpen("##maskch"))
-            ImGui::SetTooltip(isAuto ? "Mask channel: auto picks alpha, else luminance, else red" : "Mask channel (auto: alpha, else luminance, else red)");
+    } else if (k.type == Knob::String && matteInputOf(k.name)) {
+        matteChannelKnob(c, k, avail);
     } else if (k.type == Knob::String) {
         stringEdit(c, k, getString(c.node, k.name, k.def.is_string() ? k.def.get<std::string>() : ""), k.width > 0 ? k.width * theme().uiScale : avail);
     } else if (k.type == Knob::File && k.name == "font") {

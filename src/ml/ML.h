@@ -96,6 +96,10 @@ bool launchWorker(std::string* err);
 std::string workerStartProblem();
 // Stop the worker after its current job; with cancelRunning, cancel that job too (the Stop button, quitting).
 void stopWorker(bool cancelRunning = false);
+// Call now and then (the UI does, a few times a second): ends a worker that ignored a cancel for 15 seconds,
+// with the job marked cancelled. Only one Welder started; one run by hand is left alone.
+void poll();
+void setCancelGrace(double seconds);  // (tests)
 // Make sure a worker that can run job `key` is (or will soon be) running: launches one when none is
 // online, and stops an idle one that doesn't know the job's task (a worker left running from an older
 // Welder, whose ml folder has since been replaced) so the next call launches the new code. Launches are

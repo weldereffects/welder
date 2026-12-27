@@ -69,6 +69,16 @@ inline std::string fullName(const std::string& layer, const std::string& ch) {
 }
 
 // A name as typed, made safe for a layer or channel: a dot or a space would split it.
+// Names the channel pickers give a meaning of their own ("rgb", "all", ...; a single letter is a channel):
+// a layer called that couldn't be picked, so it gets "_layer" on the end (#241). "rgba" is the main picture.
+inline std::string usableName(const std::string& s) {
+    static const char* taken[] = {"rgb", "alpha", "all", "none", "auto", "luminance", "luma", "lum", "in"};
+    std::string l = s;
+    std::transform(l.begin(), l.end(), l.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+    const bool clash = l.size() == 1 || std::any_of(std::begin(taken), std::end(taken), [&](const char* t) { return l == t; });
+    return clash ? s + "_layer" : s;
+}
+
 inline std::string cleanName(std::string s) {
     s.erase(0, std::min(s.size(), s.find_first_not_of(" \t")));
     s.erase(s.find_last_not_of(" \t") + 1);
@@ -185,7 +195,7 @@ inline std::string freeName(const Table& t, const std::string& name) {
 // Row `i` is renamed. When it stood for a layer coming in on input 1 (it reads that layer, under that
 // name), that layer was what the user renamed: the old name goes, or it would pass through as well.
 inline bool rename(Table& t, size_t i, const std::string& to) {
-    const std::string n = cleanName(to);
+    const std::string n = usableName(cleanName(to));
     if (i >= t.layers.size() || n.empty() || n == t.layers[i].name || t.find(n)) return false;
     Layer& l = t.layers[i];
     const bool same = !l.channels.empty() && std::all_of(l.channels.begin(), l.channels.end(), [&](const auto& c) {

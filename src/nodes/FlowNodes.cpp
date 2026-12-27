@@ -21,6 +21,7 @@
 #include "../core/Comp.h"
 #include "../core/Engine.h"
 #include "../core/Node.h"
+#include "Masked.h"
 #include "NodeUtils.h"
 #include "NoiseLib.h"
 #include "Retime.h"
@@ -1048,7 +1049,7 @@ void registerFlowNodes() {
     auto& r = NodeRegistry::instance();
     r.add("MotionVectors", [] { return std::make_unique<VectorGeneratorNode>(); });
     r.add("FlowField", [] { return std::make_unique<FlowFieldNode>(); });
-    r.add("FlowMap", [] { return std::make_unique<FlowMapNode>(); });
+    r.add("FlowMap", [] { return masked<FlowMapNode>("FlowMap"); });
     r.add("SurfaceLock", [] { return std::make_unique<SurfaceLockNode>(); });
 }
 

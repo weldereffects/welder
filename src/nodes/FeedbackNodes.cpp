@@ -10,6 +10,7 @@
 
 #include "../core/Comp.h"
 #include "../core/Engine.h"
+#include "Masked.h"
 #include "NodeUtils.h"
 #include "Retime.h"
 
@@ -671,7 +672,7 @@ private:
 void registerFeedbackNodes() {
     auto& r = NodeRegistry::instance();
     r.add("Feedback", [] { return std::make_unique<FeedbackNode>(); });
-    r.add("DepthMix", [] { return std::make_unique<DepthMixNode>(); });
+    r.add("DepthMix", [] { return masked<DepthMixNode>("DepthMix"); });
     r.add("PixelMosh", [] { return std::make_unique<PixelMoshNode>(); });
 }
 

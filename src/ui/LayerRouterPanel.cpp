@@ -106,6 +106,8 @@ void drawLayerRouterPanel(App& app, Node* n) {
             Table to = t;
             if (layerroute::rename(to, i, v)) {
                 if (isOpen) open.erase(key), open.insert(name + "/" + to.layers[i].name);
+                if (const std::string typed = layerroute::cleanName(v); to.layers[i].name != typed)
+                    app.message(name + ": \"" + typed + "\" already means something in the channel lists; named " + to.layers[i].name);
                 save(to);
             } else if (layerroute::cleanName(v) != l.name) {
                 app.message(name + ": there's already a layer called " + layerroute::cleanName(v));

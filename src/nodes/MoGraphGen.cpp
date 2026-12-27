@@ -5,6 +5,7 @@
 #include <map>
 #include <mutex>
 
+#include "Masked.h"
 #include "MoGraph.h"
 #include "NoiseLib.h"
 #include "TextRender.h"
@@ -685,17 +686,17 @@ class LCDScreenNode : public FxBase {
 
 void registerMoGraphGen() {
     auto& r = NodeRegistry::instance();
-    r.add("Shape", [] { return std::make_unique<ShapeNode>(); });
-    r.add("Bars", [] { return std::make_unique<BarsNode>(); });
-    r.add("BoxGrid", [] { return std::make_unique<BoxGridNode>(); });
-    r.add("Scatter", [] { return std::make_unique<ScatterNode>(); });
-    r.add("Radar", [] { return std::make_unique<RadarNode>(); });
-    r.add("Waveform", [] { return std::make_unique<WaveformNode>(); });
-    r.add("FlowLines", [] { return std::make_unique<FlowLinesNode>(); });
-    r.add("PatternGrid", [] { return std::make_unique<PatternGridNode>(); });
-    r.add("NoisePattern", [] { return std::make_unique<NoisePatternNode>(); });
-    r.add("CodeRain", [] { return std::make_unique<CodeRainNode>(); });
-    r.add("LCDScreen", [] { return std::make_unique<LCDScreenNode>(); });
+    r.add("Shape", [] { return masked<ShapeNode>("Shape"); });
+    r.add("Bars", [] { return masked<BarsNode>("Bars"); });
+    r.add("BoxGrid", [] { return masked<BoxGridNode>("BoxGrid"); });
+    r.add("Scatter", [] { return masked<ScatterNode>("Scatter"); });
+    r.add("Radar", [] { return masked<RadarNode>("Radar"); });
+    r.add("Waveform", [] { return masked<WaveformNode>("Waveform"); });
+    r.add("FlowLines", [] { return masked<FlowLinesNode>("FlowLines"); });
+    r.add("PatternGrid", [] { return masked<PatternGridNode>("PatternGrid"); });
+    r.add("NoisePattern", [] { return masked<NoisePatternNode>("NoisePattern"); });
+    r.add("CodeRain", [] { return masked<CodeRainNode>("CodeRain"); });
+    r.add("LCDScreen", [] { return masked<LCDScreenNode>("LCDScreen"); });
 }
 
 }  // namespace strata

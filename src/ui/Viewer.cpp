@@ -43,9 +43,13 @@ std::vector<std::string> layersOf(const ChannelSet& cs) {
 }
 
 // Channels of `layer` mapped to display R, G, B, A. A single-channel layer
-// (depth.Z) shows as grey.
-std::array<int, 4> layerChannels(const Image& img, const std::string& layer) {
+// (depth.Z) shows as grey, and so does one picked on its own (`solo`).
+std::array<int, 4> layerChannels(const Image& img, const std::string& layer, const std::string& solo = {}) {
     std::array<int, 4> m = {-1, -1, -1, -1};
+    if (!solo.empty()) {
+        const int i = img.ch(solo);
+        return {i, i, i, -1};
+    }
     if (layer == "rgba" || layer.empty()) {
         m = {img.ch("R"), img.ch("G"), img.ch("B"), img.ch("A")};
         return m;
@@ -78,25 +82,20 @@ double pickScale(float zoom, bool fullRes) {
 
 }  // namespace
 
-void viewerUpload(ViewerState& v) {
-    v.dirtyTexture = false;
-    v.hasB = false;
-    const ImagePtr& img = v.res.image;
-    if (!img || img->bounds.empty()) return;
-    const int W = img->bounds.width(), H = img->bounds.height(), n = img->nch();
-    std::array<int, 4> m = layerChannels(*img, v.layer);
+// One picture into a texture, its layer's channels as RGBA. From the playback cache (`hf`: the same
+// pixels as stored) the half floats go to the GPU, directly when they are rgba. At 4.6K the float copy
+// and upload of every frame (233 MB) was what held cached playback under 24 fps whenever the whole
+// frame was at full size (#96); this is half the bytes and no copy. `floats` gives the image with its
+// pixels filled in, asked for only when they are needed.
+template <class Floats>
+static void uploadPicture(unsigned int& tex, int& texW, int& texH, const Image& img, const std::shared_ptr<const HalfImage>& hf,
+                          const ViewerState& v, Floats floats) {
+    const int W = img.bounds.width(), H = img.bounds.height(), n = img.nch();
+    const std::array<int, 4> m = layerChannels(img, v.layer, v.solo);
     const bool direct = n == 4 && m[0] == 0 && m[1] == 1 && m[2] == 2 && m[3] == 3;
-    v.texBounds = img->bounds;
-    v.texScale = v.res.scale;
-    // A playback frame from the half-float cache (no compare): its stored half floats go to the
-    // GPU, directly when they are rgba. At 4.6K the float copy and upload of every frame
-    // (233 MB) was what held cached playback under 24 fps whenever the whole frame was at full
-    // size (#96); this is half the bytes and no copy.
-    const auto& hf = v.res.half;
-    const bool wantB = v.compare != "off" && v.res.imageB && v.res.imageB->bounds == img->bounds;
-    if (!wantB && hf && hf->bounds == img->bounds && hf->channels == img->channels && hf->data.size() == (size_t)W * H * n) {
+    if (hf && hf->bounds == img.bounds && hf->channels == img.channels && hf->data.size() == (size_t)W * H * n) {
         if (direct) {
-            viewerUploadHalf(v.tex, v.texW, v.texH, W, H, hf->data.data());
+            viewerUploadHalf(tex, texW, texH, W, H, hf->data.data());
             return;
         }
         static std::vector<uint16_t> hb;  // RGB plates, layers: gathered to rgba, still as halves
@@ -108,68 +107,57 @@ void viewerUpload(ViewerState& v) {
             for (size_t i = b; i < e; ++i)
                 for (int k = 0; k < 4; ++k) hd[i * 4 + k] = m[k] >= 0 ? hs[i * n + m[k]] : (k == 3 ? one : zero);
         });
-        viewerUploadHalf(v.tex, v.texW, v.texH, W, H, hb.data());
+        viewerUploadHalf(tex, texW, texH, W, H, hb.data());
         return;
     }
-    static std::vector<float> buf, bb;
+    const float* src0 = floats().data.data();
+    if (direct) {
+        viewerUploadFloat(tex, texW, texH, W, H, src0);
+        return;
+    }
+    static std::vector<float> buf;
     buf.resize((size_t)W * H * 4);
-    const float* src0 = pixels(v.res).data.data();
     float* d0 = buf.data();
     halfbits::split((size_t)W * H, [&](size_t b, size_t e) {  // over a few cores: a 4K frame is a lot of bytes
-        if (direct) {
-            std::copy(src0 + b * 4, src0 + e * 4, d0 + b * 4);
-            return;
-        }
         const float* src = src0 + b * n;
         float* d = d0 + b * 4;
         for (size_t i = b; i < e; ++i, src += n, d += 4)
             for (int k = 0; k < 4; ++k) d[k] = m[k] >= 0 ? src[m[k]] : (k == 3 ? 1.0f : 0.0f);
     });
-    // the B buffer, over the same pixels, in the same layer
+    viewerUploadFloat(tex, texW, texH, W, H, buf.data());
+}
+
+void viewerUpload(ViewerState& v) {
+    v.dirtyTexture = false;
+    v.hasB = false;
+    const ImagePtr& img = v.res.image;
+    if (!img || img->bounds.empty()) return;
+    v.texBounds = img->bounds;
+    v.texScale = v.res.scale;
+    uploadPicture(v.tex, v.texW, v.texH, *img, v.res.half, v, [&]() -> const Image& { return pixels(v.res); });
+    // The B buffer, over the same pixels, in the same layer. Each keeps its own texture and the shader
+    // puts them together (viewerCompare), so moving a wipe costs nothing here (#235).
     const ImagePtr& ib = v.res.imageB;
-    const bool haveB = v.compare != "off" && ib && ib->bounds == img->bounds;
-    if (haveB) {
-        std::array<int, 4> mb = layerChannels(*ib, v.layer);
-        bb.resize(buf.size());
-        const int nb = ib->nch();
-        const float* sb = ib->data.data();
-        for (size_t i = 0; i < (size_t)W * H; ++i, sb += nb)
-            for (int k = 0; k < 4; ++k) bb[i * 4 + k] = mb[k] >= 0 ? sb[mb[k]] : (k == 3 ? 1.0f : 0.0f);
-        const std::string& c = v.compare;
-        if (c == "side by side" || c == "above / below") {
-            viewerUploadFloat(v.texB, v.texBW, v.texBH, W, H, bb.data());
-            v.hasB = true;
-        } else {
-            // combined into the A texture
-            const double s = v.res.scale, ang = v.wipeAngle * 3.14159265358979 / 180;
-            const double nx = std::cos(ang), ny = std::sin(ang);  // the normal: B's side
-            const float mix = std::clamp(v.wipeMix, 0.0f, 1.0f);
-            const Box& bx = img->bounds;
-            for (int y = 0; y < H; ++y)
-                for (int x = 0; x < W; ++x) {
-                    const size_t i = ((size_t)y * W + x) * 4;
-                    float* a = &buf[i];
-                    const float* q = &bb[i];
-                    if (c == "wipe") {
-                        const double X = (bx.x1 + x + 0.5) / s - v.wipeC.x, Y = (bx.y1 + y + 0.5) / s - v.wipeC.y;
-                        if (X * nx + Y * ny > 0)
-                            for (int k = 0; k < 4; ++k) a[k] += (q[k] - a[k]) * mix;
-                    } else if (c == "over") {
-                        const float t = 1 - a[3];
-                        for (int k = 0; k < 4; ++k) a[k] += q[k] * t;
-                    } else if (c == "under") {
-                        const float t = 1 - q[3];
-                        for (int k = 0; k < 4; ++k) a[k] = q[k] + a[k] * t;
-                    } else if (c == "minus") {
-                        for (int k = 0; k < 3; ++k) a[k] -= q[k];
-                    } else if (c == "difference") {
-                        for (int k = 0; k < 3; ++k) a[k] = std::fabs(a[k] - q[k]);
-                        a[3] = 1;
-                    }
-                }
-        }
-    }
-    viewerUploadFloat(v.tex, v.texW, v.texH, W, H, buf.data());
+    if (v.compare == "off" || !ib || ib->bounds != img->bounds) return;
+    uploadPicture(v.texB, v.texBW, v.texBH, *ib, v.res.halfB, v, [&]() -> const Image& { return pixelsB(v.res); });
+    v.hasB = v.texB != 0;
+}
+
+static bool besideCompare(const std::string& c) { return c == "side by side" || c == "above / below"; }
+
+// How the shader combines B into the picture (the compare modes that show one picture).
+static void viewerCompare(const ViewerState& v, DisplayParams& dp) {
+    static const char* modes[] = {"wipe", "over", "under", "minus", "difference"};
+    if (!v.hasB || !v.texB) return;
+    for (int i = 0; i < 5; ++i)
+        if (v.compare == modes[i]) dp.compare = i + 1;
+    if (!dp.compare) return;
+    dp.compareTex = v.texB;
+    // the wipe line as a * px + b * py + c > 0 on B's side, in the texture's own pixels
+    const double ang = v.wipeAngle * 3.14159265358979 / 180, nx = std::cos(ang), ny = std::sin(ang), s = v.texScale;
+    dp.wipe[0] = (float)nx, dp.wipe[1] = (float)ny;
+    dp.wipe[2] = (float)(nx * (v.texBounds.x1 - v.wipeC.x * s) + ny * (v.texBounds.y1 - v.wipeC.y * s));
+    dp.wipeMix = std::clamp(v.wipeMix, 0.0f, 1.0f);
 }
 
 // The gap between A and B side by side, and where B sits (full-res pixels).
@@ -647,6 +635,40 @@ static void startFollow(const App& app, ViewerState& v, const Node* n, const std
     M.inverse().apply(x, y, v.followRef[0], v.followRef[1]);
 }
 
+// The channels the viewed layer has, by their own names: all of them, or one on its own (#241). The ones
+// the R G B A switches stand for set those; any other (a fifth channel, an oddly named one) is `solo`.
+static void channelCombo(ViewerState& v) {
+    Image shape;  // (names only)
+    shape.channels = v.channelNames;
+    const std::array<int, 4> m = layerChannels(shape, v.layer);
+    const bool main = v.layer == "rgba" || v.layer.empty();
+    auto shortName = [&](const std::string& c) { return main ? c : c.substr(v.layer.size() + 1); };
+    auto name = [&](int i) { return i >= 0 ? shortName(shape.channels[(size_t)i]) : std::string("-"); };
+    const std::string now = !v.solo.empty()   ? (v.solo.rfind(v.layer + ".", 0) == 0 ? shortName(v.solo) : v.solo)
+                            : v.channel == 0  ? "all"
+                            : v.channel == 5  ? "luminance"
+                                              : name(m[(size_t)v.channel - 1]);
+    ImGui::SetNextItemWidth(76.0f * theme().uiScale);
+    if (ImGui::BeginCombo("##layerchannel", now.c_str())) {
+        auto pick = [&](int channel, const std::string& solo) {
+            v.channel = channel;
+            v.solo = solo;
+            v.dirtyTexture = true;
+        };
+        if (ImGui::Selectable("all", v.channel == 0 && v.solo.empty())) pick(0, "");
+        for (size_t i = 0; i < shape.channels.size(); ++i) {
+            const std::string& c = shape.channels[i];
+            if (main ? c.find('.') != std::string::npos : c.rfind(v.layer + ".", 0) != 0) continue;
+            int slot = 0;
+            for (int k = 0; k < 4 && !slot; ++k)
+                if (m[(size_t)k] == (int)i) slot = k + 1;
+            if (ImGui::Selectable(shortName(c).c_str(), slot ? v.channel == slot && v.solo.empty() : v.solo == c)) pick(slot, slot ? "" : c);
+        }
+        ImGui::EndCombo();
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("channel of the layer");
+}
+
 static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, bool active, const std::string& winName) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
     ImGui::Begin(winName.c_str(), nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse |
@@ -673,13 +695,8 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
         auto wc = vn->params.vec<2>("wipe_center", 0, {v.res.format.width / 2.0, v.res.format.height / 2.0});
         const ImVec2 c((float)wc[0], (float)wc[1]);
         const float ang = (float)vn->params.num("wipe_angle", 0, 0), mix = (float)vn->params.num("wipe_mix", 0, 1);
-        char key[160];
-        std::snprintf(key, sizeof key, "%s|%.2f|%.2f|%.3f|%.3f", cmp.c_str(), c.x, c.y, ang, mix);
+        if ((cmp == "off") != (v.compare == "off")) v.dirtyTexture = true;  // (B's texture comes or goes)
         v.compare = cmp, v.wipeC = c, v.wipeAngle = ang, v.wipeMix = mix;
-        if (key != v.builtWith) {
-            v.builtWith = key;
-            v.dirtyTexture = true;
-        }
         if (cmp == "off") nodeB.clear();
     }
     if (!active && vn) {
@@ -696,7 +713,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
         if (r.image || !r.error.empty() || r.node.empty()) {
             v.res = r;
             v.dirtyTexture = true;
-            if (r.image) v.layers = layersOf(r.image->channels);
+            if (r.image) v.layers = layersOf(r.image->channels), v.channelNames = r.image->channels;
         }
         // Switching what's viewed (viewer inputs 1 / 2 ..., another node) keeps the zoom and pan, so
         // plate and comp can be flipped at the same spot; only the very first image fits, or one
@@ -709,6 +726,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
                              v.res.format.height, r.node.c_str(), r.format.width, r.format.height, r.frame);
         }
     }
+    if (!v.solo.empty() && v.channel != 0) v.solo.clear(), v.dirtyTexture = true;  // (R, G, B... pressed: the layer's own again)
     if (v.dirtyTexture) viewerUpload(v);
 
     // ---- 3D mode (Tab): its own toolbar and viewport
@@ -786,11 +804,14 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
             for (auto& l : v.layers)
                 if (ImGui::Selectable(l.c_str(), l == v.layer)) {
                     v.layer = l;
+                    v.solo.clear();
                     v.dirtyTexture = true;
                 }
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("layer");
+        ImGui::SameLine(0, 4);
+        channelCombo(v);
         {  // a segmented switch: RGB(A) R G B A Y
             static const char* shortNames[] = {"RGB", "R", "G", "B", "A", "Y"};
             static const ImU32 tints[] = {0, IM_COL32(255, 92, 92, 255), IM_COL32(110, 220, 110, 255), IM_COL32(100, 150, 255, 255),
@@ -805,6 +826,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
                 ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(on ? (i ? tints[i] : theme().value) : theme().muted));
                 const float bw = ImGui::CalcTextSize(shortNames[i]).x + 12;
                 if (ImGui::Button(shortNames[i], ImVec2(std::max(bw, 22.0f), 0))) {
+                    v.solo.clear();
                     v.channel = on && i ? 0 : i;  // clicking the shown channel again goes back to colour
                     v.dirtyTexture = true;
                 }
@@ -1245,12 +1267,13 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     if (vn)
         if (Node* x = vn->input(App::pipeIndex(aPipe)); x && x->outputIsData()) dp.raw = 1;
     dp.ocio = viewerTransform(app);
+    viewerCompare(v, dp);
     if (res.image && v.tex && !v.texBounds.empty()) {
         // Texture pixels are at render scale; draw them in full-res image coordinates.
         const Box& b = v.texBounds;
         const double s = v.texScale;
         viewerDrawImage(dl, v.tex, toScreen(b.x1 / s, b.y2 / s), toScreen(b.x2 / s, b.y1 / s), ImVec2(0, 1), ImVec2(1, 0), dp);
-        if (v.hasB && v.texB) {  // side by side / above and below: B in its place, labelled
+        if (v.hasB && v.texB && besideCompare(v.compare)) {  // side by side / above and below: B in its place, labelled
             const ImVec2 off = sideOffset(v);
             ImVec2 a0 = toScreen(b.x1 / s + off.x, b.y2 / s + off.y), a1 = toScreen(b.x2 / s + off.x, b.y1 / s + off.y);
             viewerDrawImage(dl, v.texB, a0, a1, ImVec2(0, 1), ImVec2(1, 0), dp);
@@ -1442,55 +1465,57 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
             app.message("viewer overlays back on for " + tn->name + " (Q hides them)");
         }
     // Roto shapes and tools (when a Roto node's properties are open): in the active viewer.
+    // (A drag of the wipe is the wipe's alone: its handle starts in the middle of the frame, where a node's
+    // centre handle is too, and moving both re-rendered the node at every step, #235.)
     if (!active) {
     } else if (v.overlays || bareRoto) {
         ViewXf xf{center, v.pan, v.zoom, vpar};
         ui.viewerImage = {res.image && v.tex && !v.texBounds.empty() ? v.tex : 0u, v.texBounds, v.texScale, dp};
         updatePaintSource(app, ui, v.reqRegion, v.reqScale);  // (a clone from bg / bg1 / another frame: its picture, #225)
         ui.roto.bare = !v.overlays;
-        drawRotoViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
+        drawRotoViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !v.wipeDrag && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
     }
     if (v.overlays) {
         ViewXf xf{center, v.pan, v.zoom, vpar};
-        drawTrackerViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
+        drawTrackerViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !v.wipeDrag && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
     }
     if (v.overlays) {
         ViewXf xf{center, v.pan, v.zoom, vpar};
-        drawPlanarViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
+        drawPlanarViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !v.wipeDrag && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
     }
     if (v.overlays) {
         ViewXf xf{center, v.pan, v.zoom, vpar};
-        drawTransformViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
-        drawKnobHandles(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
+        drawTransformViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !v.wipeDrag && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
+        drawKnobHandles(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !v.wipeDrag && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
     }
     if (v.overlays) {
         ViewXf xf{center, v.pan, v.zoom, vpar};
-        drawViewer3DIn2D(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
+        drawViewer3DIn2D(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !v.wipeDrag && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
     }
     if (v.overlays && activeVanishCam(app)) {
         ViewXf xf{center, v.pan, v.zoom, vpar};
-        drawVanishCamViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
+        drawVanishCamViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !v.wipeDrag && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
     }
     if (v.overlays && activeAITracker(app)) {
         ViewXf xf{center, v.pan, v.zoom, vpar};
-        drawAITrackerViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
+        drawAITrackerViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !v.wipeDrag && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
     }
     if (v.overlays && activeFlowField(app)) {
         ViewXf xf{center, v.pan, v.zoom, vpar};
-        drawFlowPaintViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
+        drawFlowPaintViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !v.wipeDrag && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
     }
     if (active && v.overlays && activeMarkup(app)) {
         ViewXf xf{center, v.pan, v.zoom, vpar};
-        drawMarkupViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
+        drawMarkupViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !v.wipeDrag && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
     }
     if (v.overlays && activeTrackMask(app)) {
         ViewXf xf{center, v.pan, v.zoom, vpar};
-        drawTrackMaskViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
+        drawTrackMaskViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !v.wipeDrag && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
         drawTrackMaskHud(app, ui, p0, p1);
     }
     if (v.overlays) {
         ViewXf xf{center, v.pan, v.zoom, vpar};
-        drawCamTrackerViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
+        drawCamTrackerViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !v.wipeDrag && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
     }
     if (!v.overlays && !cinema) {  // Q hid the shapes and handles: say so, so a tool that ignores clicks isn't a mystery
         const char* t = bareRoto ? "strokes hidden [Q]  -  painting on" : "overlays off [Q]";
@@ -1516,7 +1541,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
             int x = (int)std::floor(ip.x), y = (int)std::floor(ip.y);
             const Image& im = *res.image;
             int sx = (int)std::floor(ip.x * res.scale), sy = (int)std::floor(ip.y * res.scale);
-            std::array<int, 4> m = layerChannels(im, v.layer);
+            std::array<int, 4> m = layerChannels(im, v.layer, v.solo);
             ImGui::SameLine(0, 20);
             ImGui::Text("x=%d y=%d", x, y);
             const ImVec4 cols[4] = {ImVec4(1, .45f, .45f, 1), ImVec4(.5f, 1, .5f, 1), ImVec4(.55f, .7f, 1, 1),
