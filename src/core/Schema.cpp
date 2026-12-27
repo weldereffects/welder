@@ -939,18 +939,57 @@ std::vector<NodeDef> build() {
                  "final = despilled and premultiplied; intermediate = despilled, unpremultiplied; status: black / grey / white."});
     d.push_back({"PlateExtend", "Keyer",
                  {C("screen_type", "screen type", "green", {"green", "blue"}),
-                  F("threshold", "threshold", 0.05, 0, 0.5, "How much the screen channel must exceed the others to count as screen"),
-                  F("erode", "erode", 2, 0, 20, "Stay this far (px) from the edges of the foreground")},
-                 "Builds a clean plate of the screen (alpha: where the screen was found). Feed it to EdgeKey's c input."});
+                  Tip(C("method", "method", "threshold", {"adaptive", "threshold"}),
+                      "adaptive: a pixel is screen when it matches the screen around it, so half-transparent hair, motion\n"
+                      "blur and glass stay out of the plate, while uneven light and shadows are followed.\n"
+                      "threshold: how it worked before, for comps already set up that way"),
+                  When(F("size", "size", 10, 2, 100, "How finely the plate follows the screen's light (px). Smaller gets closer into hair, larger is smoother"), "method=adaptive"),
+                  When(F("tolerance", "tolerance", 0.06, 0, 0.5, "How far a pixel may be from the screen around it and still be screen. Raised by itself to cover the footage's grain"), "method=adaptive"),
+                  When(F("shadows", "shadows", 0.5, 0, 1, "How deep a soft shadow on the screen may be and still be removed with it. 0 keeps shadows in the matte"), "method=adaptive"),
+                  When(Tip(Col("darks", "darks", 0, -0.5, 0.5), "Added before looking for the screen. Lower the screen's channel (green on a green screen)\n"
+                                                                "until foreground colours leave the plate"), "method=adaptive"),
+                  When(Tip(Col("lights", "lights", 1, 0, 2), "Multiplies before looking for the screen. Raise red or blue when bright foreground colours stay in the plate"), "method=adaptive"),
+                  When(F("threshold", "threshold", 0.05, 0, 0.5, "How much the screen channel must exceed the others to count as screen"), "method=threshold"),
+                  F("erode", "erode", 2, 0, 20, "Stay this far (px) from the edges of the foreground"),
+                  F("level", "level", 1, 0.5, 1.5, "Multiplies the plate. A little over 1 calms noise in the matte"),
+                  matteRow("core", "core", "auto")[0], matteRow("core", "core", "auto")[1]},
+                 "Builds a clean plate of the screen (alpha: where the screen was found). Feed it to EdgeKey's c input. "
+                 "Inputs: the plate (denoised, if it is grainy) and a core matte, which is never screen."});
+    const char* biasTip = "A colour in the picture that should count as neutral. Grey changes nothing; pick skin or hair that\n"
+                          "goes see-through, or a colour cast";
+    const std::vector<std::string> replaces = {"none", "source", "hard colour", "soft colour"};
+    const char* replaceTip = "What fills in for the screen colour taken out where the matte is made more solid.\n"
+                             "source: the plate as it was, with its spill. hard colour: the colour below.\n"
+                             "soft colour: that colour, as bright as the screen was there";
     d.push_back({"EdgeKey", "Keyer",
                  withHolds({C("screen_type", "screen type", "green", {"green", "blue"}),
-                  F("red_weight", "red weight", 0.5, 0, 1), F("blue_green_weight", "blue/green weight", 0.5, 0, 1),
-                  B("screen_subtraction", "screen subtraction", true), B("use_bkg_luminance", "use bkg luminance", false),
+                  Pick("screen_color", "screen colour (no c input)", json::array({0, 1, 0, 1}), pickTip),
+                  B("no_key", "no key", false, "Keep the fg input's own alpha, and only take the spill out"),
+                  Div("matte"),
+                  F("red_weight", "red weight", 0.5, 0, 1, "How much red counts against the screen. Lower it if hair or skin edges are too solid, raise it if they are see-through"),
+                  F("blue_green_weight", "blue/green weight", 0.5, 0, 1, "The same for blue (green screen) or green (blue screen)"),
+                  Tip(Pick("alpha_bias", "alpha bias", json::array({0.5, 0.5, 0.5, 1}), pickTip), biasTip),
+                  F("clip_black", "clip black", 0, 0, 1, "Matte at or below this becomes 0"),
+                  F("clip_white", "clip white", 1, 0, 1, "Matte at or above this becomes 1"),
                   [] { KnobDef k = B("hdr", "HDR", false); k.tip =
                     "Measure pixels brighter than the screen relative to their brightness, so bright (over 1.0) highlights\n"
                     "with a slight screen tint are not keyed out. Off: the classic difference"; return k; }(),
-                  Pick("screen_color", "screen colour (no c input)", json::array({0, 1, 0, 1}), pickTip)}),
-                 "Image-based keyer. Inputs: fg, c (clean plate, e.g. from PlateExtend), bg (for bkg luminance), garbage and core mattes."});
+                  When(F("hdr_above", "HDR above", 0, 0, 4, "Only pixels brighter than this are measured that way, so white veils and blonde hair keep their transparency. 0: anything brighter than the screen"), "hdr=true"),
+                  Div("colour"),
+                  B("screen_subtraction", "screen subtraction", true, "Take the screen's colour out of the picture, which also removes spill"),
+                  B("clamp_negative", "no negative colours", false, "Stop the subtraction at black, so edges don't get dark coloured fringes"),
+                  B("link_bias", "despill with alpha bias", true),
+                  When(Tip(Pick("despill_bias", "despill bias", json::array({0.5, 0.5, 0.5, 1}), pickTip), biasTip), "link_bias=false"),
+                  Tip(C("screen_replace", "clip white replace", "source", replaces), replaceTip),
+                  Col("screen_replace_color", "its colour", 0.5),
+                  Tip(C("inside_replace", "core replace", "source", replaces), replaceTip),
+                  Col("inside_replace_color", "its colour", 0.5),
+                  B("use_bkg_luminance", "use bkg luminance", false, "See-through edges take the brightness of the bg input"),
+                  B("use_bkg_chroma", "use bkg chroma", false, "See-through edges take the hue of the bg input"),
+                  Div("output"), C("output", "view", "premultiplied", {"premultiplied", "unpremultiplied", "matte", "status"})}),
+                 "Image-based keyer, good for fine detail such as hair. Inputs: fg, c (clean plate, e.g. from PlateExtend), "
+                 "bg (for the bkg options), garbage and core mattes, and key: a denoised copy of fg to pull the matte from. "
+                 "status: black / grey / white."});
     d.push_back({"ChromaKeyer", "Keyer",
                  withHolds({Pick("screen_color", "screen colour", json::array({0, 0, 0, 1}), pickTip),
                   F("tolerance", "tolerance", 0.15, 0, 1, "Colours this close to the screen are fully keyed"),

@@ -704,7 +704,15 @@ void createNode(App& app, UiState& ui, const std::string& type, const json& para
         const std::string f = app.comp->defaultWriteFile();
         if (!f.empty()) params0["file"] = f;
     }
-    if (type == "EdgeKey" && !params0.contains("hdr")) params0["hdr"] = true;  // a new one keeps HDR highlights (#164)
+    // New ones start with the better settings; comps from before them keep their look (#164, #235).
+    if (type == "EdgeKey")
+        for (const auto& [k, v] : {std::pair<const char*, nlohmann::json>{"hdr", true}, {"hdr_above", 1}, {"clamp_negative", true},
+                                   {"screen_replace", "soft colour"}, {"inside_replace", "soft colour"}})
+            if (!params0.contains(k)) params0[k] = v;
+    if (type == "PlateExtend" && !params0.contains("method")) {
+        params0["method"] = "adaptive";
+        if (!params0.contains("erode")) params0["erode"] = 0;
+    }
     if (type == "EdgeExtend" && !params0.contains("mode")) {  // a new one carries the edge's own colours (#164); older scripts: the smooth fill
         params0["mode"] = "edge colours";
         params0["erode"] = 1;

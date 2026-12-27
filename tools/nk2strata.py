@@ -3127,11 +3127,17 @@ class Translator:
         if klass in ("IBKColourV3", "IBKColour"):
             st = str(k.get("screen_type", "green")).lower()
             params["screen_type"] = "blue" if "blue" in st else "green"
+            params["method"] = "adaptive"
+            params["erode"] = 0
             num("erode", dest="erode")
-            for knob in ("Size", "off", "mult", "multi", "patch_black", "darks", "lights"):
-                if knob in k:
-                    warn("knob '%s' is not used: Welder's PlateExtend fills the screen by itself (threshold, erode)" % knob)
-                    break
+            num("Size", dest="size")
+            num("mult", dest="level")
+            num("multi", dest="level")
+            for knob in ("darks", "lights"):
+                if knob in k and color4(knob):
+                    params[knob] = color4(knob)
+            if "patch_black" in k:
+                warn("knob 'patch_black' is not needed: Welder's PlateExtend leaves no black areas to patch")
             self.translated += 1
             return self.emit(nk_name, klass, "PlateExtend", main[:1], params, k)
 

@@ -127,7 +127,7 @@ comment line .nk apps skip, so a copy pasted back into Welder loses nothing.
 | Shuffle | Shuffle | Classic in/out/red/green/blue/alpha knobs. |
 | Shuffle2 | Shuffle | Mapping string parsed heuristically, flagged. |
 | the OFX colour-difference keyer | ScreenKeyer | Screen colour, gain, balance, clip black/white, pre-blur, grow/shrink, softness, view. InM/OutM inputs become core/garbage. Flagged: the matte is close, not identical; despill bias, alpha bias, despot and replace are reported. |
-| IBKColourV3, IBKGimmeV3 | PlateExtend, EdgeKey | Screen type, weights, screen subtraction, bkg luminance. The clean-plate node's size/off/mult/patch knobs are reported (Welder fills the screen itself). |
+| IBKColourV3, IBKGimmeV3 | PlateExtend, EdgeKey | Screen type, weights, screen subtraction, bkg luminance. The clean-plate node's size, darks, lights, erode and mult are carried over to PlateExtend's adaptive method; patch black isn't needed and is reported. |
 | Keyer | Keyer | Operation and range. |
 | Tracker4 | Tracker | The tracks table: names, enable, T/R/S, positions per frame, match error (as a score), keyframes, pattern and search boxes; transform mode and reference frame. Track offsets are reported, not applied. |
 | PlanarTracker (advanced-edition) | PlanarTracker | The first shape's points as the region; the tracked corners pt1..pt4 per frame become homography keys relative to the reference frame (ptref); the surface is the corners on the reference frame. |

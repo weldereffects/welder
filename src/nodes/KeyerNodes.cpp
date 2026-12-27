@@ -427,16 +427,28 @@ public:
 };
 
 // ------------------------------------------------------------------ EdgeKey
-// inputs: fg (0), c = clean plate (1), bg (2). Without a clean plate the
-// screen_color param stands in for it.
-// alpha = 1 - (fg.s - (fg.o1 * rw + fg.o2 * bgw)) / (c.s - (c.o1 * rw + c.o2 * bgw))
-// params: screen_type ("green" | "blue"), red_weight (0.5), blue_green_weight (0.5),
-//         screen_subtraction (true: rgb = fg - c * (1 - alpha)), use_bkg_luminance (false),
-//         screen_color
+// inputs: fg (0), c = clean plate (1), bg (2), garbage (3), core (4), key = what the matte is pulled from
+// instead of fg, such as a denoised copy (5). Without a clean plate the screen_color param stands in for it.
+//
+// How much screen a pixel holds is its screen excess over the clean plate's:
+//   screen(v) = v.s - (v.red * red_weight + v.other * blue_green_weight)
+//   matte     = 1 - screen(key) / screen(c)
+// and rgb = fg - c * (screen(fg) / screen(c)), which also takes the spill out.
+// alpha_bias / despill_bias: a colour that is to count as neutral when measuring (grey: no change).
+// Where clip black / white, garbage and core move the matte away from the measured one, rgb follows:
+// less matte dims it, more matte gets back what replace says (screen_replace, inside_replace).
 class IBKGimmeNode : public Node {
+    enum class Replace { None, Source, Hard, Soft };
+    static Replace replaceOf(const std::string& s) {
+        return s == "none" ? Replace::None : s == "hard colour" ? Replace::Hard : s == "soft colour" ? Replace::Soft : Replace::Source;
+    }
+
 public:
-    int maxInputs() const override { return 5; }
-    std::string inputLabel(int i) const override { return i == 0 ? "fg" : i == 1 ? "c" : i == 2 ? "bg" : i == 3 ? "garbage" : "core"; }
+    int maxInputs() const override { return 6; }
+    std::string inputLabel(int i) const override {
+        static const char* names[] = {"fg", "c", "bg", "garbage", "core", "key"};
+        return i >= 0 && i < 6 ? names[i] : "";
+    }
     ChannelSet channels(Engine& e, double f) override { return withRGBA(e.channels(input(0), f)); }
     void render(RenderArgs& a, Image& out) override {
         const double f = a.frame;
@@ -444,16 +456,51 @@ public:
         out.copyFrom(*a.fetch(input(0), R));
         ImagePtr C = input(1) ? a.fetch(input(1), R) : nullptr;
         ImagePtr BG = input(2) ? a.fetch(input(2), R) : nullptr;
+        ImagePtr KEY = input(5) ? a.fetch(input(5), R) : nullptr;
         RGBAIdx oi(out);
         const bool blue = params.str("screen_type", "green") == "blue";
         const float rw = (float)params.num("red_weight", f, 0.5), gbw = (float)params.num("blue_green_weight", f, 0.5);
-        const bool sub = params.flag("screen_subtraction", true), bkl = params.flag("use_bkg_luminance", false);
+        const bool sub = params.flag("screen_subtraction", true);
+        const bool bkl = params.flag("use_bkg_luminance", false), bkc = params.flag("use_bkg_chroma", false);
         auto sc = params.vec<4>("screen_color", f, {blue ? 0.0 : 0.0, blue ? 0.0 : 1.0, blue ? 1.0 : 0.0, 1});
         const int s = blue ? 2 : 1, o2 = blue ? 1 : 2;  // other channels: red (weight rw) and o2 (weight gbw)
         // HDR (#164): the difference grows with brightness, so a highlight brighter than the screen with a slight
         // screen tint read as more screen than the screen and was keyed out. Pixels brighter than the screen
         // (the clean plate there) are measured relative to their brightness; darker ones are unchanged.
+        // hdr_above leaves everything up to that brightness alone and eases in over the next stop: otherwise a white
+        // veil or blonde hair, brighter than the screen but no highlight, comes out too solid.
         const bool hdr = params.flag("hdr", false);
+        const float hdrFrom = (float)params.num("hdr_above", f, 0);
+        const bool noKey = params.flag("no_key", false), clampNeg = params.flag("clamp_negative", false);
+        const float cb = (float)params.num("clip_black", f, 0), cw = std::max(cb + 1e-4f, (float)params.num("clip_white", f, 1));
+        const Replace scrRep = replaceOf(params.str("screen_replace", "source")), inRep = replaceOf(params.str("inside_replace", "source"));
+        const auto scrCol = params.vec<4>("screen_replace_color", f, {0.5, 0.5, 0.5, 1}), inCol = params.vec<4>("inside_replace_color", f, {0.5, 0.5, 0.5, 1});
+        const std::string view = params.str("output", "premultiplied");
+        struct Weights {
+            float w[3];
+            float operator()(const float* v) const { return v[0] * w[0] + v[1] * w[1] + v[2] * w[2]; }
+        };
+        auto weights = [&](const char* bias) {
+            const auto b = params.vec<4>(bias, f, {0.5, 0.5, 0.5, 1});
+            Weights k{};
+            k.w[s] = 1;
+            k.w[0] = -rw;
+            k.w[o2] = -gbw;
+            for (int i = 0; i < 3; ++i) k.w[i] *= 0.5f / std::max(1e-3f, (float)b[i]);
+            return k;
+        };
+        const Weights matteW = weights("alpha_bias"), spillW = params.flag("link_bias", true) ? matteW : weights("despill_bias");
+        // how much of the clean plate c is in v (0..1)
+        auto screenIn = [&](const Weights& k, const float* v, const float* c) {
+            const float den = k(c);
+            if (den <= 1e-6f) return 0.0f;
+            float num = k(v);
+            if (hdr) {
+                const float L = lum(v[0], v[1], v[2]), cL = std::max(1e-4f, lum(c[0], c[1], c[2]));
+                if (L > cL) num *= 1 + (cL / L - 1) * (hdrFrom > 0 ? smooth01(L / hdrFrom - 1) : 1.0f);
+            }
+            return clamp01(num / den);
+        };
         const HoldMattes holds = HoldMattes::of(a, this, 3, 4, R);
         for (int y = R.y1; y < R.y2; ++y) {
             float* o = out.row(y);
@@ -461,23 +508,45 @@ public:
                 float fg[4], c[4] = {(float)sc[0], (float)sc[1], (float)sc[2], 1};
                 oi.read(o, fg);
                 if (C && C->bounds.contains(x, y)) RGBAIdx(*C).read(C->px(x, y), c);
-                float num = fg[s] - (fg[0] * rw + fg[o2] * gbw);
-                float den = c[s] - (c[0] * rw + c[o2] * gbw);
-                if (hdr) {
-                    const float L = lum(fg[0], fg[1], fg[2]), cL = std::max(1e-4f, lum(c[0], c[1], c[2]));
-                    if (L > cL) num *= cL / L;
-                }
-                float al = den > 1e-6f ? 1.0f - clamp01(num / den) : 1.0f;
-                if (holds.any()) al = holds.apply(al, x, y);
+                float key[4] = {fg[0], fg[1], fg[2], fg[3]};
+                if (KEY && KEY->bounds.contains(x, y)) RGBAIdx(*KEY).read(KEY->px(x, y), key);
+                const float raw = noKey ? clamp01(fg[3]) : 1.0f - screenIn(matteW, key, c);
+                const float clipped = noKey ? raw : clamp01((raw - cb) / (cw - cb));
+                const float al = holds.any() ? holds.apply(clipped, x, y) : clipped;
                 float rgb[3] = {fg[0], fg[1], fg[2]};
-                if (sub)
-                    for (int k = 0; k < 3; ++k) rgb[k] = fg[k] - c[k] * (1 - al);
-                if (bkl && BG && BG->bounds.contains(x, y)) {
+                if (sub) {
+                    const float spill = screenIn(spillW, fg, c);
+                    for (int k = 0; k < 3; ++k) {
+                        rgb[k] = fg[k] - c[k] * spill;
+                        if (clampNeg) rgb[k] = std::max(rgb[k], std::min(0.0f, fg[k]));
+                    }
+                    auto follow = [&](float from, float to, Replace how, const std::array<double, 4>& col) {
+                        if (to < from) {
+                            for (float& v : rgb) v *= to / from;
+                        } else if (to > from && how != Replace::None) {
+                            const float d = to - from, l = how == Replace::Soft ? 2 * lum(c[0], c[1], c[2]) : 1;
+                            for (int k = 0; k < 3; ++k) rgb[k] += d * (how == Replace::Source ? c[k] : (float)col[k] * l);
+                        }
+                    };
+                    follow(raw, clipped, scrRep, scrCol);
+                    follow(clipped, al, inRep, inCol);
+                }
+                // light edges with the new background: the more see-through, the more they take its brightness / hue
+                if ((bkl || bkc) && BG && BG->bounds.contains(x, y) && al < 1) {
                     float b[4];
                     RGBAIdx(*BG).read(BG->px(x, y), b);
-                    float l = lum(b[0], b[1], b[2]) * (1 - al);
-                    for (float& v : rgb) v += l;
+                    const float w = 1 - al, L = lum(rgb[0], rgb[1], rgb[2]), bL = lum(b[0], b[1], b[2]);
+                    if (bkc && L > 0 && bL > 1e-5f)
+                        for (int k = 0; k < 3; ++k) rgb[k] += (b[k] * L / bL - rgb[k]) * w;
+                    if (bkl && L > 1e-5f) {
+                        const float g = 1 + (std::clamp(bL * al / L, 0.0f, 4.0f) - 1) * w;
+                        for (float& v : rgb) v *= g;
+                    }
                 }
+                if (view == "matte") rgb[0] = rgb[1] = rgb[2] = al;
+                else if (view == "status") rgb[0] = rgb[1] = rgb[2] = al <= 0 ? 0.0f : al >= 1 ? 1.0f : 0.5f;
+                else if (view == "unpremultiplied" && sub)
+                    for (float& v : rgb) v = al > 1e-4f ? v / al : 0.0f;
                 if (oi.r >= 0) o[oi.r] = rgb[0];
                 if (oi.g >= 0) o[oi.g] = rgb[1];
                 if (oi.b >= 0) o[oi.b] = rgb[2];
@@ -489,16 +558,24 @@ public:
 
 // ------------------------------------------------------------------ PlateExtend
 // Builds a clean plate: keeps the screen pixels and fills everything else from
-// them (push-pull over an image pyramid), so EdgeKey can key against a screen
-// that changes across the frame. Works on the whole frame (cached per frame).
-// params: screen_type ("green" | "blue"), threshold (0.05: how much the screen
-// channel must exceed the others), erode (px, 2: stay away from edges).
+// them, so EdgeKey can key against a screen that changes across the frame. Works
+// on the whole frame (cached per frame). inputs: plate, core (never screen).
+// params: screen_type ("green" | "blue"), erode (px, 2: stay away from edges),
+// level (1: multiplies the plate), and method:
+//   "threshold" (comps from before 0.3.9): a pixel is screen when its screen channel
+//     exceeds the others by `threshold`. Half-transparent hair passes that test too,
+//     so it ends up in the plate and keys away.
+//   "adaptive" (new nodes): a pixel is screen when it matches the screen around it,
+//     see buildAdaptive.
 class IBKColourNode : public Node {
 public:
+    int maxInputs() const override { return 2; }
+    std::string inputLabel(int i) const override { return i == 1 ? "core" : ""; }
     ChannelSet channels(Engine& e, double f) override { return withRGBA(e.channels(input(0), f)); }
     Box roi(Engine& e, int, const Box& req, double f) override { return e.dod(input(0), f).unite(req); }
     void render(RenderArgs& a, Image& out) override {
         const double f = a.frame;
+        const float level = (float)params.num("level", f, 1);
         Box D = a.engine.dod(input(0), f);
         if (D.empty()) {
             std::vector<float> z(out.channels.size(), 0.0f);
@@ -515,9 +592,9 @@ public:
             for (int x = a.region.x1; x < a.region.x2; ++x, o += out.nch()) {
                 if (!D.contains(x, y)) continue;
                 size_t i = (size_t)(y - D.y1) * W + (x - D.x1);
-                if (oi.r >= 0) o[oi.r] = (*plate)[i];
-                if (oi.g >= 0) o[oi.g] = (*plate)[N + i];
-                if (oi.b >= 0) o[oi.b] = (*plate)[2 * N + i];
+                if (oi.r >= 0) o[oi.r] = (*plate)[i] * level;
+                if (oi.g >= 0) o[oi.g] = (*plate)[N + i] * level;
+                if (oi.b >= 0) o[oi.b] = (*plate)[2 * N + i] * level;
                 if (oi.a >= 0) o[oi.a] = (*plate)[3 * N + i];
             }
         }
@@ -532,7 +609,285 @@ private:
     std::shared_ptr<const Plate> plateFor(RenderArgs& a, uint64_t key, const Box& D) {
         key = hashCombine(key, ((uint64_t)(uint32_t)D.x1 << 32) ^ (uint32_t)D.y1);
         key = hashCombine(key, ((uint64_t)(uint32_t)D.x2 << 32) ^ (uint32_t)D.y2);
-        return plates_.get(key, [&] { return std::make_shared<const Plate>(build(a, D)); });
+        return plates_.get(key, [&] {
+            return std::make_shared<const Plate>(params.str("method", "threshold") == "adaptive" ? buildAdaptive(a, D) : build(a, D));
+        });
+    }
+
+    // A coarse picture of the screen: one colour per cell of the frame.
+    struct Cells {
+        int w = 0, h = 0;
+        std::vector<float> c[3];  // colour sums, by weight
+        std::vector<float> wt;    // weight sums
+        std::vector<float> n;     // how much of the cell counts (0..1)
+        Cells() = default;
+        Cells(int w_, int h_) : w(w_), h(h_), wt((size_t)w_ * h_), n((size_t)w_ * h_) {
+            for (auto& v : c) v.resize((size_t)w * h);
+        }
+        void add(size_t i, const float* p, float weight) {
+            for (int k = 0; k < 3; ++k) c[k][i] += p[k] * weight;
+            wt[i] += weight;
+        }
+        // A smooth sample (quadratic B-spline) at cell coordinates (fx, fy) of a filled picture (wt unused).
+        void sample(float fx, float fy, float* out) const {
+            auto axis = [](float f, int size, int* at, float* k) {
+                const int m = (int)std::floor(f + 0.5f);
+                const float t = f - m;  // -0.5..0.5
+                k[0] = 0.5f * (0.5f - t) * (0.5f - t);
+                k[1] = 0.75f - t * t;
+                k[2] = 0.5f * (0.5f + t) * (0.5f + t);
+                for (int j = 0; j < 3; ++j) at[j] = std::clamp(m + j - 1, 0, size - 1);
+            };
+            int ax[3], ay[3];
+            float kx[3], ky[3];
+            axis(fx, w, ax, kx);
+            axis(fy, h, ay, ky);
+            out[0] = out[1] = out[2] = 0;
+            for (int j = 0; j < 3; ++j)
+                for (int i = 0; i < 3; ++i) {
+                    const size_t at = (size_t)ay[j] * w + ax[i];
+                    const float k = kx[i] * ky[j];
+                    for (int q = 0; q < 3; ++q) out[q] += c[q][at] * k;
+                }
+        }
+        // Every cell its own colour as far as it counts, the rest from wider and wider surroundings. `skip`
+        // leaves the finest levels out, for a picture that shows only the wide changes.
+        Cells filled(int skip = 0) const {
+            std::vector<Cells> L{*this};
+            while (L.back().w > 1 || L.back().h > 1) {
+                const Cells& f = L.back();
+                Cells g(std::max(1, (f.w + 1) / 2), std::max(1, (f.h + 1) / 2));
+                for (int y = 0; y < g.h; ++y)
+                    for (int x = 0; x < g.w; ++x) {
+                        const size_t d = (size_t)y * g.w + x;
+                        for (int j = 0; j < 4; ++j) {
+                            const size_t i = (size_t)std::min(f.h - 1, 2 * y + j / 2) * f.w + std::min(f.w - 1, 2 * x + j % 2);
+                            for (int k = 0; k < 3; ++k) g.c[k][d] += f.c[k][i] / 4;
+                            g.wt[d] += f.wt[i] / 4;
+                            g.n[d] += f.n[i] / 4;
+                        }
+                    }
+                L.push_back(std::move(g));
+            }
+            Cells up;
+            for (int li = (int)L.size() - 1; li >= 0; --li) {
+                const Cells& l = L[li];
+                Cells g(l.w, l.h);
+                const bool top = li == (int)L.size() - 1;
+                for (int y = 0; y < l.h; ++y)
+                    for (int x = 0; x < l.w; ++x) {
+                        const size_t i = (size_t)y * l.w + x;
+                        float under[3] = {0, 0, 0};
+                        if (!top) up.sample((x + 0.5f) / 2 - 0.5f, (y + 0.5f) / 2 - 0.5f, under);
+                        const float own = l.wt[i] <= 0 ? 0.0f : top ? 1.0f : li < skip ? 0.0f : clamp01((l.n[i] - 0.1f) / 0.4f);
+                        for (int k = 0; k < 3; ++k) g.c[k][i] = under[k] + (own > 0 ? (l.c[k][i] / l.wt[i] - under[k]) * own : 0.0f);
+                    }
+                up = std::move(g);
+            }
+            return up;
+        }
+        void at(size_t i, float* out) const {
+            for (int k = 0; k < 3; ++k) out[k] = c[k][i];
+        }
+    };
+
+    // Planes r, g, b, mask of the clean plate over D, judging each pixel against the screen around it:
+    // 1. the wide look of the screen, from the most screen-coloured pixels of each neighbourhood;
+    // 2. flat cells of the screen's hue that are darker than that are shadows: they count as screen too, as
+    //    deep as `shadows` lets them (hair, motion blur and glass aren't flat, or not of that hue);
+    // 3. a pixel within `tolerance` (or the footage's grain, if that is more) of the screen there is kept as it
+    //    is, so its grain cancels in the key; anything else gets the smooth picture of the screen around it.
+    std::vector<float> buildAdaptive(RenderArgs& a, const Box& D) {
+        const double f = a.frame, sc = a.engine.scale();
+        ImagePtr src = a.fetch(input(0), D);
+        const RGBAIdx si(*src);
+        const int W = D.width(), H = D.height();
+        const size_t N = (size_t)W * H;
+        const Screen s = Screen::ofType(params.str("screen_type", "green"));
+        const auto dk = params.vec<4>("darks", f, {0, 0, 0, 0}), lt = params.vec<4>("lights", f, {1, 1, 1, 1});
+        const float shadows = clamp01((float)params.num("shadows", f, 0.5));
+        const std::vector<float> core = namedMatte(a, this, 1, "core", D);
+        const int b = std::max(2, (int)std::lround(params.num("size", f, 10) * sc));  // px per cell
+        const int CW = (W + b - 1) / b, CH = (H + b - 1) / b;
+        std::vector<float> res(4 * N);
+
+        // how far the screen channel stands above the others
+        auto excess = [&](const float* p) {
+            float t[3];
+            for (int k = 0; k < 3; ++k) t[k] = p[k] * (float)lt[k] + (float)dk[k];
+            return t[s.p] - std::max(t[s.q1], t[s.q2]);
+        };
+        auto pixel = [&](int x, int y, float* p) {  // its excess; 0 when it can't be screen
+            si.read(src->px(D.x1 + x, D.y1 + y), p);
+            const float e = excess(p);
+            if (!(e > 0.15f * p[s.p]) || !std::isfinite(e) || (!core.empty() && core[(size_t)y * W + x] > 0.5f)) return 0.0f;
+            return e;
+        };
+
+        // the frame's typical screen excess, to keep glints from outweighing the screen
+        float typical = 0;
+        {
+            std::vector<float> es;
+            const int step = std::max(1, (int)std::sqrt((double)N / 40000));
+            float p[4];
+            for (int y = step / 2; y < H; y += step)
+                for (int x = step / 2; x < W; x += step)
+                    if (const float e = pixel(x, y, p); e > 0) es.push_back(e);
+            if (es.size() < 4) {  // (a small or almost screenless frame)
+                es.clear();
+                for (int y = 0; y < H; ++y)
+                    for (int x = 0; x < W; ++x)
+                        if (const float e = pixel(x, y, p); e > 0) es.push_back(e);
+            }
+            if (es.empty()) return res;  // no screen at all
+            auto at = es.begin() + (es.size() - 1) * 3 / 4;
+            std::nth_element(es.begin(), at, es.end());
+            typical = *at;
+        }
+        const float least = 0.1f * typical;
+
+        Engine::cancelPoint();
+        // 1. the cells, weighted towards the most screen-coloured pixels
+        Cells first(CW, CH), mean(CW, CH);
+        std::vector<float> avg((size_t)CW * CH), dev((size_t)CW * CH);
+        parallelFor(CH, 2, [&](long c0, long c1) {
+            for (int cy = (int)c0; cy < (int)c1; ++cy) {
+                for (int cx = 0; cx < CW; ++cx) {
+                    const size_t ci = (size_t)cy * CW + cx;
+                    int all = 0, ok = 0;
+                    double sum = 0, sq = 0;
+                    for (int y = cy * b; y < std::min(H, (cy + 1) * b); ++y)
+                        for (int x = cx * b; x < std::min(W, (cx + 1) * b); ++x) {
+                            float p[4];
+                            const float e = pixel(x, y, p);
+                            ++all;
+                            sum += e;
+                            sq += (double)e * e;
+                            if (e < least) continue;
+                            ++ok;
+                            const float w = std::min(e / typical, 2.0f), w2 = w * w, w4 = w2 * w2;
+                            first.add(ci, p, w4 * w4);
+                            mean.add(ci, p, 1);
+                        }
+                    first.n[ci] = (float)ok / all;
+                    avg[ci] = (float)(sum / all);
+                    dev[ci] = (float)std::sqrt(std::max(0.0, sq / all - (sum / all) * (sum / all)));
+                }
+            }
+        });
+        const Cells wide = first.filled(3);
+
+        // the grain: how much the excess varies in cells that are plainly screen
+        float tol = std::max(1e-3f, (float)params.num("tolerance", f, 0.06));
+        {
+            std::vector<float> g;
+            for (size_t i = 0; i < avg.size(); ++i) {
+                float p[3];
+                wide.at(i, p);
+                if (first.n[i] > 0.99f && avg[i] > 0.8f * excess(p)) g.push_back(dev[i] / avg[i]);
+            }
+            if (!g.empty()) {
+                std::nth_element(g.begin(), g.begin() + g.size() / 2, g.end());
+                tol = std::max(tol, std::min(0.3f, 2.5f * g[g.size() / 2]));
+            }
+        }
+        // how far p is from the screen colour c: 0 the same, 1 no screen left in it
+        auto off = [&](const float* p, float e, const float* c, float ce) {
+            const float r = e / ce;
+            return std::max({1 - r, std::fabs(p[s.q1] - c[s.q1] * r) / ce, std::fabs(p[s.q2] - c[s.q2] * r) / ce});
+        };
+
+        // 2. screen cells, lit or in shadow
+        std::vector<char> flat(avg.size());
+        for (int cy = 0; cy < CH; ++cy)
+            for (int cx = 0; cx < CW; ++cx) {
+                const size_t i = (size_t)cy * CW + cx;
+                if (first.n[i] < 0.99f || dev[i] > std::max(0.1f, tol) * avg[i]) continue;
+                float c[3], m[3];
+                wide.at(i, c);
+                for (int k = 0; k < 3; ++k) m[k] = mean.c[k][i] / mean.wt[i];
+                const float ce = excess(c), me = excess(m);
+                if (!(ce > 0) || me < (1 - shadows) * ce) continue;
+                if (std::max(std::fabs(m[s.q1] / me - c[s.q1] / ce), std::fabs(m[s.q2] / me - c[s.q2] / ce)) > 0.2f) continue;
+                auto slope = [&](size_t lo, size_t hi, int span) { return span ? std::fabs(avg[hi] - avg[lo]) / span : 0.0f; };
+                const int xa = std::max(0, cx - 1), xb = std::min(CW - 1, cx + 1), ya = std::max(0, cy - 1), yb = std::min(CH - 1, cy + 1);
+                if (std::max(slope((size_t)cy * CW + xa, (size_t)cy * CW + xb, xb - xa), slope((size_t)ya * CW + cx, (size_t)yb * CW + cx, yb - ya)) > 0.05f * ce) continue;
+                flat[i] = 1;
+            }
+        Cells screen(CW, CH);
+        bool any = false;
+        for (int cy = 0; cy < CH; ++cy)
+            for (int cx = 0; cx < CW; ++cx) {
+                const size_t i = (size_t)cy * CW + cx;
+                if (!flat[i]) continue;
+                int in = 0, of = 0;  // (a lone flat cell is a patch of something else)
+                for (int y = std::max(0, cy - 1); y <= std::min(CH - 1, cy + 1); ++y)
+                    for (int x = std::max(0, cx - 1); x <= std::min(CW - 1, cx + 1); ++x, ++of) in += flat[(size_t)y * CW + x];
+                if (2 * in < of) continue;
+                for (int k = 0; k < 3; ++k) screen.c[k][i] = mean.c[k][i];
+                screen.wt[i] = mean.wt[i];
+                screen.n[i] = 1;
+                any = true;
+            }
+        const Cells around = any ? screen.filled() : wide;
+
+        Engine::cancelPoint();
+        // 3. the pixels that match, and the smooth picture of them
+        auto keep = [&](const float* p, float e, const float* c) {
+            const float ce = excess(c);
+            return e < least || !(ce > 0) ? 0.0f : 1 - smooth01((off(p, e, c, ce) - tol) / tol);
+        };
+        Cells good(CW, CH);
+        parallelFor(CH, 2, [&](long c0, long c1) {
+            for (int cy = (int)c0; cy < (int)c1; ++cy) {
+                for (int cx = 0; cx < CW; ++cx) {
+                    const size_t ci = (size_t)cy * CW + cx;
+                    float c[3], sum = 0;
+                    around.at(ci, c);
+                    int all = 0;
+                    for (int y = cy * b; y < std::min(H, (cy + 1) * b); ++y)
+                        for (int x = cx * b; x < std::min(W, (cx + 1) * b); ++x, ++all) {
+                            float p[4];
+                            const float e = pixel(x, y, p);
+                            if (const float w = keep(p, e, c); w > 0) {
+                                good.add(ci, p, w);
+                                sum += w;
+                            }
+                        }
+                    good.n[ci] = sum / all;
+                }
+            }
+        });
+        const bool found = std::any_of(good.wt.begin(), good.wt.end(), [](float v) { return v > 0; });
+        const Cells smooth = found ? good.filled() : around;
+
+        Engine::cancelPoint();
+        std::vector<float> m(N);
+        parallelFor(H, 16, [&](long y0, long y1) {
+            for (int y = (int)y0; y < (int)y1; ++y)
+                for (int x = 0; x < W; ++x) {
+                    const size_t i = (size_t)y * W + x;
+                    float p[4], c[3];
+                    const float e = pixel(x, y, p);
+                    smooth.sample((x + 0.5f) / b - 0.5f, (y + 0.5f) / b - 0.5f, c);
+                    m[i] = keep(p, e, c);
+                    for (int k = 0; k < 3; ++k) res[k * N + i] = c[k];
+                }
+        });
+        growShrink(m, W, H, -(int)std::lround(params.num("erode", f, 2) * sc));
+        parallelFor(H, 16, [&](long y0, long y1) {
+            for (int y = (int)y0; y < (int)y1; ++y)
+                for (int x = 0; x < W; ++x) {
+                    const size_t i = (size_t)y * W + x;
+                    if (m[i] > 0) {
+                        float p[4];
+                        si.read(src->px(D.x1 + x, D.y1 + y), p);
+                        for (int k = 0; k < 3; ++k) res[k * N + i] += (p[k] - res[k * N + i]) * m[i];
+                    }
+                    res[3 * N + i] = m[i];
+                }
+        });
+        return res;
     }
 
     // Planes r, g, b, mask of the clean plate over D.
@@ -558,6 +913,8 @@ private:
                 m[i] = clamp01((dom - thr) / thr);
             }
         });
+        if (const std::vector<float> core = namedMatte(a, this, 1, "core", D); !core.empty())
+            for (size_t i = 0; i < N; ++i) m[i] *= 1 - clamp01(core[i]);
         growShrink(m, W, H, -(int)std::lround(params.num("erode", f, 2) * sc));
         // Push: pyramid of weighted colour sums and weights.
         struct Level {

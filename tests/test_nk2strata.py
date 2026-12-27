@@ -843,10 +843,13 @@ class KeyerImport(unittest.TestCase):
         ky = n["Keyer1"]
         self.assertEqual(ky["params"]["operation"], "greenscreen keyer")
         self.assertEqual(ky["params"]["range"], [0.1, 0.2, 1, 1])
-        _, _, n2 = convert("Constant { inputs 0 name P }\nIBKColourV3 { screen_type blue erode 3 name C }\n"
+        _, _, n2 = convert("Constant { inputs 0 name P }\nIBKColourV3 { screen_type blue Size 20 darks {0 0 -0.02} erode 3 name C }\n"
                            "IBKGimmeV3 { inputs 2 screen_type blue name G }\n")
         self.assertEqual(n2["C"]["type"], "PlateExtend")
         self.assertEqual(n2["C"]["params"]["screen_type"], "blue")
+        self.assertEqual(n2["C"]["params"]["method"], "adaptive")
+        self.assertEqual((n2["C"]["params"]["size"], n2["C"]["params"]["erode"]), (20, 3))
+        self.assertEqual(n2["C"]["params"]["darks"][:3], [0, 0, -0.02])
         self.assertEqual(n2["G"]["type"], "EdgeKey")
 
 

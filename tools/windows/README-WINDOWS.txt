@@ -776,7 +776,11 @@ THE EDITOR
                   between). Inputs: source, garbage matte, core matte.
     PlateExtend ->  PlateExtend builds a clean plate of the screen from the
     EdgeKey      plate; connect it to EdgeKey's c input for an even key on
-                  an unevenly lit screen.
+                  an unevenly lit screen, with hair and motion blur kept.
+                  Grainy footage: denoise it, feed that to PlateExtend and
+                  to EdgeKey's key input, and the original to fg. If skin
+                  or hair goes see-through, change red weight and
+                  blue/green weight, or raise the core with a core matte.
     ChromaKeyer   key by chroma distance from a picked screen colour.
     Keyer         the classic Keyer: luminance / channel / saturation / greenscreen
                   value through the A B C D range.
