@@ -9,6 +9,7 @@
 #include "../core/Parallel.h"
 #include <optional>
 #include "../gpu/Gpu.h"
+#include "Masked.h"
 #include "NodeUtils.h"
 
 namespace strata {
@@ -717,7 +718,7 @@ void registerFilterNodes() {
     auto& r = NodeRegistry::instance();
     r.add("Blur", [] { return std::make_unique<BlurNode>(); });
     r.add("Sharpen", [] { return std::make_unique<SharpenNode>(); });
-    r.add("Dilate", [] { return std::make_unique<DilateNode>(); });
+    r.add("Dilate", [] { return masked<DilateNode>("Dilate"); });
     r.add("Erode", [] { return std::make_unique<ErodeNode>(); });
     r.add("EdgeBlur", [] { return std::make_unique<EdgeBlurNode>(); });
 }

@@ -9,6 +9,7 @@
 // default, "") means the project's working space.
 #include <cmath>
 
+#include "Masked.h"
 #include "../color/Color.h"
 #include "../core/Comp.h"
 #include "../core/Engine.h"
@@ -147,14 +148,14 @@ public:
 }  // namespace
 
 void registerColorMgmtNodes() {
-    NodeRegistry::instance().add("OCIOLogConvert", [] { return std::make_unique<OCIOLogConvertNode>(); });
-    NodeRegistry::instance().add("Log2Lin", [] { return std::make_unique<Log2LinNode>(); });
+    NodeRegistry::instance().add("OCIOLogConvert", [] { return masked<OCIOLogConvertNode>("OCIOLogConvert"); });
+    NodeRegistry::instance().add("Log2Lin", [] { return masked<Log2LinNode>("Log2Lin"); });
     auto& r = NodeRegistry::instance();
-    r.add("OCIOColorSpace", [] { return std::make_unique<OCIOColorSpaceNode>(); });
-    r.add("OCIODisplay", [] { return std::make_unique<OCIODisplayNode>(); });
-    r.add("OCIOLookTransform", [] { return std::make_unique<OCIOLookNode>(); });
-    r.add("OCIOFileTransform", [] { return std::make_unique<OCIOFileNode>(); });
-    r.add("OCIOCDLTransform", [] { return std::make_unique<OCIOCDLNode>(); });
+    r.add("OCIOColorSpace", [] { return masked<OCIOColorSpaceNode>("OCIOColorSpace"); });
+    r.add("OCIODisplay", [] { return masked<OCIODisplayNode>("OCIODisplay"); });
+    r.add("OCIOLookTransform", [] { return masked<OCIOLookNode>("OCIOLookTransform"); });
+    r.add("OCIOFileTransform", [] { return masked<OCIOFileNode>("OCIOFileTransform"); });
+    r.add("OCIOCDLTransform", [] { return masked<OCIOCDLNode>("OCIOCDLTransform"); });
 }
 
 }  // namespace strata

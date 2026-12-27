@@ -45,7 +45,7 @@ struct ViewResult {
     ImagePtr imageB;  // the A/B compare node's image (same region / scale), when comparing
     // From the playback cache: the same pixels as `image`, as stored (half floats). The viewer
     // uploads these directly instead of copying the float image (#96).
-    std::shared_ptr<const HalfImage> half;
+    std::shared_ptr<const HalfImage> half, halfB;
     std::string nodeB;
     double scale = 1; // render scale of `image`
     Format format;    // full-resolution format
@@ -63,6 +63,7 @@ struct ViewResult {
     // viewer uploads `half` directly. Set while `image` holds the right bounds and channels but not
     // yet these pixels; pixels() fills it on first use (shared by every copy of this result).
     std::shared_ptr<std::atomic<bool>> pixelsStale;
+    std::shared_ptr<std::atomic<bool>> pixelsStaleB;  // the same for `imageB` (pixelsB)
 };
 
 // The result's float pixels, converted from the half-float frame first if playback skipped that.
@@ -70,6 +71,12 @@ inline const Image& pixels(const ViewResult& r) {
     if (r.pixelsStale && r.pixelsStale->exchange(false) && r.half && r.image)
         r.half->unpackInto(const_cast<Image&>(*r.image));
     return *r.image;
+}
+
+inline const Image& pixelsB(const ViewResult& r) {
+    if (r.pixelsStaleB && r.pixelsStaleB->exchange(false) && r.halfB && r.imageB)
+        r.halfB->unpackInto(const_cast<Image&>(*r.imageB));
+    return *r.imageB;
 }
 
 // One value of the result at (x, y) in its own (render-scale) pixels: from the half-float frame

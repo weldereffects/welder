@@ -3357,6 +3357,16 @@ void drawNodeGraph(App& app, UiState& ui) {
                 ImVec2 tp = S(pos(target)), ts = size(target);
                 dl->AddRect(tp, ImVec2(tp.x + ts.x * g.zoom, tp.y + ts.y * g.zoom), theme().accent, 2.0f, 0, 2.0f);
             }
+            // which input the pipe goes into, beside its loose end (#245)
+            const std::string pipeName = g.drag == GraphState::Drag::FromInput ? n->inputName(g.dragInput)
+                                         : target && snapInput >= 0            ? target->inputName(snapInput)
+                                                                               : std::string();
+            if (!pipeName.empty()) {
+                const ImVec2 ts = ImGui::CalcTextSize(pipeName.c_str());
+                const ImVec2 at(io.MousePos.x + 14, io.MousePos.y - ts.y - 6);
+                dl->AddRectFilled(ImVec2(at.x - 5, at.y - 2), ImVec2(at.x + ts.x + 5, at.y + ts.y + 2), IM_COL32(20, 20, 22, 225), 4);
+                dl->AddText(at, theme().accent, pipeName.c_str());
+            }
             const float movedPx = std::hypot(io.MousePos.x - g.dragStartScreen.x, io.MousePos.y - g.dragStartScreen.y);
             if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
                 std::string nn = n->name, tn = target && target != n ? target->name : "";

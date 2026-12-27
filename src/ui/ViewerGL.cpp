@@ -91,7 +91,8 @@ void* keepParams(const DisplayParams& d) {
 struct Program {
     GLuint prog = 0;
     bool failed = false;
-    GLint uProj = -1, uTex = -1, uGain = -1, uGamma = -1, uSat = -1, uChannel = -1, uMatte = -1, uRaw = -1, uPaint = -1, uPaintRGB = -1, uPaintFx = -1, uPaintXfU = -1, uPaintXfV = -1, uPaintSrc = -1, uSourceTex = -1;
+    GLint uProj = -1, uTex = -1, uGain = -1, uGamma = -1, uSat = -1, uChannel = -1, uMatte = -1, uRaw = -1, uPaint = -1, uPaintRGB = -1, uPaintFx = -1, uPaintXfU = -1, uPaintXfV = -1, uPaintSrc = -1, uSourceTex = -1,
+          uCompare = -1, uCompareTex = -1, uWipe = -1, uWipeMix = -1;
     std::vector<std::pair<GLuint, GLenum>> luts;  // texture, target (units 1..n)
     std::vector<GLint> lutSamplers;
 };
@@ -133,6 +134,11 @@ uniform vec3 PaintXfU;  // clone: the source's uv from the destination's, (u, v,
 uniform vec3 PaintXfV;
 uniform int PaintSrc;          // clone / reveal: 1 takes the source from SourceTex (bg, bg1, another frame)
 uniform sampler2D SourceTex;
+uniform int Compare;  // A/B: 1 wipe, 2 over, 3 under, 4 minus, 5 difference
+uniform sampler2D CompareTex;
+uniform vec3 Wipe;    // B where Wipe . (px, py, 1) > 0
+uniform float WipeMix;
+bool Zoomed = true;   // a texel covers a screen pixel or more
 out vec4 Out_Color;
 )";
 const char* kSrgbDisplay = R"(
@@ -144,8 +150,34 @@ vec4 OCIODisplay(vec4 c) {
 }
 )";
 const char* kFSMain = R"(
+// A and B at one texel, combined
+vec4 compared(ivec2 p, ivec2 last) {
+    p = clamp(p, ivec2(0), last);
+    vec4 a = texelFetch(Texture, p, 0), b = texelFetch(CompareTex, p, 0);
+    if (Compare == 1) return dot(Wipe, vec3(vec2(p) + 0.5, 1.0)) > 0.0 ? mix(a, b, WipeMix) : a;
+    if (Compare == 2) return a + b * (1.0 - a.a);
+    if (Compare == 3) return b + a * (1.0 - b.a);
+    if (Compare == 4) return vec4(a.rgb - b.rgb, a.a);
+    return vec4(abs(a.rgb - b.rgb), 1.0);
+}
+// The picture shown: the texture, or A and B compared. Combined texel by texel and filtered after,
+// as the texture itself would be (nearest zoomed in, linear zoomed out): a difference of two
+// filtered pictures would hide fine detail.
+vec4 picture(vec2 uv) {
+    if (Compare == 0) return texture(Texture, uv);
+    ivec2 size = textureSize(Texture, 0), last = size - 1;
+    vec2 p = uv * vec2(size);
+    if (Zoomed) return compared(ivec2(floor(p)), last);
+    p -= 0.5;
+    vec2 f = fract(p);
+    ivec2 i = ivec2(floor(p));
+    return mix(mix(compared(i, last), compared(i + ivec2(1, 0), last), f.x),
+               mix(compared(i + ivec2(0, 1), last), compared(i + ivec2(1, 1), last), f.x), f.y);
+}
 void main() {
-    vec4 c = texture(Texture, Frag_UV);
+    vec2 step1 = fwidth(Frag_UV) * vec2(textureSize(Texture, 0));  // texels a screen pixel
+    Zoomed = max(step1.x, step1.y) <= 1.0;
+    vec4 c = picture(Frag_UV);
     if (Paint == 1) {  // as the render will blend it: linear light, then the display transform (#166)
         c.rgb = PaintRGB * Frag_A + c.rgb * (1.0 - Frag_A);
         c.a = Frag_A + c.a * (1.0 - Frag_A);
@@ -155,7 +187,7 @@ void main() {
         if (any(lessThan(Frag_UV, vec2(0.0))) || any(greaterThan(Frag_UV, vec2(1.0)))) discard;
         vec3 q = vec3(Frag_UV, 1.0);
         vec2 su = vec2(dot(PaintXfU, q), dot(PaintXfV, q));
-        vec4 s = PaintSrc != 0 ? texture(SourceTex, su) : texture(Texture, su);
+        vec4 s = PaintSrc != 0 ? texture(SourceTex, su) : picture(su);
         if (PaintSrc != 0 && (any(lessThan(su, vec2(0.0))) || any(greaterThan(su, vec2(1.0))))) s = vec4(0.0);  // (off its picture: empty, as the render)
         c.rgb = s.rgb * Frag_A + c.rgb * (1.0 - Frag_A);
         c.a = Frag_A + c.a * (1.0 - Frag_A);
@@ -177,7 +209,7 @@ void main() {
             float cnt = 0.0;
             for (int dy = -n; dy <= n; ++dy)
                 for (int dx = -n; dx <= n; ++dx) {
-                    sum += texture(Texture, Frag_UV + vec2(float(dx * st), float(dy * st)) * texel).rgb;
+                    sum += picture(Frag_UV + vec2(float(dx * st), float(dy * st)) * texel).rgb;
                     cnt += 1.0;
                 }
             vec3 bl = sum / cnt;
@@ -291,6 +323,10 @@ Program* program(const std::shared_ptr<const color::GpuShader>& ocio) {
     P.uPaintXfV = pGetUniformLocation(p, "PaintXfV");
     P.uPaintSrc = pGetUniformLocation(p, "PaintSrc");
     P.uSourceTex = pGetUniformLocation(p, "SourceTex");
+    P.uCompare = pGetUniformLocation(p, "Compare");
+    P.uCompareTex = pGetUniformLocation(p, "CompareTex");
+    P.uWipe = pGetUniformLocation(p, "Wipe");
+    P.uWipeMix = pGetUniformLocation(p, "WipeMix");
     if (ocio) {
         GLint prevTex = 0;
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
@@ -346,6 +382,17 @@ void bindDisplayProgram(const ImDrawList*, const ImDrawCmd* cmd) {
         pUniform1i(P->uSourceTex, unit);
         pActiveTexture(kTexture0);
     }
+    const bool comparing = g_params.compare && g_params.compareTex;
+    if (P->uCompare >= 0) pUniform1i(P->uCompare, comparing ? g_params.compare : 0);
+    if (P->uCompareTex >= 0) {  // (on the unit after that)
+        const GLint unit = 2 + (GLint)P->luts.size();
+        pActiveTexture(kTexture0 + (GLenum)unit);
+        glBindTexture(GL_TEXTURE_2D, comparing ? (GLuint)g_params.compareTex : 0);
+        pUniform1i(P->uCompareTex, unit);
+        pActiveTexture(kTexture0);
+    }
+    if (P->uWipe >= 0) pUniform3f(P->uWipe, g_params.wipe[0], g_params.wipe[1], g_params.wipe[2]);
+    if (P->uWipeMix >= 0) pUniform1f(P->uWipeMix, g_params.wipeMix);
     if (g_params.ocio)
         for (auto& u : g_params.ocio->uniforms) {
             GLint loc = pGetUniformLocation(P->prog, u.name.c_str());

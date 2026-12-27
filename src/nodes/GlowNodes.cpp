@@ -22,6 +22,7 @@
 #include <mutex>
 
 #include "Keyer.h"
+#include "Masked.h"
 #include "NodeUtils.h"
 
 namespace strata {
@@ -136,13 +137,10 @@ private:
         if (D.empty() || in.empty()) return glow;
         // the highlights: a luminance key (times the mask), premultiplied, scaled so the levels sum to `intensity`
         ImagePtr src = a.fetch(input(0), in);
-        ImagePtr mask = input(1) ? a.fetch(input(1), in) : nullptr;
-        int mA = -1;
-        if (mask) {  // (alpha, else luminance, else red: resolveMaskChannel's auto)
-            const MaskPlane mp = maskPlane(mask, "auto");
-            mask = mp.img;
-            mA = mp.ch;
-        }
+        const MaskPlane mp = nodeMatte(a, this, 1, maskSetting(this), in);
+        const ImagePtr mask = mp.img;
+        const int mA = mp.ch;
+        const bool mInv = params.flag("invert_mask", false);
         const double fo = std::max(params.num("falloff", f, 0.75) / 2 + 0.5, 0.0001);
         double norm = 0;
         for (int k = 1; k <= kLevels; ++k) norm += std::pow(fo, k);
@@ -157,7 +155,7 @@ private:
             for (int x = in.x1; x < in.x2; ++x, p += src->nch(), o += 3) {
                 const float px[4] = {sR >= 0 ? p[sR] : 0, sG >= 0 ? p[sG] : 0, sB >= 0 ? p[sB] : 0, sA >= 0 ? p[sA] : 1};
                 float k = keyRange(keyer::measure("luminance key", px), range);
-                if (mask) k *= mA >= 0 ? mask->at(x, y, mA) : 0.0f;
+                if (mask) k *= mInv ? 1.0f - mask->at(x, y, mA) : mask->at(x, y, mA);
                 float c[3] = {px[0] * k * gain, px[1] * k * gain, px[2] * k * gain};
                 const float l = luma(c[0], c[1], c[2]);
                 for (int q = 0; q < 3; ++q) o[q] = l + (c[q] - l) * sat;
@@ -243,20 +241,17 @@ public:
         if (A) out.copyFrom(*A);
         const int oc[4] = {out.ch("R"), out.ch("G"), out.ch("B"), out.ch("A")};
         const std::string view = params.str("output", "output");
-        ImagePtr mask = (view == "output" && input(2)) ? a.fetch(input(2), a.region) : nullptr;
-        int mA = -1;
-        if (mask) {  // (alpha, else luminance, else red: resolveMaskChannel's auto)
-            const MaskPlane mp = maskPlane(mask, "auto");
-            mask = mp.img;
-            mA = mp.ch;
-        }
+        const MaskPlane mp = view == "output" ? nodeMatte(a, this, 2, maskSetting(this), a.region) : MaskPlane{};
+        const ImagePtr mask = mp.img;
+        const int mA = mp.ch;
+        const bool mInv = params.flag("invert_mask", false);
         const int n = out.nch();
         for (int y = a.region.y1; y < a.region.y2 && (Engine::cancelPoint(), true); ++y) {
             float* o = out.row(y);
             for (int x = a.region.x1; x < a.region.x2; ++x, o += n) {
                 float r[4] = {0, 0, 0, 0};
                 if (res->bounds.contains(x, y)) std::copy_n(res->px(x, y), 4, r);
-                const float m = mask ? (mA >= 0 ? mask->at(x, y, mA) : 0.0f) : 1.0f;
+                const float m = !mask ? 1.0f : mInv ? 1.0f - mask->at(x, y, mA) : mask->at(x, y, mA);
                 for (int c = 0; c < 4; ++c)
                     if (oc[c] >= 0) o[oc[c]] = view == "output" ? o[oc[c]] + (r[c] - o[oc[c]]) * m : r[c];
             }
@@ -351,7 +346,7 @@ private:
 }  // namespace
 
 void registerGlowNodes() {
-    NodeRegistry::instance().add("ExpoGlow", [] { return std::make_unique<ExpoGlowNode>(); });
+    NodeRegistry::instance().add("ExpoGlow", [] { return masked<ExpoGlowNode>("ExpoGlow"); });
     NodeRegistry::instance().add("Welder", [] { return std::make_unique<WelderNode>(); });
 }
 

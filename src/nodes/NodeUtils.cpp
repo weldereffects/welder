@@ -134,12 +134,61 @@ MaskPlane maskPlane(const ImagePtr& m, const std::string& setting, bool allowGpu
     return p;
 }
 
+MaskPlane nodeMatte(const RenderArgs& a, Node* self, int matteInput, const std::string& setting, const Box& R) {
+    const RenderArgs plain{a.engine, a.frame, a.region};  // (the channels by their real names)
+    if (matteFromStream(setting)) {
+        Node* in = self->input((size_t)self->mainInput());
+        return in ? maskPlane(plain.fetch(in, R), setting.substr(3)) : MaskPlane{std::make_shared<Image>(R, ChannelSet{}), -1};
+    }
+    Node* mk = matteInput >= 0 ? self->input((size_t)matteInput) : nullptr;
+    return mk ? maskPlane(plain.fetch(mk, R), setting) : MaskPlane{};
+}
+
+EdgeMatte EdgeMatte::of(const RenderArgs& a, Node* self, int matteInput, const Box& R) {
+    const std::string setting = self->params.str("matte_channel", "A");
+    EdgeMatte m;
+    m.invert = self->params.flag("matte_invert", false);
+    if (matteFromStream(setting)) {
+        const MaskPlane p = nodeMatte(a, self, matteInput, setting, R);
+        m.img = p.img, m.ch = p.ch;
+    } else if (Node* in = self->input((size_t)matteInput)) {
+        m.img = a.fetch(in, R);
+        m.ch = m.img->ch(resolveChannelName(setting));
+    } else {
+        m.img = a.fetch(self->input(0), R);
+        m.ch = m.img->ch(self->type == "EdgeClean" ? "A" : resolveChannelName(setting));
+    }
+    return m;
+}
+
+std::vector<float> namedMatte(const RenderArgs& a, Node* self, int matteInput, const std::string& name, const Box& R) {
+    const std::string setting = self->params.str(name + "_channel", "auto");
+    std::vector<float> m;
+    MaskPlane mp;
+    if (setting == "auto" || setting.empty()) {
+        Node* in = matteInput >= 0 ? self->input((size_t)matteInput) : nullptr;
+        if (!in) return m;
+        mp.img = a.fetch(in, R);
+        mp.ch = mp.img->ch("A") >= 0 ? mp.img->ch("A") : mp.img->ch("R");
+    } else {
+        mp = nodeMatte(a, self, matteInput, setting, R);
+        if (!mp.img) return m;
+    }
+    const bool inv = self->params.flag(name + "_invert", false);
+    m.assign((size_t)R.area(), 0.0f);
+    size_t i = 0;
+    for (int y = R.y1; y < R.y2; ++y)
+        for (int x = R.x1; x < R.x2; ++x, ++i) {
+            const float v = std::clamp(mp.img->at(x, y, mp.ch), 0.0f, 1.0f);
+            m[i] = inv ? 1.0f - v : v;
+        }
+    return m;
+}
+
 MaskMix MaskMix::setup(RenderArgs& a, Node* self, int maskInput) {
     MaskMix m;
     m.mix = std::clamp(self->params.num("mix", a.frame, 1.0), 0.0, 1.0);
-    Node* mk = maskInput >= 0 ? self->input(maskInput) : nullptr;
-    if (mk) {
-        MaskPlane mp = maskPlane(a.fetch(mk, a.region), maskSetting(self));
+    if (MaskPlane mp = nodeMatte(a, self, maskInput, maskSetting(self), a.region); mp.img) {
         m.mask = mp.img;
         m.maskCh = mp.ch;
         m.invert = self->params.flag("invert_mask", false);

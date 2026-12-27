@@ -53,6 +53,12 @@ struct MaskPlane {
     int ch = -1;
 };
 MaskPlane maskPlane(const ImagePtr& m, const std::string& setting, bool allowGpu = true);
+// A matte's channel can also come from the picture going through the node instead of from a mask
+// input: the setting "in:mask.a" is channel mask.a (or "in:luminance", ...) of the main input (#245).
+inline bool matteFromStream(const std::string& setting) { return setting.rfind("in:", 0) == 0; }
+// The matte over R by its setting: from the main input's channels, else from input `matteInput`. No
+// image when there is neither.
+MaskPlane nodeMatte(const RenderArgs& a, Node* self, int matteInput, const std::string& setting, const Box& R);
 // The mask knob's value on a node ("auto" when unset).
 inline std::string maskSetting(const Node* n) { return n->params.str("mask_channel", "auto"); }
 
@@ -135,28 +141,28 @@ bool updateReadRange(Node* n);
 std::optional<std::pair<double, double>> nodeFrameRange(Node* n);
 
 
-// A keyer's garbage and core (holdout) mattes (#164): each input's alpha (else its red) over a region.
-// apply(): the core forces the matte to 1, the garbage takes it to 0 (garbage wins).
+// The matte an edge node works from (matte_channel, matte_invert): the matte input's channel, a channel of
+// the main input ("in:..."), or with neither the main input's alpha. ch -1: no such channel.
+struct EdgeMatte {
+    ImagePtr img;
+    int ch = -1;
+    bool invert = false;
+    static EdgeMatte of(const RenderArgs& a, Node* self, int matteInput, const Box& R);
+    float at(int x, int y) const { return invert ? 1.0f - img->at(x, y, ch) : img->at(x, y, ch); }
+};
+
+// One of a node's named mattes ("garbage", "core", "holdout") over R, 0..1: knobs <name>_channel ("auto":
+// the input's alpha, else its red; a channel; "in:<channel>": the main input's own) and <name>_invert.
+// Empty when there is no such matte.
+std::vector<float> namedMatte(const RenderArgs& a, Node* self, int matteInput, const std::string& name, const Box& R);
+
+// A keyer's garbage and core (holdout) mattes (#164) over a region. apply(): the core forces the matte
+// to 1, the garbage takes it to 0 (garbage wins).
 struct HoldMattes {
     std::vector<float> g, c;
     Box R;
-    static HoldMattes of(RenderArgs& a, Node* garbage, Node* core, const Box& R) {
-        HoldMattes h;
-        h.R = R;
-        auto load = [&](Node* in, std::vector<float>& m) {
-            if (!in) return;
-            ImagePtr img = a.fetch(in, R);
-            int ia = img->ch("A");
-            if (ia < 0) ia = img->ch("R");
-            m.assign((size_t)R.width() * R.height(), 0.0f);
-            if (ia < 0) return;
-            for (int y = R.y1; y < R.y2; ++y)
-                for (int x = R.x1; x < R.x2; ++x)
-                    if (img->bounds.contains(x, y)) m[(size_t)(y - R.y1) * R.width() + (x - R.x1)] = img->at(x, y, ia);
-        };
-        load(garbage, h.g);
-        load(core, h.c);
-        return h;
+    static HoldMattes of(const RenderArgs& a, Node* self, int garbage, int core, const Box& R) {
+        return {namedMatte(a, self, garbage, "garbage", R), namedMatte(a, self, core, "core", R), R};
     }
     bool any() const { return !g.empty() || !c.empty(); }
     float apply(float al, int x, int y) const {

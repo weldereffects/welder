@@ -14,6 +14,11 @@
 #include <string>
 #include <vector>
 
+#ifdef __linux__
+#include <csignal>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 #include "core/Comp.h"
 #include "core/Schema.h"
 #include "core/FrameList.h"
@@ -58,6 +63,7 @@
 #include <Alembic/AbcCoreOgawa/All.h>
 #include <Alembic/AbcGeom/All.h>
 #include "nodes/Geo.h"
+#include "nodes/Masked.h"
 #include "nodes/Scene3D.h"
 #include "nodes/VanishCam.h"
 #include "nodes/ai_tracker/AITrackerNode.h"
@@ -212,6 +218,25 @@ public:
     }
 };
 
+// MovingScene with a layer that is a copy of its RGBA, and a matte: mask.a is 1 on the left half.
+class LayeredScene : public MovingScene {
+public:
+    ChannelSet channels(Engine&, double) override {
+        return {"R", "G", "B", "A", "depth.Z", "diffuse.red", "diffuse.green", "diffuse.blue", "diffuse.alpha", "mask.a"};
+    }
+    void render(RenderArgs& a, Image& out) override {
+        Image m(out.bounds, {"R", "G", "B", "A", "depth.Z"});
+        MovingScene::render(a, m);
+        for (int y = out.bounds.y1; y < out.bounds.y2; ++y)
+            for (int x = out.bounds.x1; x < out.bounds.x2; ++x) {
+                float* p = out.px(x, y);
+                std::copy_n(m.px(x, y), 5, p);
+                std::copy_n(m.px(x, y), 4, p + 5);
+                p[9] = x < comp->format.width / 2 ? 1.0f : 0.0f;
+            }
+    }
+};
+
 namespace strata {
 int scanlineTexturesBuilt();
 json slateTexts(Node* n);
@@ -284,10 +309,167 @@ int main(int argc, char** argv) {
     NodeRegistry::instance().add("TestPattern", [] { return std::make_unique<TestPattern>(); });
     NodeRegistry::instance().add("MovingScene", [] { return std::make_unique<MovingScene>(); });
     NodeRegistry::instance().add("HairScreen", [] { return std::make_unique<HairScreen>(); });
+    NodeRegistry::instance().add("LayeredScene", [] { return std::make_unique<LayeredScene>(); });
     NodeRegistry::instance().add("WholeFrame", [] { return std::make_unique<WholeFrame>(); });
     NodeRegistry::instance().add("TestTexture", [] { return std::make_unique<synth::TestTexture>(); });
     auto tmp = std::filesystem::temp_directory_path() / "welder_tests";
     std::filesystem::create_directories(tmp);
+
+    test("Common channels and mask on every node that has them (#245)", [] {
+        // a few whose defaults change nothing
+        const std::map<std::string, json> tweak = {
+            {"CameraShake", {{"amplitude", 6}}}, {"Dilate", {{"size", 2}}}, {"Twirl", {{"radius", 40}, {"angle", 90}}},
+            {"HueShift", {{"hue_rotation", 90}}}, {"Kaleidoscope", {{"segments", 5}}}, {"Repeat", {{"rows", 2}}}, {"ChromaticAberration", {{"amount", 3}}}};
+        int masked = 0, layered = 0, acting = 0;
+        std::vector<std::string> idle;
+        for (auto& type : NodeRegistry::instance().types()) {
+            const int f = maskedFlags(type);
+            if (!f) continue;
+            const strata::ui::NodeDef* def = strata::ui::nodeDef(type);
+            CHECK(def != nullptr);
+            if (!def) continue;
+            auto knob = [&](const char* k) { return std::any_of(def->knobs.begin(), def->knobs.end(), [&](auto& d) { return d.name == k; }); };
+            const json base = tweak.count(type) ? tweak.at(type) : json::object();
+            auto with = [&](json extra) {
+                json p = base;
+                p.update(extra);
+                return p;
+            };
+            json nodes = {{{"name", "S"}, {"type", "LayeredScene"}},
+                          {{"name", "Map"}, {"type", "LayeredScene"}},
+                          {{"name", "N"}, {"type", type}, {"inputs", {"S", "Map"}}, {"params", base}},
+                          {{"name", "Nm"}, {"type", type}, {"inputs", {"S", "Map"}}, {"params", with({{"mask_channel", "in:mask.a"}})}},
+                          {{"name", "Nl"}, {"type", type}, {"inputs", {"S", "Map"}}, {"params", with({{"channels", "diffuse"}})}},
+                          {{"name", "Na"}, {"type", type}, {"inputs", {"S", "Map"}}, {"params", with({{"channels", "alpha"}})}}};
+            {
+                // (a second input only where the node has one of its own)
+                auto n = NodeRegistry::instance().create(type);
+                CHECK(n->inputLabel(n->maxInputs() - 1) == "mask");
+                if (n->maxInputs() < 3 || type == "Defocus" || type == "LightWrap") {
+                    for (auto& j : nodes)
+                        if (j.contains("inputs")) j["inputs"] = json::array({"S"});
+                    if (type == "LightWrap")
+                        for (auto& j : nodes)
+                            if (j.contains("inputs")) j["inputs"] = json::array({"S", "Map"});
+                }
+            }
+            auto c = comp(nodes, 96, 64);
+            ImagePtr S, N;
+            try {
+                S = render(*c, "S", 3);
+                N = render(*c, "N", 3);
+            } catch (const std::exception& e) {
+                std::printf("  (%s not rendered: %s)\n", type.c_str(), e.what());
+                continue;
+            }
+            const char* rgba[4] = {"R", "G", "B", "A"};
+            const char* diff[4] = {"diffuse.red", "diffuse.green", "diffuse.blue", "diffuse.alpha"};
+            // the largest difference between channel ca of a and cb of b where x is in x0..x1
+            auto worst = [&](const ImagePtr& a, const std::string& ca, const ImagePtr& b, const std::string& cb, int x0, int x1) {
+                double w = 0;
+                for (int y = 0; y < 64; ++y)
+                    for (int x = x0; x < x1; ++x) w = std::max(w, (double)std::fabs(px(a, x, y, ca) - px(b, x, y, cb)));
+                return w;
+            };
+            double act = 0;
+            for (auto* ch : rgba) act = std::max(act, worst(N, ch, S, ch, 0, 96));
+            if (act > 1e-4) ++acting;
+            else idle.push_back(type);
+            auto expect = [&](double w, double eps, const char* what) {
+                CHECK(w <= eps);
+                if (w > eps) std::printf("  %s: %s off by %g\n", type.c_str(), what, w);
+            };
+            if (f & kMaskedMask) {
+                ++masked;
+                CHECK(knob("mask_channel") && knob("invert_mask") && knob("mix"));
+                ImagePtr M = render(*c, "Nm", 3);
+                for (auto* ch : rgba) {
+                    expect(worst(M, ch, N, ch, 0, 48), 1e-5, "inside the mask");
+                    expect(worst(M, ch, S, ch, 48, 96), 1e-5, "outside the mask");
+                }
+            }
+            if (f & kMaskedChannels) {
+                ++layered;
+                CHECK(knob("channels"));
+                ImagePtr L = render(*c, "Nl", 3), A = render(*c, "Na", 3);
+                for (int k = 0; k < 4; ++k) {
+                    expect(worst(L, diff[k], N, rgba[k], 0, 96), 2e-4, "the chosen layer");
+                    expect(worst(L, rgba[k], S, rgba[k], 0, 96), 0, "rgba with a layer chosen");
+                    expect(worst(L, "mask.a", S, "mask.a", 0, 96), 0, "another layer");
+                    if (k < 3) expect(worst(A, rgba[k], S, rgba[k], 0, 96), 0, "rgb with alpha chosen");
+                }
+                expect(worst(A, "A", N, "A", 0, 96), 1e-5, "the chosen alpha");
+            }
+        }
+        std::printf("  %d with the mask, %d with channels, %d change this picture by default; not:", masked, layered, acting);
+        for (auto& t : idle) std::printf(" %s", t.c_str());
+        std::printf("\n");
+        CHECK(masked > 55);
+        CHECK(layered > 90);
+    });
+
+    test("Keyers: garbage and core mattes from a channel, inverted or not (#245)", [] {
+        for (const char* type : {"ScreenKeyer", "EdgeKey", "ChromaKeyer", "Keyer", "HueKeyer"}) {
+            if (!NodeRegistry::instance().create(type)) {
+                std::printf("  no %s\n", type);
+                CHECK(false);
+                continue;
+            }
+            auto node = [&](const char* name, json p) { return json{{"name", name}, {"type", type}, {"inputs", {"S"}}, {"params", p}}; };
+            auto c = comp({{{"name", "S"}, {"type", "LayeredScene"}},
+                           node("Plain", json::object()),
+                           node("G", {{"garbage_channel", "in:mask.a"}}),
+                           node("Gi", {{"garbage_channel", "in:mask.a"}, {"garbage_invert", true}}),
+                           node("C", {{"core_channel", "in:mask.a"}})}, 96, 64);
+            ImagePtr p = render(*c, "Plain", 3), g = render(*c, "G", 3), gi = render(*c, "Gi", 3), k = render(*c, "C", 3);
+            double bad = 0;
+            for (int y = 0; y < 64; y += 3)
+                for (int x = 0; x < 96; ++x) {
+                    const bool in = x < 48;  // where mask.a is 1
+                    const float a = px(p, x, y, "A");
+                    bad = std::max<double>(bad, std::fabs(px(g, x, y, "A") - (in ? 0 : a)));
+                    bad = std::max<double>(bad, std::fabs(px(gi, x, y, "A") - (in ? a : 0)));
+                    bad = std::max<double>(bad, std::fabs(px(k, x, y, "A") - (in ? std::max(a, 1.0f) : a)));
+                }
+            CHECK(bad < 1e-5);
+            if (bad >= 1e-5) std::printf("  %s off by %g\n", type, bad);
+        }
+    });
+
+    test("Common mask: a connected mask, its channel, inverted, with mix (#245)", [] {
+        // HueShift had a mask of its own, Vignette got the common one
+        for (const std::string type : {"HueShift", "Vignette"}) {
+            auto node = [&](const char* name, json p) {
+                p["hue_rotation"] = 120;
+                return json{{"name", name}, {"type", type}, {"inputs", {"S", "M"}}, {"params", p}};
+            };
+            json plain = node("N", json::object());
+            plain["inputs"] = {"S"};
+            auto c = comp({{{"name", "S"}, {"type", "LayeredScene"}},
+                           {{"name", "M"}, {"type", "Constant"}, {"params", {{"color", {0.25, 0, 0, 1}}}}},
+                           plain, node("Auto", json::object()), node("Red", {{"mask_channel", "red"}}),
+                           node("Inv", {{"mask_channel", "red"}, {"invert_mask", true}, {"mix", 0.5}})}, 96, 64);
+            CHECK(maskedInput(type) == (type == "Vignette" ? 1 : -1));
+            ImagePtr s = render(*c, "S", 3), n = render(*c, "N", 3), a = render(*c, "Auto", 3), r = render(*c, "Red", 3), i = render(*c, "Inv", 3);
+            double bad = 0;
+            for (int y = 0; y < 64; y += 5)
+                for (int x = 0; x < 96; x += 3)
+                    for (const char* ch : {"R", "G", "B"}) {
+                        const float S = px(s, x, y, ch), N = px(n, x, y, ch);
+                        bad = std::max<double>(bad, std::fabs(px(a, x, y, ch) - N));
+                        bad = std::max<double>(bad, std::fabs(px(r, x, y, ch) - (S + (N - S) * 0.25f)));
+                        bad = std::max<double>(bad, std::fabs(px(i, x, y, ch) - (S + (N - S) * 0.375f)));
+                    }
+            CHECK(bad < 1e-3);
+            if (bad >= 1e-3) std::printf("  %s off by %g\n", type.c_str(), bad);
+        }
+    });
+
+    test("Layer names the channel menus use themselves get _layer (#241)", [] {
+        using layerroute::usableName;
+        CHECK(usableName("alpha") == "alpha_layer" && usableName("RGB") == "RGB_layer" && usableName("z") == "z_layer");
+        CHECK(usableName("diffuse") == "diffuse" && usableName("depth") == "depth" && usableName("rgba") == "rgba");
+    });
 
     test("GPU router: gpu-bench puts back what the router had learnt (#225)", [] {
         const auto before = gpu::routeSummary();
@@ -2725,6 +2907,80 @@ int main(int argc, char** argv) {
         CHECK(g->params.num("width", 0, 0) == 1280 && g->params.num("height", 0, 0) == 720);
     });
 
+    test("ImageGen: Match Input keeps a 4K input within what the models can take (#235)", [] {
+        using imagegen::matchSize;
+        CHECK(matchSize(1920, 1080) == std::make_pair(1920, 1088));
+        CHECK(matchSize(2048, 1152) == std::make_pair(2048, 1152));
+        const auto [w, h] = matchSize(3840, 2160);
+        CHECK(w == 2048 && h == 1152);
+        const auto [tw, th] = matchSize(3000, 6000);
+        CHECK(tw * th < imagegen::kMatchArea * 1.02 && std::abs((double)th / tw - 2) < 0.03);
+        CHECK(matchSize(0, 0) == std::make_pair(256, 256));
+    });
+
+#ifdef __linux__
+    test("ML: a worker that ignores a cancel is ended, its job marked cancelled (#235)", [] {
+        namespace fs = std::filesystem;
+        const fs::path root = fs::temp_directory_path() / ("welder_cancel_" + std::to_string(getpid()));
+        fs::create_directories(root / "jobs" / "abc");
+        ml::setHome(root.string());
+        auto put = [](const fs::path& p, const json& j) { std::ofstream(p) << j.dump(); };
+        auto stuck = [&](bool byWelder) {  // a "worker" that never looks at its cancel file
+            const pid_t pid = fork();
+            if (pid == 0) {
+                setpgid(0, 0);
+                execl("/bin/sh", "sh", "-c", "sleep 60; : strata_ml", (char*)nullptr);
+                _exit(127);
+            }
+            for (int i = 0; i < 200; ++i) {  // (until it's the shell, not a copy of this process)
+                std::ifstream f("/proc/" + std::to_string(pid) + "/cmdline");
+                std::string s((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                if (s.find("strata_ml") != std::string::npos) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            const double now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+            put(root / "worker.json", {{"pid", (long long)pid}, {"time", now}, {"job", "abc"}, {"started_by_welder", byWelder}});
+            put(root / "jobs" / "abc" / "job.json", {{"task", "imagegen"}});
+            put(root / "jobs" / "abc" / "status.json", {{"state", "running"}, {"progress", 0.1}, {"message", "starting"}, {"time", now}});
+            fs::remove(root / "jobs" / "abc" / "cancel");
+            return pid;
+        };
+        auto gone = [](pid_t pid) {
+            for (int i = 0; i < 100; ++i) {
+                if (waitpid(pid, nullptr, WNOHANG) == pid) return true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            return false;
+        };
+        ml::setCancelGrace(0.3);
+        pid_t w = stuck(true);
+        ml::cancelJob("abc");
+        ml::poll();
+        CHECK(kill(w, 0) == 0 && ml::jobStatus("abc").state == "running");  // it gets its time first
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        ml::poll();
+        CHECK(gone(w));
+        CHECK(ml::jobStatus("abc").state == "cancelled" && !ml::workerInfo().online);
+        // "stop" does the same
+        w = stuck(true);
+        ml::stopWorker(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        ml::poll();
+        CHECK(gone(w) && ml::jobStatus("abc").state == "cancelled");
+        // one started by hand is left alone
+        w = stuck(false);
+        ml::cancelJob("abc");
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        ml::poll();
+        CHECK(kill(w, 0) == 0);
+        kill(-w, SIGKILL);
+        CHECK(gone(w));
+        ml::setCancelGrace(15);
+        ml::setHome("");
+        fs::remove_all(root);
+    });
+#endif
+
     test("render scale: proxy renders match the full render downsampled", [] {
         auto c = comp(json::array({
             {{"name", "R"}, {"type", "Radial"}, {"params", {{"center", {30, 20}}, {"radius", 14}, {"softness", 0.8}}}},
@@ -3905,6 +4161,8 @@ int main(int argc, char** argv) {
             {{"name", "White"}, {"type", "Constant"}, {"params", {{"color", {1, 1, 1, 1}}}}},
             {{"name", "WK"}, {"type", "SplineWarp"}, {"inputs", {"K", "Black"}}, {"params", {{"shapes", json::array({shape})}}}},
             {{"name", "WW"}, {"type", "SplineWarp"}, {"inputs", {"K", "White"}}, {"params", {{"shapes", json::array({shape})}}}},
+            {{"name", "WKi"}, {"type", "SplineWarp"}, {"inputs", {"K", "Black"}}, {"params", {{"shapes", json::array({shape})}, {"invert_mask", true}}}},
+            {{"name", "WIn"}, {"type", "SplineWarp"}, {"inputs", {"K"}}, {"params", {{"shapes", json::array({shape})}, {"mask_channel", "in:A"}}}},
             {{"name", "W"}, {"type", "SplineWarp"}, {"inputs", {"K"}}, {"params", {{"shapes", json::array({shape})}}}},
         }), 128, 100);
         auto k = render(*c, "WK");
@@ -3912,6 +4170,10 @@ int main(int argc, char** argv) {
         CHECK(px(k, 68, 50, "A") < 0.01f);
         auto ww = render(*c, "WW"), w = render(*c, "W");
         CHECK_NEAR(px(ww, 68, 50, "A"), px(w, 68, 50, "A"), 1e-5);
+        // the mask from a channel of the picture (K's own alpha: 1 inside the box only), and inverted (#245)
+        auto ki = render(*c, "WKi"), in = render(*c, "WIn");
+        CHECK_NEAR(px(ki, 68, 50, "A"), px(w, 68, 50, "A"), 1e-5);
+        CHECK(px(in, 68, 50, "A") < 0.01f);  // (outside the box: not warped)
     });
 
     test("open spline: a width that changes along it has no lumps at the points (#146)", [] {

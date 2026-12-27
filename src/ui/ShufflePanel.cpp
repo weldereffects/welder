@@ -18,6 +18,7 @@
 
 #include "Panels.h"
 #include "PanelKit.h"
+#include "nodes/LayerRoute.h"
 #include "nodes/ShuffleMap.h"
 
 namespace strata::ui {
@@ -363,8 +364,14 @@ void drawShufflePanel(App& app, UiState& ui, Node* n) {
             ImGui::InputText("name", lname, sizeof(lname));
             ImGui::SetNextItemWidth(200.0f * theme().uiScale);
             ImGui::InputText("channels", lchans, sizeof(lchans));
-            if (ImGui::Button("Create") && lname[0]) {
-                std::string l = lname;
+            // what it will really be called, and what that name holds already (#241)
+            std::string clean = layerroute::usableName(layerroute::cleanName(lname));
+            if (clean == "rgba") clean = "rgba_layer";
+            if (!clean.empty() && clean != lname) ImGui::TextDisabled("will be called %s", clean.c_str());
+            if (std::any_of(chB.begin(), chB.end(), [&](const std::string& c) { return layerOf(c) == clean; }))
+                ImGui::TextDisabled("%s is coming in already: this replaces it", clean.c_str());
+            if (ImGui::Button("Create") && !clean.empty()) {
+                std::string l = clean;
                 std::vector<std::string> chs;
                 std::string cur;
                 for (const char* p = lchans;; ++p) {

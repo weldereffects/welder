@@ -1483,11 +1483,16 @@ bool App::takeCached(const std::string& node, double f, uint64_t forGen) {
     // While playing, the viewer uploads the half floats as they are: converting all of a 4.6K frame
     // to floats on every tick (about 230 MB) took ~45 ms of the UI thread's frame (#210). It's done
     // when something reads the pixels (pixels(): the colour picker, scopes, an edge-snapping tool).
-    const bool lazy = playing && compare.empty() && c.image;
+    // The same goes for both sides of an A/B comparison, which the shader puts together (#235).
+    const bool lazy = playing && c.image;
     result_.pixelsStale = lazy ? std::make_shared<std::atomic<bool>>(true) : nullptr;
     if (c.image) result_.image = unpackFrame(*c.image, !lazy);
     if (compare.empty() && !c.compare.empty()) result_.nodeB.clear();  // (A of an A/B frame: the plain view)
-    else if (c.imageB) result_.imageB = unpackFrame(*c.imageB);
+    else if (c.imageB) {
+        result_.halfB = c.imageB;
+        result_.pixelsStaleB = lazy ? std::make_shared<std::atomic<bool>>(true) : nullptr;
+        result_.imageB = unpackFrame(*c.imageB, !lazy);
+    }
     result_.edits = editGen_;  // (servesView: it is what the comp renders now)
     result_.serial = ++resultSerial_;
     shownScale_ = c.scale;  // (finer than asked, when servesView took a full-res frame)

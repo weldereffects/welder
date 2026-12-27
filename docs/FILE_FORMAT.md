@@ -114,8 +114,13 @@ themselves don't change; the Curve Editor's noise menu can bake it into keys.
 Colour knobs are ordered R, G, B, A. Channels on other layers use component 0 of vector knobs.
 
 Most per-pixel nodes also take `mix` and an optional mask input (input 1 for
-colour/filter nodes, input 2 for Merge/Copy) with `mask_channel` (default `auto`: the mask image's alpha, else its luminance (a Y channel, or Rec.709 of R G B), else R, else its first channel; or a channel by name, or `luminance`), `invert_mask` and `fringe` (only the mask's soft edge); colour nodes also take `unpremult` (a channel: divide by it before, multiply after) and `invert_unpremult`
+colour/filter nodes, input 2 for Merge/Copy) with `mask_channel` (default `auto`: the mask image's alpha, else its luminance (a Y channel, or Rec.709 of R G B), else R, else its first channel; or a channel by name, or `luminance`; `in:<channel>` is a channel of the node's own picture, with no mask connected), `invert_mask` and `fringe` (only the mask's soft edge); colour nodes also take `unpremult` (a channel: divide by it before, multiply after) and `invert_unpremult`
 and `invert_mask`.
+
+Most other image nodes take the same mask (as their last input), `mask_channel`, `invert_mask`, `fringe` and
+`mix`, and `channels` (default `all`): the layer or channels the node changes, the rest passing through. A layer
+(`"channels": "diffuse"`) is worked on as if it were the picture's own R G B A. `src/nodes/Masked.h` lists the
+types.
 
 ## Nodes
 
@@ -316,7 +321,9 @@ applies the homography to the input; stabilize applies its inverse.
 | Dilate | `size` (positive grows, negative shrinks), `channels` |
 
 ### Keying
-All keyers write the matte to alpha and pass other channels through.
+All keyers write the matte to alpha and pass other channels through. Those with garbage and
+core mattes take `garbage_channel` / `core_channel` (as `mask_channel`) and `garbage_invert` / `core_invert`.
+EdgeExtend and EdgeClean: `matte_channel` and `matte_invert`.
 
 | Node | Inputs | Params |
 |---|---|---|

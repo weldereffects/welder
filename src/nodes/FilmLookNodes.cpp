@@ -9,6 +9,7 @@
 #include <cmath>
 #include <vector>
 
+#include "Masked.h"
 #include "MoGraph.h"
 
 namespace strata {
@@ -438,11 +439,11 @@ class DustNode : public FxBase {
 
 void registerFilmLookNodes() {
     auto& r = NodeRegistry::instance();
-    r.add("FilmBurn", [] { return std::make_unique<FilmBurnNode>(); });
+    r.add("FilmBurn", [] { return masked<FilmBurnNode>("FilmBurn"); });
     r.add("FilmBurnTransition", [] { return std::make_unique<FilmBurnTransitionNode>(); });
-    r.add("LightLeak", [] { return std::make_unique<LightLeakNode>(); });
+    r.add("LightLeak", [] { return masked<LightLeakNode>("LightLeak"); });
     r.add("LightLeakDissolve", [] { return std::make_unique<LightLeakDissolveNode>(); });
-    r.add("Dust", [] { return std::make_unique<DustNode>(); });
+    r.add("Dust", [] { return masked<DustNode>("Dust"); });
 }
 
 }  // namespace strata

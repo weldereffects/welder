@@ -26,6 +26,7 @@
 
 #include "../core/Comp.h"
 #include "../core/Engine.h"
+#include "Masked.h"
 #include "NodeUtils.h"
 #include "NoiseLib.h"
 #include "Sample.h"
@@ -1178,21 +1179,21 @@ protected:
 
 void registerStylizeNodes() {
     auto& r = NodeRegistry::instance();
-    r.add("Distort", [] { return std::make_unique<DistortNode>(); });
-    r.add("DistortRGB", [] { return std::make_unique<DistortRGBNode>(); });
-    r.add("ChromaWarp", [] { return std::make_unique<ChromaWarpNode>(); });
-    r.add("Emboss", [] { return std::make_unique<EmbossNode>(); });
-    r.add("Glass", [] { return std::make_unique<GlassNode>(); });
-    r.add("EdgeDetect", [] { return std::make_unique<EdgeDetectNode>(); });
-    r.add("Vignette", [] { return std::make_unique<VignetteNode>(); });
-    r.add("InfiniteZoom", [] { return std::make_unique<InfiniteZoomNode>(); });
-    r.add("Repeat", [] { return std::make_unique<RepeatNode>(); });
-    r.add("Puddle", [] { return std::make_unique<PuddleNode>(); });
-    r.add("Plasma", [] { return std::make_unique<PlasmaNode>(); });
-    r.add("ChromaSpiral", [] { return std::make_unique<ChromaSpiralNode>(); });
-    r.add("Flux", [] { return std::make_unique<FluxNode>(); });
-    r.add("Folded", [] { return std::make_unique<FoldedNode>(); });
-    r.add("Zap", [] { return std::make_unique<ZapNode>(); });
+    r.add("Distort", [] { return masked<DistortNode>("Distort"); });
+    r.add("DistortRGB", [] { return masked<DistortRGBNode>("DistortRGB"); });
+    r.add("ChromaWarp", [] { return masked<ChromaWarpNode>("ChromaWarp"); });
+    r.add("Emboss", [] { return masked<EmbossNode>("Emboss"); });
+    r.add("Glass", [] { return masked<GlassNode>("Glass"); });
+    r.add("EdgeDetect", [] { return masked<EdgeDetectNode>("EdgeDetect"); });
+    r.add("Vignette", [] { return masked<VignetteNode>("Vignette"); });
+    r.add("InfiniteZoom", [] { return masked<InfiniteZoomNode>("InfiniteZoom"); });
+    r.add("Repeat", [] { return masked<RepeatNode>("Repeat"); });
+    r.add("Puddle", [] { return masked<PuddleNode>("Puddle"); });
+    r.add("Plasma", [] { return masked<PlasmaNode>("Plasma"); });
+    r.add("ChromaSpiral", [] { return masked<ChromaSpiralNode>("ChromaSpiral"); });
+    r.add("Flux", [] { return masked<FluxNode>("Flux"); });
+    r.add("Folded", [] { return masked<FoldedNode>("Folded"); });
+    r.add("Zap", [] { return masked<ZapNode>("Zap"); });
 }
 
 }  // namespace strata

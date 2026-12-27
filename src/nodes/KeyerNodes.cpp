@@ -14,6 +14,7 @@
 #include <mutex>
 
 #include "Keyer.h"
+#include "Masked.h"
 #include "NodeUtils.h"
 #include "Retime.h"
 #include "../core/Parallel.h"
@@ -138,21 +139,6 @@ struct RGBAIdx {
     }
 };
 
-// Alpha of an optional matte input over region R (empty when not connected).
-std::vector<float> matteOf(RenderArgs& a, Node* in, const Box& R) {
-    std::vector<float> m;
-    if (!in) return m;
-    ImagePtr img = a.fetch(in, R);
-    int ia = img->ch("A");
-    if (ia < 0) ia = img->ch("R");
-    m.assign((size_t)R.width() * R.height(), 0.0f);
-    if (ia < 0) return m;
-    for (int y = R.y1; y < R.y2; ++y)
-        for (int x = R.x1; x < R.x2; ++x)
-            if (img->bounds.contains(x, y)) m[(size_t)(y - R.y1) * R.width() + (x - R.x1)] = img->at(x, y, ia);
-    return m;
-}
-
 // ------------------------------------------------------------------ ScreenKeyer
 // Colour-difference keyer. inputs: Source, garbage matte, core matte.
 // params: screen_color, screen_gain (1.05), screen_balance (0.5),
@@ -224,7 +210,7 @@ public:
             growShrink(alpha, PW, PH, (int)std::lround(params.num("shrink_grow", f, 0) * sc));
             boxBlur(alpha, PW, PH, (int)std::lround(params.num("softness", f, 0) * sc));
         }
-        std::vector<float> garbage = matteOf(a, input(1), R), core = matteOf(a, input(2), R);
+        std::vector<float> garbage = namedMatte(a, this, 1, "garbage", R), core = namedMatte(a, this, 2, "core", R);
         const bool despill = keying && params.flag("despill", true);
         const std::string limit = params.str("despill_limit", "balance");
         const bool restore = params.flag("restore_luminance", false);
@@ -277,7 +263,7 @@ public:
         const bool despill = keying && params.flag("despill", true);
         const std::string mode = params.str("output", "premultiplied");
         const Box& R = a.region;
-        const HoldMattes holds = HoldMattes::of(a, input(1), input(2), R);
+        const HoldMattes holds = HoldMattes::of(a, this, 1, 2, R);
         for (int y = R.y1; y < R.y2; ++y) {
             float* o = out.row(y);
             for (int x = 0; x < R.width(); ++x, o += out.nch()) {
@@ -323,7 +309,7 @@ public:
         const float A = (float)rg[0], B = (float)rg[1], C = (float)rg[2], D = (float)rg[3];
         const bool inv = params.flag("invert", false);
         const Box& R = a.region;
-        const HoldMattes holds = HoldMattes::of(a, input(1), input(2), R);
+        const HoldMattes holds = HoldMattes::of(a, this, 1, 2, R);
         for (int y = R.y1; y < R.y2; ++y) {
             float* o = out.row(y);
             for (int x = 0; x < R.width(); ++x, o += out.nch()) {
@@ -354,7 +340,7 @@ public:
         const double soft = std::max(1e-3, params.num("softness", f, 30)), st = std::max(1e-4, params.num("sat_threshold", f, 0.1));
         const bool inv = params.flag("invert", false);
         const Box& R = a.region;
-        const HoldMattes holds = HoldMattes::of(a, input(1), input(2), R);
+        const HoldMattes holds = HoldMattes::of(a, this, 1, 2, R);
         for (int y = R.y1; y < R.y2; ++y) {
             float* o = out.row(y);
             for (int x = 0; x < R.width(); ++x, o += out.nch()) {
@@ -515,7 +501,7 @@ public:
             }
             return clamp01(num / den);
         };
-        const HoldMattes holds = HoldMattes::of(a, input(3), input(4), R);
+        const HoldMattes holds = HoldMattes::of(a, this, 3, 4, R);
         for (int y = R.y1; y < R.y2; ++y) {
             float* o = out.row(y);
             for (int x = R.x1; x < R.x2; ++x, o += out.nch()) {
@@ -720,7 +706,7 @@ private:
         const Screen s = Screen::ofType(params.str("screen_type", "green"));
         const auto dk = params.vec<4>("darks", f, {0, 0, 0, 0}), lt = params.vec<4>("lights", f, {1, 1, 1, 1});
         const float shadows = clamp01((float)params.num("shadows", f, 0.5));
-        const std::vector<float> core = matteOf(a, input(1), D);
+        const std::vector<float> core = namedMatte(a, this, 1, "core", D);
         const int b = std::max(2, (int)std::lround(params.num("size", f, 10) * sc));  // px per cell
         const int CW = (W + b - 1) / b, CH = (H + b - 1) / b;
         std::vector<float> res(4 * N);
@@ -927,7 +913,7 @@ private:
                 m[i] = clamp01((dom - thr) / thr);
             }
         });
-        if (const std::vector<float> core = matteOf(a, input(1), D); !core.empty())
+        if (const std::vector<float> core = namedMatte(a, this, 1, "core", D); !core.empty())
             for (size_t i = 0; i < N; ++i) m[i] *= 1 - clamp01(core[i]);
         growShrink(m, W, H, -(int)std::lround(params.num("erode", f, 2) * sc));
         // Push: pyramid of weighted colour sums and weights.
@@ -1022,9 +1008,9 @@ void registerKeyerNodes() {
     r.add("Keyer", [] { return std::make_unique<KeyerNode>(); });
     r.add("HueKeyer", [] { return std::make_unique<HueKeyerNode>(); });
     r.add("Difference", [] { return std::make_unique<DifferenceNode>(); });
-    r.add("Despill", [] { return std::make_unique<DespillNode>(); });
+    r.add("Despill", [] { return masked<DespillNode>("Despill"); });
     r.add("EdgeKey", [] { return std::make_unique<IBKGimmeNode>(); });
-    r.add("PlateExtend", [] { return std::make_unique<IBKColourNode>(); });
+    r.add("PlateExtend", [] { return masked<IBKColourNode>("PlateExtend"); });
 }
 
 }  // namespace strata
