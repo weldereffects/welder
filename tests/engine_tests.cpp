@@ -344,7 +344,7 @@ int main(int argc, char** argv) {
             {
                 // (a second input only where the node has one of its own)
                 auto n = NodeRegistry::instance().create(type);
-                CHECK(n->inputLabel(n->maxInputs() - 1) == "mask");
+                CHECK(n->inputLabel(n->maxInputs() - 1) == "mask" || type == "EdgeKey");  // (garbage and core are its masks)
                 if (n->maxInputs() < 3 || type == "Defocus" || type == "LightWrap") {
                     for (auto& j : nodes)
                         if (j.contains("inputs")) j["inputs"] = json::array({"S"});
@@ -406,6 +406,54 @@ int main(int argc, char** argv) {
         std::printf("\n");
         CHECK(masked > 55);
         CHECK(layered > 90);
+    });
+
+    test("New nodes work on rgba, and other layers pass through (#235)", [] {
+        using strata::ui::newNodeParams;
+        int started = 0;
+        for (auto& d : strata::ui::nodeDefs()) {
+            const json p = newNodeParams(d.type);
+            for (auto& [k, v] : p.items())  // (each is a knob the node has)
+                CHECK(std::any_of(d.knobs.begin(), d.knobs.end(), [&, key = k](auto& kd) { return kd.name == key; }));
+            started += p.value("channels", "") == "rgba";
+        }
+        CHECK(started > 60);
+        for (const char* t : {"Blur", "Denoise", "EdgeKey", "PlateExtend"}) CHECK(newNodeParams(t).value("channels", "") == "rgba");
+        for (const char* t : {"Write", "NaNKiller", "CameraShake", "Retime", "FlowRetime", "STMap", "Grade"}) CHECK(!newNodeParams(t).contains("channels"));
+        CHECK(newNodeParams("EdgeKey")["hdr"] == true && newNodeParams("EdgeKey")["hdr_above"] == 1);
+        // on a picture with nothing but rgba it's what "all" gives, bbox included; on one with layers they stay as they were
+        auto c = comp({{{"name", "P"}, {"type", "TestPattern"}},
+                       {{"name", "S"}, {"type", "LayeredScene"}},
+                       {{"name", "A"}, {"type", "DropShadow"}, {"inputs", {"P"}}},
+                       {{"name", "B"}, {"type", "DropShadow"}, {"inputs", {"P"}}, {"params", {{"channels", "rgba"}}}},
+                       {{"name", "L"}, {"type", "Blur"}, {"inputs", {"S"}}, {"params", {{"size", 8}, {"channels", "rgba"}}}}}, 96, 64);
+        Engine e;
+        CHECK(e.dod(c->find("A"), 1) == e.dod(c->find("B"), 1));
+        CHECK(render(*c, "A", 1)->data == render(*c, "B", 1)->data);
+        ImagePtr s = render(*c, "S", 3), l = render(*c, "L", 3);
+        for (int x = 0; x < 96; ++x) CHECK(px(s, x, 20, "diffuse.red") == px(l, x, 20, "diffuse.red"));
+    });
+
+    test("EdgeKey on a layer takes its clean plate from that layer too (#235)", [] {
+        // the picture is only in the layer; the plate made on that layer goes into c
+        auto c = comp({{{"name", "FG"}, {"type", "HairScreen"}},
+                       {{"name", "In"}, {"type", "Shuffle"}, {"inputs", {"FG"}},
+                        {"params", {{"mapping", {{"beauty.red", "R"}, {"beauty.green", "G"}, {"beauty.blue", "B"}, {"beauty.alpha", "A"},
+                                                 {"R", "black"}, {"G", "black"}, {"B", "black"}, {"A", "black"}}}}}},
+                       {{"name", "P0"}, {"type", "PlateExtend"}, {"inputs", {"FG"}}, {"params", {{"method", "adaptive"}}}},
+                       {{"name", "K0"}, {"type", "EdgeKey"}, {"inputs", {"FG", "P0"}}},
+                       {{"name", "P1"}, {"type", "PlateExtend"}, {"inputs", {"In"}}, {"params", {{"method", "adaptive"}, {"channels", "beauty"}}}},
+                       {{"name", "K1"}, {"type", "EdgeKey"}, {"inputs", {"In", "P1"}}, {"params", {{"channels", "beauty"}}}}}, 320, 240);
+        ImagePtr a = render(*c, "K0"), b = render(*c, "K1");
+        CHECK(b->ch("beauty.alpha") >= 0 && b->ch("beauty.green") >= 0);
+        if (b->ch("beauty.alpha") < 0 || b->ch("beauty.green") < 0) return;
+        double worst = 0;
+        for (int y = 50; y < 170; y += 3)
+            for (int x = 0; x < 320; ++x)
+                for (auto [p, q] : {std::pair<const char*, const char*>{"A", "beauty.alpha"}, {"G", "beauty.green"}})
+                    worst = std::max<double>(worst, std::fabs(px(a, x, y, p) - px(b, x, y, q)));
+        if (worst > 1e-4) std::printf("  off by %g\n", worst);
+        CHECK(worst <= 1e-4);
     });
 
     test("Keyers: garbage and core mattes from a channel, inverted or not (#245)", [] {
@@ -2916,6 +2964,12 @@ int main(int argc, char** argv) {
         const auto [tw, th] = matchSize(3000, 6000);
         CHECK(tw * th < imagegen::kMatchArea * 1.02 && std::abs((double)th / tw - 2) < 0.03);
         CHECK(matchSize(0, 0) == std::make_pair(256, 256));
+        // smaller on a smaller card; the full size when the card isn't known
+        CHECK(imagegen::matchArea(0) == imagegen::kMatchArea && imagegen::matchArea(24) == imagegen::kMatchArea);
+        const auto [cw, ch] = matchSize(4096, 2160, imagegen::matchArea(15.9));
+        CHECK(cw * ch < 1920 * 1088 * 1.02 && cw * ch > 1920 * 1088 * 0.95);
+        CHECK(matchSize(1920, 1080, imagegen::matchArea(15.9)) == std::make_pair(1920, 1088));
+        CHECK(imagegen::matchArea(11.9) < imagegen::matchArea(15.9) && imagegen::matchArea(8) < imagegen::matchArea(11.9));
     });
 
 #ifdef __linux__
@@ -14329,6 +14383,14 @@ Connections:  {
         CHECK(gpu::stats().residents > 0);
         CHECK(gpu::stats().residentBytes <= (size_t(24) << 20));
         gpu::setBudget(was);
+        // an ML job wants the card: every frame held goes back to the CPU, and the next node reads it from there (#235)
+        gpu::releaseMemory();
+        CHECK(gpu::stats().residents == 0 && gpu::stats().residentBytes == 0);
+        ImagePtr after = keep.renderRegion(c->find("Cpu"), 1, c->find("M")->format(keep, 1).box());
+        double worstAfter = 0;
+        for (int y = 0; y < 700; y += 3)
+            for (int x = 0; x < 1200; x += 5) worstAfter = std::max(worstAfter, (double)std::fabs(px(after, x, y, "G") - px(refSmall, x, y, "G")));
+        CHECK(worstAfter < 2e-3);
         gpu::setRoute(gpu::RouteMode::Auto);
     });
     std::printf("\n%d checks, %d failed\n", g_checks, g_failed);

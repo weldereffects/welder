@@ -11,6 +11,7 @@
 // Which types have what is the table in maskedFlags(); the panels (core/Schema.cpp) read it too.
 #pragma once
 
+#include <algorithm>
 #include <list>
 #include <map>
 #include <memory>
@@ -39,6 +40,7 @@ inline int maskedFlags(const std::string& type) {
                     "Waveform", "Ramp", "ChromaSpiral", "Flux", "Folded", "Puddle", "LightLeak", "Plasma",
                     "Vignette", "Zap",                     "ChromaticAberration",                     });
         put(M | C | A, {"Stutter", "FrameBlend", "TemporalMedian", "TimeBlur", "TimeEcho", "CameraShake", "Displace", "FlowMap", "IDistort", "Kaleidoscope", "LensDistortion", "Mirror", "Polar", "STMap", "Tile", "Twirl", "InfiniteZoom", "Repeat"});
+        put(C, {"EdgeKey"});  // (garbage and core are its masks)
         put(C | A, {"GridWarp", "SplineWarp", "TransformMasked"});
         put(M | C | X, {"OCIOCDLTransform", "OCIOColorSpace", "OCIODisplay", "OCIOFileTransform", "OCIOLogConvert",
                         "OCIOLookTransform", "Noise", "ChromaWarp", "Distort", "DistortRGB", "EdgeDetect", "Emboss", "Glass",
@@ -92,17 +94,17 @@ public:
     ChannelSet channels(Engine& e, double f) override {
         const ChannelSet c = T::channels(e, f);
         Node* in = main();
-        return in && configured() ? unionChannels(c, e.channels(in, f)) : c;
+        return in && configured(e, f) ? unionChannels(c, e.channels(in, f)) : c;
     }
     Box dod(Engine& e, double f) override {
         const Box b = T::dod(e, f);
         Node* in = main();
-        return in && configured() ? b.unite(e.dod(in, f)) : b;
+        return in && configured(e, f) ? b.unite(e.dod(in, f)) : b;
     }
     Box roi(Engine& e, int i, const Box& req, double f) override {
         if (isMask(i)) return req;
         const Box b = T::roi(e, i, req, f);
-        return i == this->mainInput() && configured() ? b.unite(req) : b;
+        return i == this->mainInput() && configured(e, f) ? b.unite(req) : b;
     }
     // A pass-through of this frame's main input stays one; any other (another frame) still goes by the mask.
     int identityInput(double f) override {
@@ -112,7 +114,7 @@ public:
     uint64_t pastHash(Engine& e, double f) override {
         uint64_t h = T::pastHash(e, f);
         // (a node that reads its input at another time: the untouched parts are this frame's)
-        if (Node* in = main(); in && configured() && T::inputTime(this->mainInput(), f) != f)
+        if (Node* in = main(); in && configured(e, f) && T::inputTime(this->mainInput(), f) != f)
             h = hashCombine(h ? h : 0x3a5cedULL, e.hash(in, f));
         return h;
     }
@@ -123,7 +125,7 @@ public:
     }
 
     void render(RenderArgs& a, Image& out) override {
-        if (!configured()) return T::render(a, out);
+        if (!configured(a.engine, a.frame)) return T::render(a, out);
         Node* in = main();
         const ImagePtr src = in ? a.fetch(in, a.region) : nullptr;
         const ChannelSet sel = (flags_ & kMaskedChannels) ? parseChannels(this->params, "channels", "all", out.channels) : out.channels;
@@ -163,14 +165,26 @@ private:
     bool hasMask() const { return flags_ & kMaskedMask; }
     bool isMask(int i) const { return hasMask() && i == T::maxInputs(); }
     Node* main() const { return this->input((size_t)this->mainInput()); }
-    // Something is chosen (whatever the frame: an animated mix counts).
+    // A mask or a mix is in use (whatever the frame: an animated mix counts).
+    bool maskOn() const {
+        const Params& p = this->params;
+        if (!hasMask()) return false;
+        if (this->input((size_t)T::maxInputs()) || matteFromStream(maskSetting(this))) return true;
+        return !(flags_ & kMaskedOwnMix) && p.has("mix") && !(p.data["mix"].is_number() && p.data["mix"].template get<double>() >= 1);
+    }
+    // Something is chosen.
     bool configured() const {
         const Params& p = this->params;
-        if (hasMask()) {
-            if (this->input((size_t)T::maxInputs()) || matteFromStream(maskSetting(this))) return true;
-            if (!(flags_ & kMaskedOwnMix) && p.has("mix") && !(p.data["mix"].is_number() && p.data["mix"].template get<double>() >= 1)) return true;
-        }
-        return (flags_ & kMaskedChannels) && p.has("channels") && p.data["channels"] != "all";
+        return maskOn() || ((flags_ & kMaskedChannels) && p.has("channels") && p.data["channels"] != "all");
+    }
+    // ... and it leaves something out: "rgba" on a pipe that carries nothing else is every channel, and T runs directly.
+    bool configured(Engine& e, double f) {
+        if (!configured()) return false;
+        if (maskOn()) return true;
+        Node* in = main();
+        const ChannelSet own = T::channels(e, f), all = in ? unionChannels(own, e.channels(in, f)) : own;
+        const ChannelSet sel = parseChannels(this->params, "channels", "all", all);
+        return std::any_of(all.begin(), all.end(), [&](const std::string& c) { return channelIndex(sel, c) < 0; });
     }
     // Every tile of a render shares one (it keeps the renamed pictures).
     std::shared_ptr<LayerView> view(const std::string& layer, const ChannelSet& chans, RenderArgs& a) {

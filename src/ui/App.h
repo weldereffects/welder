@@ -744,6 +744,7 @@ private:
     std::vector<std::tuple<std::string, std::string, std::string, bool>> mlAttach_;  // node, slot, key, done
     std::unique_ptr<Engine> mlEngine_;
     double mlPollTime_ = 0;
+    std::string mlGpuJob_;  // the job the worker was on at the last poll
     std::set<std::string> mlReported_;
     std::vector<std::string> mlMessages_;
 

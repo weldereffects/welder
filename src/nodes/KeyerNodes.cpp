@@ -1009,7 +1009,7 @@ void registerKeyerNodes() {
     r.add("HueKeyer", [] { return std::make_unique<HueKeyerNode>(); });
     r.add("Difference", [] { return std::make_unique<DifferenceNode>(); });
     r.add("Despill", [] { return masked<DespillNode>("Despill"); });
-    r.add("EdgeKey", [] { return std::make_unique<IBKGimmeNode>(); });
+    r.add("EdgeKey", [] { return masked<IBKGimmeNode>("EdgeKey"); });
     r.add("PlateExtend", [] { return masked<IBKColourNode>("PlateExtend"); });
 }
 

@@ -67,7 +67,11 @@ int snapSize(double px);  // nearest multiple of 16 in [256, 4096]
 // one filled the card and then the machine's memory (#235). Match Input stays within kMatchArea (HD and 2K
 // as they are), and the panel warns above kWarnArea.
 constexpr double kMatchArea = 2048.0 * 1152.0, kWarnArea = 2048.0 * 2048.0;
-std::pair<int, int> matchSize(double w, double h);  // an input's size, within kMatchArea (its shape kept), snapped
+// The same for a card of this many GB (0: not known): the model, the viewer and the desktop share a smaller one.
+double matchArea(double cardGB);
+inline double warnArea(double cardGB) { return matchArea(cardGB) * (kWarnArea / kMatchArea); }
+double cardGB();  // the ML worker's card, or the limit set for it (0: no worker has said)
+std::pair<int, int> matchSize(double w, double h, double area = kMatchArea);  // an input's size, within `area` (its shape kept), snapped
 
 struct LoraEntry {
     bool enabled = true;

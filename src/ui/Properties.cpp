@@ -190,6 +190,12 @@ void eraseParam(Node* n, const std::string& key) {
     }
 }
 
+// Back to its default: what a new node starts with, where that isn't the knob's own (#235).
+void resetParam(Node* n, const std::string& key) {
+    eraseParam(n, key);
+    if (const json fresh = newNodeParams(n->type); fresh.contains(key)) n->params.data[key] = fresh[key];
+}
+
 bool getBool(const Node* n, const std::string& key, bool def) {
     const json* v = findParam(n, key);
     if (!v) return def;
@@ -570,7 +576,7 @@ void keyButton(Ctx& c, const KnobDef& k, int n, const std::vector<double>& cur, 
             std::string name = c.node->name, key = k.name;
             c.app.edit([name, key](Comp& comp) {
                 if (Node* nd = comp.find(name)) {
-                    eraseParam(nd, key);
+                    resetParam(nd, key);
                     nd->paramsChanged();
                 }
             });
@@ -1771,12 +1777,12 @@ void knob(Ctx& c, const KnobDef& k) {
         ImGui::Unindent(kit::labelWidth());
         c.wideText.clear();
     }
-    if (gLabelReset && enabled && !k.name.empty() && findParam(c.node, k.name)) {  // double-click on the name: reset (#76)
+    if (gLabelReset && enabled && !k.name.empty() && (findParam(c.node, k.name) || newNodeParams(c.node->type).contains(k.name))) {  // double-click on the name: reset (#76)
         c.app.checkpoint();
         std::string name = c.node->name, key = k.name;
         c.app.edit([name, key](Comp& comp) {
             if (Node* nd = comp.find(name)) {
-                eraseParam(nd, key);
+                resetParam(nd, key);
                 nd->paramsChanged();
             }
         });
@@ -1998,7 +2004,7 @@ void knobBody(Ctx& c, const KnobDef& k) {
                 std::string name = c.node->name, key = k.name;
                 c.app.edit([name, key](Comp& comp) {
                     if (Node* m = comp.find(name)) {
-                        eraseParam(m, key);
+                        resetParam(m, key);
                         m->paramsChanged();
                     }
                 });
@@ -3789,7 +3795,7 @@ static void nodePanelBody(App& app, UiState& ui, Node* n, bool* keepOpen) {
                                                   "align", "grow", "blur", "blur_type", "channel", "tension"})
                                 it.erase(k);  // (not their transforms, points or clone offsets: the work itself)
                         }
-                    for (auto& key : keys) eraseParam(nd, key);
+                    for (auto& key : keys) resetParam(nd, key);
                     nd->paramsChanged();
                 }
             });

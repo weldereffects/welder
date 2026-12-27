@@ -204,6 +204,7 @@ struct GraphState {
     } shake;
     std::string dragNode;
     int dragInput = -1;
+    bool wireHeld = false;  // a FromInput drag picked from the list of inputs: it follows the mouse until a click
     // snapping while moving: the line the dragged node lines up on (NaN: none) and where the other node is
     float snapX = 0, snapY = 0, snapXTo = 0, snapYTo = 0;
     bool ctrlMadeDot = false;  // a Dot made with Ctrl+drag on a pipe: the Ctrl that made it doesn't stop its snapping
@@ -212,8 +213,9 @@ struct GraphState {
     ImVec2 lastSize = {800, 400};
     ImVec2 mouseGraph = {0, 0};
     bool hovered = false;
-    bool openTab = false, openFind = false, openRename = false, openInfo = false;
+    bool openTab = false, openFind = false, openRename = false, openInfo = false, openInputs = false;
     char renameBuf[128] = {0};
+    std::string inputsOf, inputsFrom;  // the list of inputs (Shift+I): whose, and the node to put in ("": pick one after)
     bool tabOpen = false;
     char search[64] = {0};
     int searchSel = 0;

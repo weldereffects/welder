@@ -96,6 +96,9 @@ void setResident(bool on);
 bool residentSetting();  // (what setResident / STRATA_GPU_RESIDENT asked for, GPU or not)  // (tests: STRATA_GPU_RESIDENT=0 turns it off for good)
 // The GPU memory budget, in bytes (STRATA_GPU_BUDGET_MB); returns the old one. For tests.
 size_t setBudget(size_t bytes);
+// Give back the GPU memory nothing is using right now: frames kept on the card go to the CPU, buffers kept
+// for reuse are freed. Called when an ML job starts, which needs the room more (#235).
+void releaseMemory();
 
 // Counters, for tests and the status line.
 struct Stats {

@@ -948,7 +948,7 @@ std::vector<NodeDef> build() {
                   When(F("shadows", "shadows", 0.5, 0, 1, "How deep a soft shadow on the screen may be and still be removed with it. 0 keeps shadows in the matte"), "method=adaptive"),
                   When(Tip(Col("darks", "darks", 0, -0.5, 0.5), "Added before looking for the screen. Lower the screen's channel (green on a green screen)\n"
                                                                 "until foreground colours leave the plate"), "method=adaptive"),
-                  When(Tip(Col("lights", "lights", 1, 0, 2), "Multiplies before looking for the screen. Raise red or blue when bright foreground colours stay in the plate"), "method=adaptive"),
+                  When(Tip(Col("lights", "lights", 1, 0, 8), "Multiplies before looking for the screen. Raise red or blue when bright foreground colours stay in the plate;\ngrainy footage can need 5 or so"), "method=adaptive"),
                   When(F("threshold", "threshold", 0.05, 0, 0.5, "How much the screen channel must exceed the others to count as screen"), "method=threshold"),
                   F("erode", "erode", 2, 0, 20, "Stay this far (px) from the edges of the foreground"),
                   F("level", "level", 1, 0.5, 1.5, "Multiplies the plate. A little over 1 calms noise in the matte"),
@@ -2956,6 +2956,21 @@ const NodeDef* nodeDef(const std::string& type) {
     for (auto& d : nodeDefs())
         if (d.type == type) return &d;
     return nullptr;
+}
+
+json newNodeParams(const std::string& type) {
+    json p = json::object();
+    if (type == "EdgeKey")  // (#164, #235)
+        p = {{"hdr", true}, {"hdr_above", 1}, {"clamp_negative", true}, {"screen_replace", "soft colour"}, {"inside_replace", "soft colour"}};
+    if (type == "PlateExtend") p = {{"method", "adaptive"}, {"erode", 0}};
+    if (type == "EdgeExtend") p = {{"mode", "edge colours"}, {"erode", 1}, {"smooth", 1}};  // the edge's own colours (#164)
+    // The picture, not every layer in the pipe (#235). Left on "all": what moves pixels or picks frames (depth and
+    // mattes have to follow the picture), Write (it would drop layers), and NaNKiller (bad pixels are bad anywhere).
+    if (const NodeDef* d = nodeDef(type); d && !(maskedFlags(type) & kMaskedAllCh) && type != "Write" && type != "NaNKiller" &&
+                                          d->category != "Time" && d->category != "Transform" && d->category != "Deep")
+        for (const KnobDef& k : d->knobs)
+            if (k.name == "channels" && k.type == Knob::Channels && k.def == "all") p["channels"] = "rgba";
+    return p;
 }
 
 const std::vector<std::string>& categories() {
