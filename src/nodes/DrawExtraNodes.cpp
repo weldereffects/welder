@@ -8,6 +8,7 @@
 #include <regex>
 
 #include "../core/Expr.h"
+#include "Masked.h"
 #include "NodeUtils.h"
 #include "NoiseLib.h"
 #include "TextRender.h"
@@ -747,17 +748,17 @@ json curveToolFrame(Engine& e, Node* n, double frame) {
 
 void registerDrawExtraNodes() {
     auto& r = NodeRegistry::instance();
-    r.add("Text", [] { return std::make_unique<TextNode>(); });
-    r.add("Rectangle", [] { return std::make_unique<RectangleNode>(); });
-    r.add("Grid", [] { return std::make_unique<GridNode>(); });
-    r.add("Flare", [] { return std::make_unique<FlareNode>(); });
-    r.add("Sparkles", [] { return std::make_unique<SparklesNode>(); });
+    r.add("Text", [] { return masked<TextNode>("Text"); });
+    r.add("Rectangle", [] { return masked<RectangleNode>("Rectangle"); });
+    r.add("Grid", [] { return masked<GridNode>("Grid"); });
+    r.add("Flare", [] { return masked<FlareNode>("Flare"); });
+    r.add("Sparkles", [] { return masked<SparklesNode>("Sparkles"); });
     r.add("ColorBars", [] { return std::make_unique<ColorBarsNode>(); });
     r.add("ColorWheel", [] { return std::make_unique<ColorWheelNode>(); });
-    r.add("Grain", [] { return std::make_unique<GrainNode>(); });
+    r.add("Grain", [] { return masked<GrainNode>("Grain"); });
     r.add("ScannedGrain", [] { return std::make_unique<ScannedGrainNode>(); });
-    r.add("Dither", [] { return std::make_unique<DitherNode>(); });
-    r.add("Glint", [] { return std::make_unique<GlintNode>(); });
+    r.add("Dither", [] { return masked<DitherNode>("Dither"); });
+    r.add("Glint", [] { return masked<GlintNode>("Glint"); });
     r.add("CurveTool", [] { return std::make_unique<CurveToolNode>(); });
 }
 

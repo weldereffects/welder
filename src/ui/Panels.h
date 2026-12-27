@@ -72,6 +72,8 @@ struct ViewerState {
     bool dirtyTexture = false;
     std::string layer = "rgba";
     std::vector<std::string> layers = {"rgba"};
+    std::string solo;     // one channel on its own, by its full name, where the R G B A switches can't say it (#241)
+    std::vector<std::string> channelNames;  // of the picture shown
     bool fullRes = false;
     bool roiOn = false;   // render only inside `roi` (#126)
     bool parOn = true;    // show the image's pixel aspect (anamorphic footage unsqueezed, #126)
@@ -94,17 +96,15 @@ struct ViewerState {
     bool openSettings = false;  // S: viewer settings popup
     ImVec2 viewSize = {800, 450};
     // A/B compare, from the Viewer node: "off", "wipe", "over", "under", "minus", "difference",
-    // "side by side", "above / below". Side by side keeps B in its own texture; the others are
-    // combined into the A texture.
+    // "side by side", "above / below". B has its own texture; the display shader combines the two.
     unsigned int texB = 0;
     int texBW = 0, texBH = 0;
     std::string compare = "off";
     ImVec2 wipeC = {0, 0};   // wipe centre (full-res image pixels)
     float wipeAngle = 0;     // degrees: 0 = a vertical line, B on the right
     float wipeMix = 1;       // how much B shows on its side
-    std::string builtWith;   // the compare settings the textures were built with
     int wipeDrag = 0;        // 1 dragging the centre, 2 the rotate handle
-    bool hasB = false;       // the textures hold a B image
+    bool hasB = false;       // texB holds the B image
     // A deep node's samples under the cursor, listed once it rests on a pixel for a moment
     bool deepReadout = true;
     int deepX = 0, deepY = 0;

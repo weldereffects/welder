@@ -1,4 +1,5 @@
 #include "Schema.h"
+#include "nodes/Masked.h"
 #include "nodes/NoiseLib.h"
 #include "Studio.h"
 
@@ -174,6 +175,21 @@ std::vector<KnobDef> colorMask(std::vector<KnobDef> k) {
     k.push_back(Same(B("invert_mask", "invert", false)));
     k.push_back(Same(B("fringe", "fringe", false)));
     k.push_back(F("mix", "mix", 1.0, 0, 1));
+    return k;
+}
+
+// a node's own matte: its channel (the input's, or one of the picture's) and invert
+std::vector<KnobDef> matteRow(const char* prefix, const char* label, const char* def) {
+    const std::string p = prefix;
+    KnobDef c = Width(S("", label, def), 110), i = Same(B("", "invert", false));
+    c.name = p + "_channel";
+    i.name = p + "_invert";
+    return {c, i};
+}
+std::vector<KnobDef> withHolds(std::vector<KnobDef> k) {
+    k.push_back(Div("mattes"));
+    for (auto [n, l] : {std::pair{"garbage", "garbage"}, {"core", "core"}})
+        for (KnobDef& d : matteRow(n, l, "auto")) k.push_back(d);
     return k;
 }
 
@@ -905,7 +921,7 @@ std::vector<NodeDef> build() {
     // ---------------------------------------------------------------- Keyer
     const char* pickTip = "Press pick, then click (or drag a box) over the screen in the viewer: samples this node's input.";
     d.push_back({"ScreenKeyer", "Keyer",
-                 {Pick("screen_color", "screen colour", json::array({0, 0, 0, 1}), pickTip),
+                 withHolds({Pick("screen_color", "screen colour", json::array({0, 0, 0, 1}), pickTip),
                   F("screen_gain", "screen gain", 1.05, 0, 2, "How strongly the screen colour is removed"),
                   F("screen_balance", "screen balance", 0.5, 0, 1, "Weighting of the two non-screen channels"),
                   Div("screen matte"), F("clip_black", "clip black", 0, 0, 1), F("clip_white", "clip white", 1, 0, 1),
@@ -918,7 +934,7 @@ std::vector<NodeDef> build() {
                   Div("despill"), B("despill", "despill", true),
                   C("despill_limit", "limit", "balance", {"balance", "average", "max", "min"}),
                   B("restore_luminance", "restore luminance", false),
-                  Div("output"), C("output", "view", "final", {"final", "intermediate", "matte", "status"})},
+                  Div("output"), C("output", "view", "final", {"final", "intermediate", "matte", "status"})}),
                  "Colour-difference screen keyer. Inputs: source, garbage matte, core matte. "
                  "final = despilled and premultiplied; intermediate = despilled, unpremultiplied; status: black / grey / white."});
     d.push_back({"PlateExtend", "Keyer",
@@ -927,19 +943,19 @@ std::vector<NodeDef> build() {
                   F("erode", "erode", 2, 0, 20, "Stay this far (px) from the edges of the foreground")},
                  "Builds a clean plate of the screen (alpha: where the screen was found). Feed it to EdgeKey's c input."});
     d.push_back({"EdgeKey", "Keyer",
-                 {C("screen_type", "screen type", "green", {"green", "blue"}),
+                 withHolds({C("screen_type", "screen type", "green", {"green", "blue"}),
                   F("red_weight", "red weight", 0.5, 0, 1), F("blue_green_weight", "blue/green weight", 0.5, 0, 1),
                   B("screen_subtraction", "screen subtraction", true), B("use_bkg_luminance", "use bkg luminance", false),
                   [] { KnobDef k = B("hdr", "HDR", false); k.tip =
                     "Measure pixels brighter than the screen relative to their brightness, so bright (over 1.0) highlights\n"
                     "with a slight screen tint are not keyed out. Off: the classic difference"; return k; }(),
-                  Pick("screen_color", "screen colour (no c input)", json::array({0, 1, 0, 1}), pickTip)},
+                  Pick("screen_color", "screen colour (no c input)", json::array({0, 1, 0, 1}), pickTip)}),
                  "Image-based keyer. Inputs: fg, c (clean plate, e.g. from PlateExtend), bg (for bkg luminance), garbage and core mattes."});
     d.push_back({"ChromaKeyer", "Keyer",
-                 {Pick("screen_color", "screen colour", json::array({0, 0, 0, 1}), pickTip),
+                 withHolds({Pick("screen_color", "screen colour", json::array({0, 0, 0, 1}), pickTip),
                   F("tolerance", "tolerance", 0.15, 0, 1, "Colours this close to the screen are fully keyed"),
                   F("softness", "softness", 0.35, 0, 2), F("dark_threshold", "dark threshold", 0.02, 0, 0.5, "Darker pixels are kept"),
-                  B("despill", "despill", true), C("output", "output", "premultiplied", {"premultiplied", "unpremultiplied", "matte"})},
+                  B("despill", "despill", true), C("output", "output", "premultiplied", {"premultiplied", "unpremultiplied", "matte"})}),
                  "Keys by chromaticity distance from the screen colour."});
     d.push_back({"Cryptomatte", "Keyer",
                  {C("layer", "layer", "cryptoobject", {"cryptoobject", "cryptomaterial", "cryptoasset"}),
@@ -949,17 +965,17 @@ std::vector<NodeDef> build() {
                  "Pick objects in the viewer, "
                  "or type names (comma separated; <hex> for unnamed ids)."});
     d.push_back({"Keyer", "Keyer",
-                 {C("operation", "operation", "luminance key",
+                 withHolds({C("operation", "operation", "luminance key",
                     {"luminance key", "red keyer", "green keyer", "blue keyer", "alpha keyer", "saturation key", "min keyer",
                      "max keyer", "greenscreen keyer", "bluescreen keyer"}),
                   InfoRow("keyer_range", ""),
                   Comps({"range", "range", Knob::Box, json::array({0, 1, 1, 1}), 0, 1, {}, "0 below A, rising to 1 at B, 1 up to C, falling to 0 at D"},
                         {"A", "B", "C", "D"}),
-                  B("invert", "invert", false)},
+                  B("invert", "invert", false)}),
                  "Pulls a key from luminance, a channel, saturation or screen dominance into alpha."});
     d.push_back({"HueKeyer", "Keyer",
-                 {F("hue", "hue", 120, 0, 360), F("width", "width", 40, 0, 180), F("softness", "softness", 30, 0, 180),
-                  F("sat_threshold", "saturation threshold", 0.1, 0, 1), B("invert", "invert", false)},
+                 withHolds({F("hue", "hue", 120, 0, 360), F("width", "width", 40, 0, 180), F("softness", "softness", 30, 0, 180),
+                  F("sat_threshold", "saturation threshold", 0.1, 0, 1), B("invert", "invert", false)}),
                  "Alpha from hue: 1 within width/2 degrees of the hue, falling off over the softness."});
     d.push_back({"Difference", "Keyer", {F("offset", "offset", 0, 0, 1), F("gain", "gain", 1, 0, 10)},
                  "Alpha = (|A - B| - offset) * gain. Inputs: B (clean plate or reference), A."});
@@ -1440,7 +1456,7 @@ std::vector<NodeDef> build() {
                            Tip(C("method", "method", "per channel", {"per channel", "luminance"}), "per channel: each channel held to the inside colour (the rim takes the subject's colour); luminance: only brightness, so the edge keeps its own hue (coloured hair detail)"),
                            F("tolerance", "tolerance", 0, 0, 0.5, "How much brighter (or darker) than the inside an edge pixel may stay"),
                            F("amount", "amount", 1, 0, 1), B("premultiplied", "premultiplied", true),
-                           Width(S("matte_channel", "matte channel", "A"), 110),
+                           Width(S("matte_channel", "matte channel", "A"), 110), Same(B("matte_invert", "invert", false)),
                            C("output", "output", "result", {"result", "edge band", "fix"})}),
                  "Takes out the light (or dark) outline a key leaves around its edge: in the edge band each pixel is held to the "
                  "colour just inside the matte. Input: the keyed image (premultiplied); matte: an optional matte to use instead of "
@@ -1783,7 +1799,7 @@ std::vector<NodeDef> build() {
                            B("normalize", "normalize", false)}),
                  "Convolves with a small typed kernel (3 x 3, 5 x 5 ...): sharpen, emboss, edge filters."});
     d.push_back({"EdgeExtend", "Filter",
-                 {S("matte_channel", "matte channel", "A"), B("premultiplied", "input is premultiplied", true),
+                 {Width(S("matte_channel", "matte channel", "A"), 110), Same(B("matte_invert", "invert", false)), B("premultiplied", "input is premultiplied", true),
                   [] { KnobDef k = C("mode", "mode", "smooth fill", {"edge colours", "smooth fill"}); k.tip =
                     "edge colours: each pixel outside takes the colour of the nearest pixel inside, the edge's own colours carried\n"
                     "straight out; smooth fill: the colours around spread out and blend (softer, averaged further out)"; return k; }(),
@@ -1794,7 +1810,7 @@ std::vector<NodeDef> build() {
                   B("premultiply_output", "premultiply the result", false)},
                  "Carries the colour at a matte's edge outwards into the transparent area (clean edges for defocus, blur, despill)."});
     d.push_back({"Inpaint", "Filter",
-                 {Ch("channels", "channels", "rgba"), S("matte_channel", "matte channel", "A"), F("search", "reach", 64, 4, 500)},
+                 {Ch("channels", "channels", "rgba"), Width(S("matte_channel", "matte channel", "A"), 110), Same(B("matte_invert", "invert", false)), F("search", "reach", 64, 4, 500)},
                  "Fills the holes (the matte input's alpha, or the input's transparency) from the pixels around them."});
     d.push_back({"DropShadow", "Filter",
                  {Col4("color", "color", json::array({0, 0, 0, 1})), F("opacity", "opacity", 0.75, 0, 1), F("angle", "angle", -45, -180, 180),
@@ -2870,8 +2886,30 @@ std::vector<NodeDef> build() {
 
 }  // namespace
 
+// The common knobs of nodes/Masked.h, on the types that have them there: channels at the top, the mask row
+// and mix at the bottom.
+static std::vector<NodeDef> withCommonKnobs(std::vector<NodeDef> defs) {
+    for (NodeDef& d : defs) {
+        const int f = maskedFlags(d.type);
+        auto has = [&](const char* n) {
+            return std::any_of(d.knobs.begin(), d.knobs.end(), [&](const KnobDef& k) { return k.name == n; });
+        };
+        if ((f & kMaskedChannels) && !has("channels"))
+            d.knobs.insert(d.knobs.begin(), Tip(Ch("channels", "channels", "all"), "The channels this node changes; pick a layer to work on that layer. The rest passes through"));
+        // (these read a mask, but had no way to say which channel of it)
+        static const std::vector<std::string> unnamed = {"Defocus", "DepthDefocus", "GradientMap", "HueShift", "Glow", "ExpoGlow", "SplineWarp"};
+        if (std::find(unnamed.begin(), unnamed.end(), d.type) != unnamed.end())
+            for (const KnobDef& k : std::vector<KnobDef>{Div(""), Width(S("mask_channel", "mask", "auto"), 110), Same(B("invert_mask", "invert", false))}) d.knobs.push_back(k);
+        if (f & kMaskedMask) {
+            for (const KnobDef& k : maskKnobs())
+                if (!has(k.name.c_str()) || k.name.empty()) d.knobs.push_back(k);
+        }
+    }
+    return defs;
+}
+
 const std::vector<NodeDef>& nodeDefs() {
-    static std::vector<NodeDef> d = build();
+    static std::vector<NodeDef> d = withCommonKnobs(build());
     return d;
 }
 

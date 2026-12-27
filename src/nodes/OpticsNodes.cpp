@@ -7,6 +7,7 @@
 #include <cmath>
 #include <vector>
 
+#include "Masked.h"
 #include "MoGraph.h"
 
 namespace strata {
@@ -171,7 +172,7 @@ class PrismLensNode : public FxBase {
 void registerOpticsNodes() {
     auto& r = NodeRegistry::instance();
     r.add("WhipTransition", [] { return std::make_unique<WhipTransitionNode>(); });
-    r.add("PrismLens", [] { return std::make_unique<PrismLensNode>(); });
+    r.add("PrismLens", [] { return masked<PrismLensNode>("PrismLens"); });
 }
 
 }  // namespace strata

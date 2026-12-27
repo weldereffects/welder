@@ -63,6 +63,11 @@ const std::vector<std::string>& samplers();
 
 constexpr int kSizeStep = 16, kMinSize = 256, kMaxSize = 4096, kMaxBatch = 16, kHistory = 24;
 int snapSize(double px);  // nearest multiple of 16 in [256, 4096]
+// The models are made for about 1 to 2 megapixels, and what a picture costs grows faster than its area: a 4K
+// one filled the card and then the machine's memory (#235). Match Input stays within kMatchArea (HD and 2K
+// as they are), and the panel warns above kWarnArea.
+constexpr double kMatchArea = 2048.0 * 1152.0, kWarnArea = 2048.0 * 2048.0;
+std::pair<int, int> matchSize(double w, double h);  // an input's size, within kMatchArea (its shape kept), snapped
 
 struct LoraEntry {
     bool enabled = true;

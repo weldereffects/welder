@@ -19,6 +19,7 @@
 #include "../core/Comp.h"
 #include "../core/Deep.h"
 #include "../core/Engine.h"
+#include "Masked.h"
 #include "NodeUtils.h"
 
 namespace strata {
@@ -1000,7 +1001,7 @@ public:
 void registerCGNodes() {
     auto& r = NodeRegistry::instance();
     r.add("DepthDefocus", [] { return std::make_unique<ZDefocusNode>(); });
-    r.add("Defocus", [] { return std::make_unique<DefocusNode>(); });
+    r.add("Defocus", [] { return masked<DefocusNode>("Defocus"); });
     r.add("VectorBlur", [] { return std::make_unique<VectorBlurNode>(); });
 }
 

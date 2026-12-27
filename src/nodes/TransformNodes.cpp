@@ -8,6 +8,7 @@
 #include "Cam3D.h"
 #include "CameraTrackerNode.h"
 #include "Lens.h"
+#include "Masked.h"
 #include "NodeUtils.h"
 #include "NoiseLib.h"
 #include <array>
@@ -1455,9 +1456,9 @@ public:
     int identityInput(double f) override { return input(1) ? TransformNode::identityInput(f) : TransformNode::identityInput(f); }
     void render(RenderArgs& a, Image& out) override {
         TransformNode::render(a, out);
-        if (!input(1)) return;
+        const MaskPlane mp = nodeMatte(a, this, 1, maskSetting(this), a.region);
+        if (!mp.img) return;
         ImagePtr src = a.fetch(input(0), a.region);
-        const MaskPlane mp = maskPlane(a.fetch(input(1), a.region), maskSetting(this));
         const ImagePtr m = mp.img;
         const int mc = mp.ch;
         const bool inv = params.flag("invert_mask", false);
@@ -2038,8 +2039,7 @@ public:
                         sample(*src, sp[0], sp[1], flt, out.px(x, y), map);
                     }
             }
-        if (input(1)) {  // mask: back towards the input
-            const MaskPlane mp = maskPlane(a.fetch(input(1), a.region), maskSetting(this));
+        if (const MaskPlane mp = nodeMatte(a, this, 1, maskSetting(this), a.region); mp.img) {  // mask: back towards the input
             const ImagePtr m = mp.img;
             const int mc = mp.ch;
             std::vector<int> smap(out.nch());
@@ -2066,23 +2066,23 @@ void registerTransformNodes() {
     NodeRegistry::instance().add("FourPoint", [] { return std::make_unique<CornerPin2DNode>(); });
     auto& r = NodeRegistry::instance();
     r.add("Transform", [] { return std::make_unique<TransformNode>(); });
-    r.add("TransformMasked", [] { return std::make_unique<TransformMaskedNode>(); });
-    r.add("CameraShake", [] { return std::make_unique<CameraShakeNode>(); });
+    r.add("TransformMasked", [] { return masked<TransformMaskedNode>("TransformMasked"); });
+    r.add("CameraShake", [] { return masked<CameraShakeNode>("CameraShake"); });
     r.add("MotionBlur2D", [] { return std::make_unique<MotionBlur2DNode>(); });
     r.add("AdjustBBox", [] { return std::make_unique<AdjustBBoxNode>(); });
     r.add("BlackOutside", [] { return std::make_unique<BlackOutsideNode>(); });
-    r.add("Tile", [] { return std::make_unique<TileNode>(); });
+    r.add("Tile", [] { return masked<TileNode>("Tile"); });
     r.add("SphericalTransform", [] { return std::make_unique<SphericalTransformNode>(); });
     r.add("SmartUpscale", [] { return std::make_unique<TVIScaleNode>(); });
-    r.add("GridWarp", [] { return std::make_unique<GridWarpNode>(); });
+    r.add("GridWarp", [] { return masked<GridWarpNode>("GridWarp"); });
     r.add("ReferenceLink", [] { return std::make_unique<ReferenceLinkNode>(); });
     r.add("CardTransform", [] { return std::make_unique<CardTransformNode>(); });
     r.add("Position", [] { return std::make_unique<PositionNode>(); });
     r.add("Reformat", [] { return std::make_unique<ReformatNode>(); });
     r.add("MatchSize", [] { return std::make_unique<MatchSizeNode>(); });
     r.add("Crop", [] { return std::make_unique<CropNode>(); });
-    r.add("LensDistortion", [] { return std::make_unique<LensDistortionNode>(); });
-    r.add("STMap", [] { return std::make_unique<STMapNode>(); });
+    r.add("LensDistortion", [] { return masked<LensDistortionNode>("LensDistortion"); });
+    r.add("STMap", [] { return masked<STMapNode>("STMap"); });
     r.add("WarpStabilize", [] { return std::make_unique<WarpStabilizeNode>(); });
 }
 

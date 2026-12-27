@@ -18,6 +18,7 @@
 
 #include "../core/Comp.h"
 #include "../core/Engine.h"
+#include "Masked.h"
 #include "NodeUtils.h"
 #include "NoiseLib.h"
 #include "Sample.h"
@@ -804,19 +805,19 @@ public:
 
 void registerCreativeNodes() {
     auto& r = NodeRegistry::instance();
-    r.add("Noise", [] { return std::make_unique<NoiseNode>(); });
-    r.add("Ramp", [] { return std::make_unique<RampNode>(); });
-    r.add("GradientMap", [] { return std::make_unique<GradientMapNode>(); });
-    r.add("HueShift", [] { return std::make_unique<HueShiftNode>(); });
-    r.add("Twirl", [] { return std::make_unique<TwirlNode>(); });
-    r.add("Kaleidoscope", [] { return std::make_unique<KaleidoscopeNode>(); });
-    r.add("Polar", [] { return std::make_unique<PolarNode>(); });
-    r.add("Mirror", [] { return std::make_unique<MirrorNode>(); });
-    r.add("IDistort", [] { return std::make_unique<IDistortNode>(); });
-    r.add("Displace", [] { return std::make_unique<DisplaceNode>(); });
-    r.add("ChromaticAberration", [] { return std::make_unique<ChromaticAberrationNode>(); });
-    r.add("Glow", [] { return std::make_unique<GlowNode>(); });
-    r.add("TimeEcho", [] { return std::make_unique<TimeEchoNode>(); });
+    r.add("Noise", [] { return masked<NoiseNode>("Noise"); });
+    r.add("Ramp", [] { return masked<RampNode>("Ramp"); });
+    r.add("GradientMap", [] { return masked<GradientMapNode>("GradientMap"); });
+    r.add("HueShift", [] { return masked<HueShiftNode>("HueShift"); });
+    r.add("Twirl", [] { return masked<TwirlNode>("Twirl"); });
+    r.add("Kaleidoscope", [] { return masked<KaleidoscopeNode>("Kaleidoscope"); });
+    r.add("Polar", [] { return masked<PolarNode>("Polar"); });
+    r.add("Mirror", [] { return masked<MirrorNode>("Mirror"); });
+    r.add("IDistort", [] { return masked<IDistortNode>("IDistort"); });
+    r.add("Displace", [] { return masked<DisplaceNode>("Displace"); });
+    r.add("ChromaticAberration", [] { return masked<ChromaticAberrationNode>("ChromaticAberration"); });
+    r.add("Glow", [] { return masked<GlowNode>("Glow"); });
+    r.add("TimeEcho", [] { return masked<TimeEchoNode>("TimeEcho"); });
 }
 
 }  // namespace strata

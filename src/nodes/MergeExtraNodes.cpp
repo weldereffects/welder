@@ -95,7 +95,7 @@ public:
     ChannelSet channels(Engine& e, double f) override {
         return unionChannels(e.channels(input(0), f), input(1) ? e.channels(input(1), f) : ChannelSet{});
     }
-    int identityInput(double f) override { return !input(1) || !input(2) || params.num("mix", f, 1) <= 0 ? 0 : -1; }
+    int identityInput(double f) override { return !input(1) || (!input(2) && !matteFromStream(maskSetting(this))) || params.num("mix", f, 1) <= 0 ? 0 : -1; }
     void render(RenderArgs& a, Image& out) override {
         ImagePtr B = a.fetch(input(0), a.region), A = a.fetch(input(1), a.region);
         out.copyFrom(*B);
@@ -105,7 +105,7 @@ public:
         std::vector<int> idx;
         for (auto& c : sel)
             if (out.ch(c) >= 0) idx.push_back(out.ch(c));
-        const MaskPlane mp = maskPlane(a.fetch(input(2), a.region), maskSetting(this));
+        const MaskPlane mp = nodeMatte(a, this, 2, maskSetting(this), a.region);
         const ImagePtr M = mp.img;
         const int mc = mp.ch;
         const bool inv = params.flag("invert_mask", false);

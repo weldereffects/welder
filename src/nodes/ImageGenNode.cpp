@@ -37,6 +37,15 @@ int snapSize(double px) {
     return std::clamp(s, kMinSize, kMaxSize);
 }
 
+std::pair<int, int> matchSize(double w, double h) {
+    if (w > 0 && h > 0 && w * h > kMatchArea) {
+        const double s = std::sqrt(kMatchArea / (w * h));
+        w *= s;
+        h *= s;
+    }
+    return {snapSize(w), snapSize(h)};
+}
+
 std::vector<LoraEntry> lorasOf(const Params& p) {
     std::vector<LoraEntry> v;
     if (!p.has("loras") || !p.data["loras"].is_array()) return v;
@@ -226,7 +235,8 @@ bool ImageGenNode::matchInput(Engine& e) {
     if (!in) return false;
     Format f = in->format(e, runFrame);
     const double s = e.scale();  // the input's full size, also with proxy on
-    setSize(std::round(f.width * f.pixelAspect / s), std::round(f.height / s));
+    const auto [w, h] = matchSize(std::round(f.width * f.pixelAspect / s), std::round(f.height / s));
+    setSize(w, h);
     return true;
 }
 

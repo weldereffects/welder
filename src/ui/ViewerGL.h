@@ -29,6 +29,12 @@ struct DisplayParams {
     // clone / reveal from another picture than the one shown (bg, bg1, another frame, #225): its texture,
     // which paintXfU/V then index (0: the source is the shown picture itself)
     unsigned int paintSrcTex = 0;
+    // A/B compare: 1 wipe, 2 over, 3 under, 4 minus, 5 difference with compareTex (the B picture, the
+    // same size as the texture drawn). A wipe shows B where wipe . (px, py, 1) > 0, in texels.
+    int compare = 0;
+    unsigned int compareTex = 0;
+    float wipe[3] = {1, 0, 0};
+    float wipeMix = 1;
     // OCIO display transform (working space -> display / view); null: plain sRGB encode
     std::shared_ptr<const color::GpuShader> ocio;
 };

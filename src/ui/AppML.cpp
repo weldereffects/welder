@@ -283,8 +283,10 @@ void App::pollML() {
     }
     // finished jobs (checked a few times a second)
     double t = nowS();
-    if (t - mlPollTime_ < 0.4 || !comp) return;
+    if (t - mlPollTime_ < 0.4) return;
     mlPollTime_ = t;
+    ml::poll();  // (a cancel the worker ignores)
+    if (!comp) return;
     std::vector<std::pair<std::string, std::string>> follow;  // (node, slot) to start once this pass is done
     for (auto& up : comp->nodes) {
         auto* m = dynamic_cast<mlnodes::MLNode*>(up.get());

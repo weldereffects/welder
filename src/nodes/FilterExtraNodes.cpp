@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "../core/Parallel.h"
+#include "Masked.h"
 #include "NodeUtils.h"
 #include "Retime.h"
 
@@ -615,14 +616,13 @@ public:
             r.known.assign((size_t)W * H, 0);
             if (B.empty()) return r;
             ImagePtr src = a.fetch(input(0), B);
-            ImagePtr mat = input(1) ? a.fetch(input(1), B) : src;
-            const int ac = mat->ch(resolveChannelName(params.str("matte_channel", "A")));
+            const EdgeMatte mat = EdgeMatte::of(a, this, 1, B);
             const int sc[3] = {src->ch("R"), src->ch("G"), src->ch("B")};
             parallelFor(H, 16, [&](long y0, long y1) {
                 for (int y = (int)y0; y < (int)y1; ++y)
                 for (int x = 0; x < W; ++x) {
                     const size_t i = (size_t)y * W + x;
-                    const float al = ac >= 0 ? mat->at(B.x1 + x, B.y1 + y, ac) : 1.0f;
+                    const float al = mat.ch >= 0 ? mat.at(B.x1 + x, B.y1 + y) : 1.0f;
                     // only the solid inside seeds the fill (the edge's own colour is mixed with what's behind)
                     r.known[i] = al >= thresh;
                     for (int c = 0; c < 3; ++c) {
@@ -672,8 +672,7 @@ public:
             return r;
         });
         ImagePtr src = a.fetch(input(0), a.region);
-        ImagePtr mat = input(1) ? a.fetch(input(1), a.region) : src;
-        const int ac = mat->ch(resolveChannelName(params.str("matte_channel", "A")));
+        const EdgeMatte mat = EdgeMatte::of(a, this, 1, a.region);
         out.copyFrom(*src);
         std::vector<int> rgb = {out.ch("R"), out.ch("G"), out.ch("B")};
         const int sc[3] = {src->ch("R"), src->ch("G"), src->ch("B")};
@@ -684,7 +683,7 @@ public:
             for (int x = out.bounds.x1; x < out.bounds.x2; ++x) {
                 const bool inFill = B.contains(x, y);
                 const size_t i = inFill ? (size_t)(y - B.y1) * W + (x - B.x1) : 0;
-                const float al = ac >= 0 ? mat->at(x, y, ac) : 1.0f;
+                const float al = mat.ch >= 0 ? mat.at(x, y) : 1.0f;
                 float* o = out.px(x, y);
                 for (int c = 0; c < 3; ++c) {
                     if (rgb[c] < 0) continue;
@@ -723,10 +722,10 @@ public:
         ImagePtr src = a.fetch(input(0), a.region);
         out.copyFrom(*src);
         auto idx = selected(*this, out, "rgba");
-        ImagePtr mat = input(1) ? a.fetch(input(1), a.region) : nullptr;
-        const int mc = mat ? mat->ch(resolveChannelName(params.str("matte_channel", "A"))) : -1;
-        auto holeAt = [&](const Image& s, const Image* m, int x, int y) {
-            if (m) return mc >= 0 ? m->at(x, y, mc) : 0.0f;
+        const bool haveMatte = input(1) || matteFromStream(params.str("matte_channel", "A"));
+        const EdgeMatte mat = haveMatte ? EdgeMatte::of(a, this, 1, a.region) : EdgeMatte{};
+        auto holeAt = [&](const Image& s, const EdgeMatte& m, int x, int y) {
+            if (m.img) return m.ch >= 0 ? m.at(x, y) : 0.0f;
             const int sa = s.ch("A");
             return sa >= 0 ? 1 - s.at(x, y, sa) : 0.0f;
         };
@@ -739,7 +738,7 @@ public:
             r.known.assign((size_t)W * H, 0);
             if (B.empty()) return r;
             ImagePtr fs = a.fetch(input(0), B);
-            ImagePtr fm = input(1) ? a.fetch(input(1), B) : nullptr;
+            const EdgeMatte fm = haveMatte ? EdgeMatte::of(a, this, 1, B) : EdgeMatte{};
             std::vector<int> sidx;
             for (int i : idx) sidx.push_back(fs->ch(out.channels[i]));
             std::vector<float> w((size_t)W * H, 0.0f);
@@ -747,7 +746,7 @@ public:
                 for (int y = (int)y0; y < (int)y1; ++y)
                 for (int x = 0; x < W; ++x) {
                     const size_t i = (size_t)y * W + x;
-                    const float hole = holeAt(*fs, fm.get(), B.x1 + x, B.y1 + y);
+                    const float hole = holeAt(*fs, fm, B.x1 + x, B.y1 + y);
                     const bool solid = std::clamp(1 - hole, 0.0f, 1.0f) >= 0.999f;
                     w[i] = solid ? 1.0f : 0.0f;
                     r.known[i] = solid;
@@ -765,7 +764,7 @@ public:
                 if (!B.contains(x, y)) continue;
                 const size_t i = (size_t)(y - B.y1) * W + (x - B.x1);
                 if (fill->known[i]) continue;
-                const float hole = mat ? (mc >= 0 ? mat->at(x, y, mc) : 0.0f) : 1.0f;
+                const float hole = mat.img ? (mat.ch >= 0 ? mat.at(x, y) : 0.0f) : 1.0f;
                 float* o = out.px(x, y);
                 for (size_t k = 0; k < idx.size(); ++k) o[idx[k]] += (fill->planes[k][i] - o[idx[k]]) * std::clamp(hole, 0.0f, 1.0f);
             }
@@ -1169,19 +1168,19 @@ void registerFilterExtraNodes() {
     r.add("MotionBlur", [] { return std::make_unique<MotionBlurNode>(); });
     r.add("Convolve", [] { return std::make_unique<ConvolveNode>(); });
     r.add("Matrix", [] { return std::make_unique<MatrixNode>(); });
-    r.add("EdgeExtend", [] { return std::make_unique<EdgeExtendNode>(); });
-    r.add("Inpaint", [] { return std::make_unique<InpaintNode>(); });
-    r.add("MarkerRemoval", [] { return std::make_unique<MarkerRemovalNode>(); });
-    r.add("DropShadow", [] { return std::make_unique<DropShadowNode>(); });
+    r.add("EdgeExtend", [] { return masked<EdgeExtendNode>("EdgeExtend"); });
+    r.add("Inpaint", [] { return masked<InpaintNode>("Inpaint"); });
+    r.add("MarkerRemoval", [] { return masked<MarkerRemovalNode>("MarkerRemoval"); });
+    r.add("DropShadow", [] { return masked<DropShadowNode>("DropShadow"); });
     r.add("Soften", [] { return std::make_unique<SoftenNode>(); });
     r.add("Laplacian", [] { return std::make_unique<LaplacianNode>(); });
     r.add("Bilateral", [] { return std::make_unique<BilateralNode>(); });
-    r.add("DegrainSimple", [] { return std::make_unique<DegrainSimpleNode>(); });
-    r.add("DegrainBlue", [] { return std::make_unique<DegrainBlueNode>(); });
+    r.add("DegrainSimple", [] { return masked<DegrainSimpleNode>("DegrainSimple"); });
+    r.add("DegrainBlue", [] { return masked<DegrainBlueNode>("DegrainBlue"); });
     r.add("GodRays", [] { return std::make_unique<GodRaysNode>(); });
     r.add("VolumeRays", [] { return std::make_unique<VolumeRaysNode>(); });
     r.add("BumpLight", [] { return std::make_unique<BumpBossNode>(); });
-    r.add("ZSlice", [] { return std::make_unique<ZSliceNode>(); });
+    r.add("ZSlice", [] { return masked<ZSliceNode>("ZSlice"); });
 }
 
 }  // namespace strata

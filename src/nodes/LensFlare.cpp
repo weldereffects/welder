@@ -10,6 +10,7 @@
 #include <cmath>
 #include <vector>
 
+#include "Masked.h"
 #include "MoGraph.h"
 
 namespace strata {
@@ -347,6 +348,6 @@ protected:
 
 }  // namespace
 
-void registerLensFlare() { NodeRegistry::instance().add("LensFlare", [] { return std::make_unique<LensFlareNode>(); }); }
+void registerLensFlare() { NodeRegistry::instance().add("LensFlare", [] { return masked<LensFlareNode>("LensFlare"); }); }
 
 }  // namespace strata

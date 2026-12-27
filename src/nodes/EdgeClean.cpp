@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "Masked.h"
 #include "NodeUtils.h"
 
 namespace strata {
@@ -66,11 +67,10 @@ public:
         // the matte
         const int W = big.width(), H = big.height();
         std::vector<float> alpha((size_t)W * H, 0.0f);
-        ImagePtr matte = input(1) ? a.fetch(input(1), big) : src;
-        const int mc = input(1) ? matte->ch(resolveChannelName(params.str("matte_channel", "A"))) : src->ch("A");
-        if (mc >= 0)
+        const EdgeMatte matte = EdgeMatte::of(a, this, 1, big);
+        if (matte.ch >= 0)
             for (int y = 0; y < H; ++y)
-                for (int x = 0; x < W; ++x) alpha[(size_t)y * W + x] = std::clamp(matte->at(big.x1 + x, big.y1 + y, mc), 0.0f, 1.0f);
+                for (int x = 0; x < W; ++x) alpha[(size_t)y * W + x] = std::clamp(matte.at(big.x1 + x, big.y1 + y), 0.0f, 1.0f);
 
         // straight colour of the image
         const bool premult = params.flag("premultiplied", true);
@@ -167,6 +167,6 @@ public:
 
 }  // namespace
 
-void registerKillOutline() { NodeRegistry::instance().add("EdgeClean", [] { return std::make_unique<KillOutlineNode>(); }); }
+void registerKillOutline() { NodeRegistry::instance().add("EdgeClean", [] { return masked<KillOutlineNode>("EdgeClean"); }); }
 
 }  // namespace strata
