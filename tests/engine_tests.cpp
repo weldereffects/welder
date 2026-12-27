@@ -157,6 +157,37 @@ private:
     retime::SharedCache<Image> kept_{3};
 };
 
+// A green screen lit from the left, with a soft shadow, and on it a solid dark block that ends in a wide blur
+// and fine hairs, all of a known matte.
+class HairScreen : public Node {
+public:
+    static constexpr int W = 320, H = 240;
+    static float light(int x) { return 1.0f - 0.4f * x / W; }
+    static float shadow(int x, int y) {
+        const float d = std::hypot((x - 240) / 50.0f, (y - 200) / 28.0f);
+        return 1 - 0.4f * std::clamp((1.4f - d) / 0.8f, 0.0f, 1.0f);
+    }
+    static float matte(int x, int y) {
+        if (y > 160 || y < 60) return 0;
+        if (x >= 40 && x < 120) return 1;
+        if (x >= 120 && x < 160) return 1 - (x - 119.5f) / 40;             // the blur
+        if (x < 40 && x >= 10 && y % 6 == 0) return 0.3f + 0.6f * x / 40;  // the hairs
+        return 0;
+    }
+    Box dod(Engine&, double) override { return Box(0, 0, W, H); }
+    ChannelSet channels(Engine&, double) override { return {"R", "G", "B", "A"}; }
+    void render(RenderArgs&, Image& out) override {
+        const float screen[3] = {0.08f, 0.5f, 0.12f}, subject[3] = {0.03f, 0.03f, 0.03f};
+        for (int y = out.bounds.y1; y < out.bounds.y2; ++y)
+            for (int x = out.bounds.x1; x < out.bounds.x2; ++x) {
+                const float m = matte(x, y), l = light(x) * shadow(x, y);
+                float* p = out.px(x, y);
+                for (int c = 0; c < 3; ++c) p[c] = subject[c] * m + screen[c] * l * (1 - m);
+                p[3] = 1;
+            }
+    }
+};
+
 class MovingScene : public Node {
 public:
     bool timeDependent() const override { return true; }
@@ -252,6 +283,7 @@ int main(int argc, char** argv) {
     registerBuiltinNodes();
     NodeRegistry::instance().add("TestPattern", [] { return std::make_unique<TestPattern>(); });
     NodeRegistry::instance().add("MovingScene", [] { return std::make_unique<MovingScene>(); });
+    NodeRegistry::instance().add("HairScreen", [] { return std::make_unique<HairScreen>(); });
     NodeRegistry::instance().add("WholeFrame", [] { return std::make_unique<WholeFrame>(); });
     NodeRegistry::instance().add("TestTexture", [] { return std::make_unique<synth::TestTexture>(); });
     auto tmp = std::filesystem::temp_directory_path() / "welder_tests";
@@ -5475,6 +5507,97 @@ int main(int argc, char** argv) {
         CHECK(WholeFrame::builds == 7);
         Engine e;
         for (int i = 0; i < 7; ++i) CHECK(got[i]->data == e.renderRegion(c->find("K"), 1 + i, Box(0, 0, 1024, 768))->data);
+    });
+
+    test("PlateExtend adaptive: hair and soft edges stay out of the plate, shadows don't (#235)", [] {
+        auto c = comp(json::array({
+            {{"name", "FG"}, {"type", "HairScreen"}},
+            {{"name", "Old"}, {"type", "PlateExtend"}, {"inputs", {"FG"}}},
+            {{"name", "New"}, {"type", "PlateExtend"}, {"inputs", {"FG"}}, {"params", {{"method", "adaptive"}, {"erode", 0}}}},
+            {{"name", "Keep"}, {"type", "PlateExtend"}, {"inputs", {"FG"}}, {"params", {{"method", "adaptive"}, {"erode", 0}, {"shadows", 0}}}},
+            {{"name", "Lvl"}, {"type", "PlateExtend"}, {"inputs", {"FG"}}, {"params", {{"method", "adaptive"}, {"level", 2}}}},
+            {{"name", "KO"}, {"type", "EdgeKey"}, {"inputs", {"FG", "Old"}}},
+            {{"name", "KN"}, {"type", "EdgeKey"}, {"inputs", {"FG", "New"}}},
+            {{"name", "KK"}, {"type", "EdgeKey"}, {"inputs", {"FG", "Keep"}}},
+            {{"name", "Grey"}, {"type", "Constant"}, {"params", {{"color", {0.3, 0.3, 0.3, 1}}}}},
+            {{"name", "None"}, {"type", "PlateExtend"}, {"inputs", {"Grey"}}, {"params", {{"method", "adaptive"}}}},
+        }), HairScreen::W, HairScreen::H);
+        auto ko = render(*c, "KO"), kn = render(*c, "KN"), kk = render(*c, "KK"), pl = render(*c, "New");
+        double eo = 0, en = 0;
+        int n = 0;
+        for (int y = 0; y < HairScreen::H; ++y)
+            for (int x = 0; x < HairScreen::W; ++x)
+                if (const float m = HairScreen::matte(x, y); m > 0.2f && m < 0.95f) {
+                    eo += std::fabs(px(ko, x, y, "A") - m);
+                    en += std::fabs(px(kn, x, y, "A") - m);
+                    ++n;
+                }
+        std::printf("  soft edges: matte off by %.3f before, %.3f adaptive\n", eo / n, en / n);
+        CHECK(en / n < 0.03);
+        CHECK(eo / n > 0.2);
+        CHECK_NEAR(px(kn, 10, 10, "A"), 0, 1e-4);     // the lit and the dim side of the screen
+        CHECK_NEAR(px(kn, 310, 10, "A"), 0, 1e-4);
+        CHECK_NEAR(px(kn, 240, 200, "A"), 0, 1e-3);   // a soft shadow on it
+        CHECK(px(kk, 240, 200, "A") > 0.2f);          // unless it is to stay
+        CHECK_NEAR(px(kn, 80, 120, "A"), 1, 1e-3);    // the subject
+        CHECK_NEAR(px(pl, 80, 120, "G"), HairScreen::light(80) * 0.5f, 0.02);  // with screen behind it
+        CHECK_NEAR(px(render(*c, "Lvl"), 10, 10, "G"), 2 * px(pl, 10, 10, "G"), 1e-5);
+        CHECK_NEAR(px(render(*c, "None"), 10, 10, "G"), 0, 1e-6);
+        Engine half;
+        half.setScale(0.5);
+        CHECK_NEAR(px(half.renderRegion(c->find("KN"), 1, Box(0, 0, HairScreen::W / 2, HairScreen::H / 2)), 40, 60, "A"), 1, 1e-3);
+    });
+
+    test("EdgeKey: clips, bias, replace colours, garbage, key input, views (#235)", [] {
+        auto key = [](json params, std::array<double, 3> fg, json more = json::array()) {
+            json in = {"F", "C"};
+            for (auto& m : more) in.push_back(m);
+            params["screen_type"] = "green";
+            auto c = comp(json::array({
+                {{"name", "F"}, {"type", "Constant"}, {"params", {{"color", {fg[0], fg[1], fg[2], 0.25}}}}},
+                {{"name", "C"}, {"type", "Constant"}, {"params", {{"color", {0.1, 0.5, 0.1, 1}}}}},
+                {{"name", "One"}, {"type", "Constant"}, {"params", {{"color", {1, 1, 1, 1}}}}},
+                {{"name", "K"}, {"type", "EdgeKey"}, {"inputs", in}, {"params", params}},
+            }), 4, 4);
+            auto k = render(*c, "K");
+            return std::array<float, 4>{px(k, 1, 1, "R"), px(k, 1, 1, "G"), px(k, 1, 1, "B"), px(k, 1, 1, "A")};
+        };
+        const std::array<double, 3> half{0.25, 0.45, 0.25};  // a grey 0.4 over half the screen: excess 0.2 of 0.4
+        auto a = key({}, half);
+        CHECK_NEAR(a[3], 0.5, 1e-5);
+        CHECK_NEAR(a[0], 0.2, 1e-5);
+        CHECK_NEAR(a[1], 0.2, 1e-5);  // the screen is out of it
+        CHECK_NEAR(key({{"clip_black", 0.25}}, half)[3], 1.0 / 3, 1e-4);
+        CHECK_NEAR(key({{"clip_black", 0.6}}, half)[1], 0, 1e-6);  // clipped away: nothing left in rgb
+        auto w = key({{"clip_white", 0.5}}, half);
+        CHECK_NEAR(w[3], 1, 1e-4);
+        CHECK_NEAR(w[1], 0.45, 1e-4);  // source: the plate as it was
+        CHECK_NEAR(key({{"clip_white", 0.5}, {"screen_replace", "none"}}, half)[1], 0.2, 1e-5);
+        w = key({{"clip_white", 0.5}, {"screen_replace", "soft colour"}}, half);
+        CHECK(w[1] > 0.3f);
+        CHECK_NEAR(w[0], w[1], 1e-5);  // solid again, without the green
+        CHECK_NEAR(key({{"clip_white", 0.5}, {"screen_replace", "hard colour"}, {"screen_replace_color", {1, 0, 0, 1}}}, half)[0], 0.7, 1e-4);
+        auto core = key({{"inside_replace", "soft colour"}}, half, {nullptr, nullptr, "One"});
+        CHECK_NEAR(core[3], 1, 1e-5);
+        CHECK_NEAR(core[0], core[1], 1e-5);
+        auto gb = key({}, {0.8, 0.5, 0.4}, {nullptr, "One"});
+        for (float v : gb) CHECK_NEAR(v, 0, 1e-6);  // garbage takes the picture out too, not only the matte
+        CHECK_NEAR(key({}, half, {nullptr, nullptr, nullptr, "C"})[3], 0, 1e-5);  // the matte comes from the key input
+        CHECK(key({{"alpha_bias", {0.5, 0.6, 0.5, 1}}}, half)[3] > 0.51f);
+        auto nk = key({{"no_key", true}}, half);
+        CHECK_NEAR(nk[3], 0.25, 1e-6);
+        CHECK_NEAR(nk[1], 0.2, 1e-5);
+        CHECK(key({}, {0.0, 0.3, 0.05})[0] < 0);
+        CHECK_NEAR(key({{"clamp_negative", true}}, {0.0, 0.3, 0.05})[0], 0, 1e-6);
+        CHECK_NEAR(key({{"output", "matte"}}, half)[1], 0.5, 1e-5);
+        CHECK_NEAR(key({{"output", "unpremultiplied"}}, half)[1], 0.4, 1e-4);
+        const std::array<double, 3> veil{0.5, 0.7, 0.5};  // white over half the screen: brighter than it, but no highlight
+        CHECK(key({{"hdr", true}}, veil)[3] > 0.6f);
+        CHECK_NEAR(key({{"hdr", true}, {"hdr_above", 1}}, veil)[3], 0.5, 1e-5);
+        CHECK(key({{"hdr", true}, {"hdr_above", 1}}, {6.0, 6.4, 6.0})[3] > 0.9f);
+        auto bl = key({{"use_bkg_luminance", true}}, {0.1, 0.5, 0.1}, {"One"});
+        CHECK_NEAR(bl[1], 0, 1e-5);  // clear screen stays clear
+        CHECK(key({{"use_bkg_luminance", true}}, half, {"One"})[1] > 0.21f);
     });
 
     test("PlateExtend: plates at two scales and from two engines at once stay right (#45)", [] {
