@@ -250,7 +250,7 @@ private:
         P->box = D;
         const int W = D.width(), H = D.height();
         const size_t N = (size_t)W * H;
-        auto src = copyOf(*a.engine.renderRegion(input(0), f, D), D, {"R", "G", "B"});
+        auto src = copyOf(*a.seen(input(0), a.engine.renderRegion(input(0), f, D)), D, {"R", "G", "B"});
         const bool blue = params.str("screen", "green") == "blue";
         const int si = blue ? 2 : 1;
         // the screen key: how far the screen channel leads the others
@@ -275,7 +275,7 @@ private:
         }
         P->rgb.assign(N * 3, 0);
         if (input(1)) {  // the given clean plate
-            auto cp = copyOf(*a.engine.renderRegion(input(1), f, D), D, {"R", "G", "B"});
+            auto cp = copyOf(*a.seen(input(1), a.engine.renderRegion(input(1), f, D)), D, {"R", "G", "B"});
             std::copy(cp->data.begin(), cp->data.end(), P->rgb.begin());
         } else {  // the screen's own pixels, holes filled, smoothed
             std::vector<float> col(N * 3), w(N);
@@ -722,12 +722,12 @@ void pushPullFill(std::vector<float>& col, std::vector<float>& w, int W, int H, 
 void registerKeyingExtraNodes() {
     auto& r = NodeRegistry::instance();
     r.add("SpillSuppress", [] { return masked<SpillSuppressNode>("SpillSuppress"); });
-    r.add("ScreenClean", [] { return std::make_unique<ScreenCleanNode>(); });
+    r.add("ScreenClean", [] { return masked<ScreenCleanNode>("ScreenClean"); });
     r.add("LightWrap", [] { return masked<LightWrapNode>("LightWrap"); });
     r.add("Bandpass", [] { return std::make_unique<BandpassNode>(); });
     r.add("ChromaBlur", [] { return masked<ChromaBlurNode>("ChromaBlur"); });
     r.add("ErodeFine", [] { return std::make_unique<ErodeFineNode>(); });
-    r.add("MatteRefine", [] { return std::make_unique<MatteRefineNode>(); });
+    r.add("MatteRefine", [] { return masked<MatteRefineNode>("MatteRefine"); });
 }
 
 }  // namespace strata

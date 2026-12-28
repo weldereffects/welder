@@ -319,7 +319,7 @@ int main(int argc, char** argv) {
         // a few whose defaults change nothing
         const std::map<std::string, json> tweak = {
             {"CameraShake", {{"amplitude", 6}}}, {"Dilate", {{"size", 2}}}, {"Twirl", {{"radius", 40}, {"angle", 90}}},
-            {"HueShift", {{"hue_rotation", 90}}}, {"Kaleidoscope", {{"segments", 5}}}, {"Repeat", {{"rows", 2}}}, {"ChromaticAberration", {{"amount", 3}}}};
+            {"HueShift", {{"hue_rotation", 90}}}, {"Kaleidoscope", {{"segments", 5}}}, {"Denoise", {{"channels", "rgba"}}}, {"Repeat", {{"rows", 2}}}, {"ChromaticAberration", {{"amount", 3}}}};
         int masked = 0, layered = 0, acting = 0;
         std::vector<std::string> idle;
         for (auto& type : NodeRegistry::instance().types()) {
@@ -344,7 +344,7 @@ int main(int argc, char** argv) {
             {
                 // (a second input only where the node has one of its own)
                 auto n = NodeRegistry::instance().create(type);
-                CHECK(n->inputLabel(n->maxInputs() - 1) == "mask" || type == "EdgeKey");  // (garbage and core are its masks)
+                CHECK(n->inputLabel(n->maxInputs() - 1) == "mask" || (f & kMaskedKeyer));  // (garbage and core are their masks)
                 if (n->maxInputs() < 3 || type == "Defocus" || type == "LightWrap") {
                     for (auto& j : nodes)
                         if (j.contains("inputs")) j["inputs"] = json::array({"S"});
@@ -418,7 +418,7 @@ int main(int argc, char** argv) {
             started += p.value("channels", "") == "rgba";
         }
         CHECK(started > 60);
-        for (const char* t : {"Blur", "Denoise", "EdgeKey", "PlateExtend"}) CHECK(newNodeParams(t).value("channels", "") == "rgba");
+        for (const char* t : {"Blur", "EdgeKey", "ScreenKeyer", "Keyer", "PlateExtend"}) CHECK(newNodeParams(t).value("channels", "") == "rgba");
         for (const char* t : {"Write", "NaNKiller", "CameraShake", "Retime", "FlowRetime", "STMap", "Grade"}) CHECK(!newNodeParams(t).contains("channels"));
         CHECK(newNodeParams("EdgeKey")["hdr"] == true && newNodeParams("EdgeKey")["hdr_above"] == 1);
         // on a picture with nothing but rgba it's what "all" gives, bbox included; on one with layers they stay as they were
@@ -454,6 +454,145 @@ int main(int argc, char** argv) {
                     worst = std::max<double>(worst, std::fabs(px(a, x, y, p) - px(b, x, y, q)));
         if (worst > 1e-4) std::printf("  off by %g\n", worst);
         CHECK(worst <= 1e-4);
+    });
+
+    test("Every keyer has channels; on a layer with no alpha the matte goes to the main alpha (#245)", [] {
+        for (auto& d : strata::ui::nodeDefs())
+            if (d.category == "Keyer" && d.type != "Cryptomatte")  // (that one picks its own layer)
+                CHECK(std::any_of(d.knobs.begin(), d.knobs.end(), [](auto& k) { return k.name == "channels"; }));
+        // the screen plate in a layer of three channels, the main picture black and its alpha 0
+        for (const char* type : {"ScreenKeyer", "EdgeKey", "ChromaKeyer", "Keyer", "HueKeyer"}) {
+            const json p = {{"screen_color", {0.1, 0.6, 0.15, 1}}}, q = {{"screen_color", {0.1, 0.6, 0.15, 1}}, {"channels", "beauty"}};
+            auto c = comp({{{"name", "FG"}, {"type", "HairScreen"}},
+                           {{"name", "In"}, {"type", "Shuffle"}, {"inputs", {"FG"}},
+                            {"params", {{"mapping", {{"beauty.red", "R"}, {"beauty.green", "G"}, {"beauty.blue", "B"},
+                                                     {"R", "black"}, {"G", "black"}, {"B", "black"}, {"A", "black"}}}}}},
+                           {{"name", "K0"}, {"type", type}, {"inputs", {"FG"}}, {"params", p}},
+                           {{"name", "K1"}, {"type", type}, {"inputs", {"In"}}, {"params", q}}}, 320, 240);
+            ImagePtr a = render(*c, "K0"), b = render(*c, "K1");
+            double worst = 0, lo = 1, hi = 0;
+            for (int y = 50; y < 170; y += 3)
+                for (int x = 0; x < 320; ++x) {
+                    worst = std::max<double>(worst, std::fabs(px(a, x, y, "A") - px(b, x, y, "A")));
+                    worst = std::max<double>(worst, std::fabs(px(a, x, y, "G") - px(b, x, y, "beauty.green")));
+                    worst = std::max<double>(worst, std::fabs(px(b, x, y, "G")));
+                    lo = std::min<double>(lo, px(b, x, y, "A")), hi = std::max<double>(hi, px(b, x, y, "A"));
+                }
+            if (worst > 1e-4 || hi - lo < 0.3) std::printf("  %s: off by %g, matte %g..%g\n", type, worst, lo, hi);
+            CHECK(worst <= 1e-4);
+            CHECK(hi - lo >= 0.3);
+        }
+        // MatteRefine on a layer that is one matte works on that matte
+        auto c = comp({{{"name", "S"}, {"type", "LayeredScene"}},
+                       {{"name", "A"}, {"type", "Shuffle"}, {"inputs", {"S"}}, {"params", {{"mapping", {{"A", "mask.a"}}}}}},
+                       {{"name", "M0"}, {"type", "MatteRefine"}, {"inputs", {"A"}}},
+                       {{"name", "M1"}, {"type", "MatteRefine"}, {"inputs", {"S"}}, {"params", {{"channels", "mask"}}}}}, 96, 64);
+        ImagePtr s = render(*c, "S", 3), m0 = render(*c, "M0", 3), m1 = render(*c, "M1", 3);
+        double off = 0, moved = 0;
+        for (int x = 0; x < 96; ++x) {
+            off = std::max<double>(off, std::fabs(px(m0, x, 30, "A") - px(m1, x, 30, "mask.a")));
+            moved = std::max<double>(moved, std::fabs(px(m1, x, 30, "mask.a") - px(s, x, 30, "mask.a")));
+        }
+        CHECK(off < 1e-5);
+        CHECK(moved > 0.05);
+    });
+
+    test("ScreenClean takes a clean plate from the layer it works on (#245)", [] {
+        auto c = comp({{{"name", "FG"}, {"type", "HairScreen"}},
+                       {{"name", "In"}, {"type", "Shuffle"}, {"inputs", {"FG"}},
+                        {"params", {{"mapping", {{"beauty.red", "R"}, {"beauty.green", "G"}, {"beauty.blue", "B"}, {"R", "black"}, {"G", "black"}, {"B", "black"}}}}}},
+                       {{"name", "P0"}, {"type", "Blur"}, {"inputs", {"FG"}}, {"params", {{"size", 20}}}},
+                       {{"name", "P1"}, {"type", "Blur"}, {"inputs", {"In"}}, {"params", {{"size", 20}}}},
+                       {{"name", "C0"}, {"type", "ScreenClean"}, {"inputs", {"FG", "P0"}}},
+                       {{"name", "C1"}, {"type", "ScreenClean"}, {"inputs", {"In", "P1"}}, {"params", {{"channels", "beauty"}}}}}, 320, 240);
+        ImagePtr f = render(*c, "FG"), a = render(*c, "C0"), b = render(*c, "C1");
+        double worst = 0, moved = 0;
+        for (int y = 50; y < 170; y += 3)
+            for (int x = 0; x < 320; ++x) {
+                worst = std::max<double>(worst, std::fabs(px(a, x, y, "G") - px(b, x, y, "beauty.green")));
+                moved = std::max<double>(moved, std::fabs(px(a, x, y, "G") - px(f, x, y, "G")));
+            }
+        CHECK(worst < 1e-4);
+        CHECK(moved > 0.01);
+    });
+
+    test("Denoise on all channels cleans every layer, extra channels too (#245)", [] {
+        const int W = 160, H = 120;
+        auto dir = std::filesystem::temp_directory_path() / "welder_tests" / "denoise_layers";
+        std::filesystem::create_directories(dir);
+        std::mt19937 rng(5);
+        std::normal_distribution<float> nd(0, 0.03f);
+        const ChannelSet chans = {"R", "G", "B", "A", "diffuse.red", "diffuse.green", "diffuse.blue", "diffuse.fog", "depth.Z", "id.x"};
+        Image im(Box(0, 0, W, H), chans);
+        auto ideal = [&](int x, int c) { return c == 9 ? 0.5f : c == 8 ? 40.0f + (x > W / 2 ? 10.0f : 0.0f) : 0.3f + (x > W / 2 ? 0.2f : 0.0f) + 0.02f * c; };
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
+                for (int c = 0; c < (int)chans.size(); ++c) im.px(x, y)[c] = ideal(x, c) + (c == 9 ? 0 : nd(rng) * (c == 8 ? 20 : 1));
+        for (int x = 0; x < W; ++x) im.px(x, 0)[8] = std::numeric_limits<float>::infinity();  // the sky's depth
+        Format fmt;
+        fmt.width = W, fmt.height = H;
+        ExrWriteOptions o;
+        o.type = ExrPixelType::Float;
+        writeExr((dir / "l.exr").string(), im, fmt, o);
+        auto dn = [&](const char* name, json ch) {
+            json p = {{"temporal_frames", 0}};
+            if (!ch.is_null()) p["channels"] = ch;
+            return json{{"name", name}, {"type", "Denoise"}, {"inputs", {"R"}}, {"params", p}};
+        };
+        auto c = comp({{{"name", "R"}, {"type", "Read"}, {"params", {{"file", (dir / "l.exr").string()}}}},
+                       dn("Old", nullptr), dn("Rgb", "rgb"), dn("All", "all"), dn("Dif", "diffuse"), dn("Z", "depth")}, W, H);
+        ImagePtr r = render(*c, "R"), old = render(*c, "Old"), rgb = render(*c, "Rgb"), all = render(*c, "All"), dif = render(*c, "Dif"), z = render(*c, "Z");
+        auto err = [&](const ImagePtr& i, int k) {
+            double s = 0;
+            long n = 0;
+            for (int y = 8; y < H - 8; ++y)
+                for (int x = 8; x < W - 8; ++x) {
+                    const double d = px(i, x, y, chans[k]) - ideal(x, k);
+                    s += d * d, ++n;
+                }
+            return std::sqrt(s / n);
+        };
+        auto same = [&](const ImagePtr& a, const ImagePtr& b, int k) {
+            for (int y = 1; y < H; y += 3)
+                for (int x = 0; x < W; ++x)
+                    if (px(a, x, y, chans[k]) != px(b, x, y, chans[k])) return false;
+            return true;
+        };
+        for (int k = 0; k < 10; ++k) {
+            const double e0 = err(r, k);
+            if (k < 9) {
+                CHECK(err(all, k) < e0 * 0.6);
+                if (err(all, k) >= e0 * 0.6) std::printf("  %s: %g -> %g\n", chans[k].c_str(), e0, err(all, k));
+            } else CHECK(same(all, r, k));  // (nothing to clean)
+            CHECK(same(old, rgb, k));       // a comp with no choice in it: rgb, as before
+            CHECK(same(old, r, k) == (k > 2));
+            CHECK(same(dif, k >= 4 && k <= 7 ? all : r, k));
+            CHECK(same(z, k == 8 ? all : r, k));
+        }
+        CHECK(std::isinf(px(all, 30, 0, "depth.Z")));
+        CHECK(std::isfinite(px(all, 30, 1, "depth.Z")));
+    });
+
+    test("What a dropped wire suggests: nodes that exist and fit (#245)", [] {
+        using strata::ui::suggestedNodes;
+        auto& reg = NodeRegistry::instance();
+        for (auto& d : strata::ui::nodeDefs()) {
+            if (!reg.has(d.type)) continue;
+            auto n = reg.create(d.type);
+            for (const std::string& t : suggestedNodes(d.type, -1, "")) {
+                CHECK(strata::ui::nodeDef(t) && reg.has(t));
+                if (!reg.has(t)) std::printf("  no %s (after %s)\n", t.c_str(), d.type.c_str());
+                else CHECK(reg.create(t)->maxInputs() > 0);
+            }
+            for (int i = 0; i < std::min(n->maxInputs(), 8); ++i)
+                for (const std::string& t : suggestedNodes(d.type, i, n->inputLabel(i))) {
+                    CHECK(strata::ui::nodeDef(t) && reg.has(t));
+                    if (!reg.has(t)) std::printf("  no %s (into %s)\n", t.c_str(), d.type.c_str());
+                }
+        }
+        CHECK(suggestedNodes("Grade", 1, "mask")[0] == "PowerRoto");
+        CHECK(suggestedNodes("EdgeKey", 1, "c")[0] == "PlateExtend");
+        CHECK(suggestedNodes("Read", -1, "")[0] == "Write");
     });
 
     test("Keyers: garbage and core mattes from a channel, inverted or not (#245)", [] {

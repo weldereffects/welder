@@ -13,9 +13,12 @@
 // Both work on whole frames (optical flow needs them), computed once per frame and
 // shared by every tile.
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <functional>
 #include <map>
 #include <mutex>
+#include <set>
 
 #include "../core/Engine.h"
 #include "../core/Node.h"
@@ -335,16 +338,121 @@ private:
         Engine& e = a.engine;
         const double f = a.frame;
         const int W = D.width(), H = D.height();
-        ChannelSet chans = channels(e, f);
-        auto frameImg = [&](double fr) {
-            auto src = a.seen(input(0), e.renderRegion(input(0), fr, D));
+        const ChannelSet chans = channels(e, f);
+        auto whole = [&](double fr) {
             auto img = std::make_shared<Image>(D, chans);
-            img->copyFrom(*src);
+            img->copyFrom(*e.renderRegion(input(0), fr, D));
             return img;
         };
-        auto cur = frameImg(f);
+        auto cur = whole(f);
         auto out = std::make_shared<Image>(*cur);
-        if (cur->ch("R") < 0) return out;  // nothing to clean
+        const std::vector<Group> groups = groupsOf(chans);
+        if (groups.empty()) return out;  // nothing to clean
+        // the frames around this one, with every channel (each group is cleaned from the same ones)
+        std::map<double, std::shared_ptr<const Image>> frames{{f, cur}};
+        auto frameAt = [&](double fr) {
+            auto& img = frames[fr];
+            if (!img) img = whole(fr);
+            return img;
+        };
+        const bool showNoise = params.str("output", "denoised") == "noise";
+        const int nc = out->nch();
+        for (const Group& g : groups) {
+            if (e.cancelled()) throw RenderCancelled();
+            auto res = g.main || !flat(*cur, g) ? clean(a, D, g, frameAt) : nullptr;  // (an even layer has nothing to clean)
+            for (int k = 0; k < 3; ++k) {
+                if (g.ch[k] < 0 || (k > 0 && g.ch[k] == g.ch[0])) continue;
+                for (size_t q = 0; q < (size_t)W * H; ++q) {
+                    const float s = cur->data[q * nc + g.ch[k]];
+                    if (!std::isfinite(s)) continue;  // (a depth's endless background)
+                    out->data[q * nc + g.ch[k]] = res ? res->data[q * 3 + k] : showNoise ? 0.0f : s;
+                }
+            }
+        }
+        return out;
+    }
+
+    // What is cleaned together: a layer's red, green and blue as one colour picture, any other channel on its own.
+    struct Group {
+        int ch[3] = {-1, -1, -1};     // in the input's channels (a single one: all three the same)
+        int guide[3] = {-1, -1, -1};  // the picture the motion is found on
+        bool main = false;            // the main R, G, B
+        bool byMain = false;          // ... are the guide
+    };
+
+    std::vector<Group> groupsOf(const ChannelSet& chans) const {
+        const ChannelSet sel = parseChannels(params, "channels", "rgb", chans);
+        std::map<std::string, std::array<int, 3>> colour;  // layer -> its red, green, blue
+        auto place = [](const std::string& c, std::string& layer) {
+            const size_t dot = c.rfind('.');
+            layer = dot == std::string::npos ? "" : c.substr(0, dot);
+            std::string n = dot == std::string::npos ? c : c.substr(dot + 1);
+            for (char& x : n) x = (char)std::tolower((unsigned char)x);
+            return n == "r" || n == "red" ? 0 : n == "g" || n == "green" ? 1 : n == "b" || n == "blue" ? 2 : -1;
+        };
+        std::string layer;
+        for (size_t i = 0; i < chans.size(); ++i)
+            if (const int k = place(chans[i], layer); k >= 0) colour.try_emplace(layer, std::array<int, 3>{-1, -1, -1}).first->second[k] = (int)i;
+        for (auto it = colour.begin(); it != colour.end();) {  // (the main picture may be R alone: a grey one)
+            const auto& c = it->second;
+            it = it->first.empty() ? (c[0] < 0 ? colour.erase(it) : std::next(it)) : (c[0] < 0 || c[1] < 0 || c[2] < 0 ? colour.erase(it) : std::next(it));
+        }
+        std::vector<Group> out;
+        std::set<std::string> done;
+        for (const std::string& c : sel) {
+            const int i = channelIndex(chans, c);
+            if (i < 0) continue;
+            const int k = place(c, layer);
+            const auto own = colour.find(layer);
+            Group g;
+            if (k >= 0 && own != colour.end()) {
+                if (!done.insert(layer).second) continue;
+                std::copy(own->second.begin(), own->second.end(), g.ch);
+                std::copy(g.ch, g.ch + 3, g.guide);
+                g.main = g.byMain = layer.empty();
+            } else {
+                std::fill(g.ch, g.ch + 3, i);
+                // it moves as its layer's colour does, or as the picture
+                const auto by = own != colour.end() ? own : colour.find("");
+                g.byMain = by != colour.end() && by->first.empty();
+                if (by != colour.end()) std::copy(by->second.begin(), by->second.end(), g.guide);
+                else std::copy(g.ch, g.ch + 3, g.guide);
+            }
+            out.push_back(g);
+        }
+        return out;
+    }
+
+    static bool flat(const Image& img, const Group& g) {
+        const size_t nc = (size_t)img.nch();
+        for (int c : g.ch)
+            for (size_t i = 0; c >= 0 && i < img.data.size(); i += nc)
+                if (img.data[i + c] != img.data[c]) return false;
+        return true;
+    }
+
+    // Three of an image's channels as R, G, B (a missing one: as red).
+    static std::shared_ptr<Image> picture(const Image& img, const int (&ch)[3]) {
+        auto r = std::make_shared<Image>(img.bounds, ChannelSet{"R", "G", "B"});
+        const int nc = img.nch();
+        parallelFor(img.bounds.height(), [&](int b, int e2) {
+            const size_t W = (size_t)img.bounds.width();
+            for (size_t q = b * W; q < e2 * W; ++q)
+                for (int k = 0; k < 3; ++k) {
+                    const float v = img.data[q * nc + (ch[k] >= 0 ? ch[k] : ch[0])];
+                    r->data[q * 3 + k] = std::isfinite(v) ? v : 0.0f;
+                }
+        });
+        return r;
+    }
+
+    std::shared_ptr<Image> clean(RenderArgs& a, const Box& D, const Group& g, const std::function<std::shared_ptr<const Image>(double)>& frameAt) {
+        Engine& e = a.engine;
+        const double f = a.frame;
+        const int W = D.width(), H = D.height();
+        const bool ownGuide = std::equal(g.ch, g.ch + 3, g.guide);
+        auto cur = picture(*frameAt(f), g.ch);
+        auto out = std::make_shared<Image>(*cur);
         YCC c = toYCC(*cur);
         // the noise, measured (or set by hand)
         // (Cb and Cr apart: the blue channel is usually much the noisier)
@@ -381,20 +489,20 @@ private:
             const double nf = f + d;
             if (r.valid && (nf < r.first - 1e-6 || nf > r.last + 1e-6)) continue;
             if (e.cancelled()) throw RenderCancelled();
-            auto nb = frameImg(nf);
+            auto nb = picture(*frameAt(nf), g.ch);
             YCC n = toYCC(*nb);
             std::shared_ptr<const Flow> fl;
             if (motion) {
-                if (!lc) lc = std::make_shared<Plane>(luminance(*cur, wts));
+                if (!lc) lc = std::make_shared<Plane>(luminance(ownGuide ? *cur : *picture(*frameAt(f), g.guide), wts));
                 FlowOptions o;
                 o.detail = params.num("vector_detail", f, 0.25);
                 o.smoothness = 0.5;
                 o.cancelled = [&e] { return e.cancelled(); };
                 uint64_t fk = hashCombine(hashCombine(e.hash(input(0), f), e.hash(input(0), nf)), (uint64_t)(o.detail * 1e6));
                 fk = hashCombine(fk, ((uint64_t)(uint32_t)D.x2 << 32) ^ (uint32_t)D.y2);
-                if (a.view) fk = hashString(params.data.value("channels", json()).dump(), fk);
+                if (!g.byMain) fk = hashCombine(fk, ((uint64_t)(uint32_t)g.guide[0] << 32) ^ (uint64_t)(g.guide[1] * 1024 + g.guide[2]));
                 fl = flows_.get(fk, [&] {
-                    Plane ln = luminance(*nb, wts);
+                    Plane ln = luminance(ownGuide ? *nb : *picture(*frameAt(nf), g.guide), wts);
                     return std::make_shared<Flow>(estimateFlow(*lc, ln, o));
                 });
             }

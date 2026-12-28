@@ -1819,6 +1819,15 @@ static void drawPreferences(App& app, UiState& ui) {
                       "Creating a Merge (or any node with an A input) with a node selected pipes the selected node into A.\n"
                       "Off: into B, the first input."))
         app.saveSettings();
+    ImGui::TextUnformatted("A wire dropped in empty space lists first:");
+    ImGui::Indent();
+    if (kit::checkbox("nodes that fit it", &app.wireSuggestFit,
+                      "The nodes usually connected there: a roto for a mask or a core matte, PlateExtend for EdgeKey's clean plate,\n"
+                      "Write, RotoPaint, Blur and Grade after an output"))
+        app.saveSettings();
+    if (kit::checkbox("recent nodes", &app.wireSuggestRecent, "The node types you made last")) app.saveSettings();
+    if (kit::checkbox("most used nodes", &app.wireSuggestUsed, "The node types you make most often")) app.saveSettings();
+    ImGui::Unindent();
     if (kit::checkbox("Dropped images bring their sequence", &app.dropSequences,
                       "Dropping one frame of an image sequence on the node graph makes a Read for the whole sequence,\n"
                       "and dropping a folder makes one Read per sequence in it and its subfolders.\n"
