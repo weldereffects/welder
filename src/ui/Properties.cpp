@@ -20,6 +20,7 @@
 #include "nodes/AbcExport.h"
 #include "nodes/MLNodes.h"
 #include "nodes/TrackMaskScene.h"
+#include "nodes/Masked.h"
 #include "nodes/NodeUtils.h"
 #include "core/Schema.h"
 #include "imgui_internal.h"
@@ -2567,7 +2568,8 @@ const std::vector<float>& keyerHistogram(App& app, Node* n) {
     const std::string op = n->params.str("operation", "luminance key");
     Engine& ue = app.uiEngine();
     const double f = app.frame;
-    const std::string key = op + "|" + std::to_string(ue.hash(in, f)) + "|" + std::to_string(f);
+    const json chans = n->params.data.value("channels", json("all"));
+    const std::string key = op + "|" + chans.dump() + "|" + std::to_string(ue.hash(in, f)) + "|" + std::to_string(f);
     if (key != h.key && !h.job.valid()) {
         h.pending = key;
         const std::string name = n->name;
@@ -2591,6 +2593,8 @@ const std::vector<float>& keyerHistogram(App& app, Node* n) {
                 const double s = std::min(1.0, 320.0 / std::max(1, std::max(fm.width, fm.height)));
                 e.setScale(s);
                 ImagePtr im = e.renderRegion(src, f, Box(0, 0, std::max(1, (int)std::ceil(fm.width * s)), std::max(1, (int)std::ceil(fm.height * s))));
+                if (const std::string l = soleLayer(kn->params, "channels", im->channels); !l.empty())  // the layer it keys
+                    im = LayerView(kn, l, im->channels).see(src, im);
                 const int R = im->ch("R"), G = im->ch("G"), B = im->ch("B"), A = im->ch("A");
                 for (int y = im->bounds.y1; y < im->bounds.y2; ++y)
                     for (int x = im->bounds.x1; x < im->bounds.x2; ++x) {

@@ -84,6 +84,17 @@ ok "Esc puts the wire away" '[ "$(echo "$out" | grep "inputs K" | head -1)" = "K
 out=$(run "gclick=50,210;gshiftclick=350,10;key=shift+i;key=2;inputs=K" picktwo)
 ok "two selected: the second goes into the first" '[ "$(echo "$out" | grep "inputs K" | head -1)" = "KEYS inputs K: fg=Fg c=Dn" ]'
 
+# A wire dropped in empty space suggests what fits there (#245); Enter makes the first and connects it
+out=$(run "gdrag=50,32,-250,130;suggest;key=enter;inputs=Write1" suggestout)
+ok "from an output: Write first, connected" 'echo "$out" | grep -q "suggest \[suggested\] Write RotoPaint Blur Grade" && echo "$out" | grep -q "inputs Write1: =Fg"'
+out=$(run "sel=K;gat=50,300;key=shift+i;key=2;gat=100,100;gclick=-120,120;suggest;key=enter;inputs=K" suggestc)
+ok "from EdgeKey's c: PlateExtend first, connected" 'echo "$out" | grep -q "suggest \[suggested\] PlateExtend" && echo "$out" | grep -q "inputs K: fg=Fg c=PlateExtend1"'
+out=$(run "add=Median;add=Median;add=Saturation;add=Camera;sel=K;gdrag=50,232,60,430;suggest" suggestrecent)
+ok "then the recent nodes and the most used, none twice" 'echo "$out" | grep -q "\[recent\] Saturation Median"'
+# the graph scrolls under a wire picked from the list when it nears the edge
+out=$(run "gpan;sel=K;gat=50,300;key=shift+i;key=6;gat=200,120;gpan;gedge=1;gpan;key=esc" pickscroll)
+ok "a picked wire at the edge scrolls the graph" '[ "$(echo "$out" | grep gpan | sed -n 1p)" = "$(echo "$out" | grep gpan | sed -n 2p)" ] && [ "$(echo "$out" | grep gpan | sed -n 2p)" != "$(echo "$out" | grep gpan | sed -n 3p)" ]'
+
 # Cutting viewers' pipes: undo puts them back (#46; undo otherwise leaves the viewers' routing alone)
 cat > "$WORK/comp.weld" <<'JSON'
 {"strata": 1, "format": {"width": 640, "height": 360}, "frame_range": [1, 1], "fps": 24,

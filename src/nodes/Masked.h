@@ -26,6 +26,7 @@ enum MaskedFlags {
     kMaskedChannels = 2,  // adds the channels knob
     kMaskedOwnMix = 4,    // the node has a mix of its own: no second one
     kMaskedAllCh = 8,     // it treats every channel alike already: a layer needs no showing as RGBA
+    kMaskedKeyer = 16,    // it makes a matte: on a layer with no alpha of its own that goes to the main alpha
 };
 
 inline int maskedFlags(const std::string& type) {
@@ -34,13 +35,15 @@ inline int maskedFlags(const std::string& type) {
         auto put = [&](int f, std::initializer_list<const char*> types) {
             for (const char* n : types) m[n] = f;
         };
-        const int M = kMaskedMask, C = kMaskedChannels, X = kMaskedOwnMix, A = kMaskedAllCh;
-        put(M | C, {"Log2Lin", "LensFlare", "Rain", "Denoise", "DropShadow", "EdgeExtend", "ZSlice", "Despill", "PlateExtend",
+        const int M = kMaskedMask, C = kMaskedChannels, X = kMaskedOwnMix, A = kMaskedAllCh, K = kMaskedKeyer;
+        put(M | C, {"Log2Lin", "LensFlare", "Rain", "DropShadow", "EdgeExtend", "ZSlice", "Despill", "PlateExtend",
                     "Bars", "BoxGrid", "CodeRain", "FlowLines", "NoisePattern", "PatternGrid", "Radar", "Scatter", "Shape",
                     "Waveform", "Ramp", "ChromaSpiral", "Flux", "Folded", "Puddle", "LightLeak", "Plasma",
                     "Vignette", "Zap",                     "ChromaticAberration",                     });
         put(M | C | A, {"Stutter", "FrameBlend", "TemporalMedian", "TimeBlur", "TimeEcho", "CameraShake", "Displace", "FlowMap", "IDistort", "Kaleidoscope", "LensDistortion", "Mirror", "Polar", "STMap", "Tile", "Twirl", "InfiniteZoom", "Repeat"});
-        put(C, {"EdgeKey"});  // (garbage and core are its masks)
+        put(M | C | A, {"Denoise"});  // (it goes through the chosen layers itself)
+        put(C | K, {"EdgeKey", "ScreenKeyer", "ChromaKeyer", "Keyer", "HueKeyer", "Difference", "MatteRefine"});  // (garbage and core are their masks)
+        put(C, {"ScreenClean"});
         put(C | A, {"GridWarp", "SplineWarp", "TransformMasked"});
         put(M | C | X, {"OCIOCDLTransform", "OCIOColorSpace", "OCIODisplay", "OCIOFileTransform", "OCIOLogConvert",
                         "OCIOLookTransform", "Noise", "ChromaWarp", "Distort", "DistortRGB", "EdgeDetect", "Emboss", "Glass",
@@ -66,6 +69,7 @@ public:
     LayerView(const Node* self, const std::string& layer, const ChannelSet& chans);
     ImagePtr see(Node* in, ImagePtr img) const override;
     ChannelSet swapped(ChannelSet cs) const;  // (twice: as it was)
+    bool hasAlpha() const;                    // one of the layer's channels stands in for A
 
 private:
     const Node* self_;
@@ -128,7 +132,7 @@ public:
         if (!configured(a.engine, a.frame)) return T::render(a, out);
         Node* in = main();
         const ImagePtr src = in ? a.fetch(in, a.region) : nullptr;
-        const ChannelSet sel = (flags_ & kMaskedChannels) ? parseChannels(this->params, "channels", "all", out.channels) : out.channels;
+        ChannelSet sel = (flags_ & kMaskedChannels) ? parseChannels(this->params, "channels", "all", out.channels) : out.channels;
         MaskMix mm;
         if (hasMask()) {
             mm = MaskMix::setup(a, this, T::maxInputs());
@@ -146,6 +150,7 @@ public:
         if ((flags_ & kMaskedChannels) && !(flags_ & kMaskedAllCh))
             if (const std::string l = soleLayer(this->params, "channels", out.channels); !l.empty()) lv = view(l, out.channels, a);
         if (lv) made.channels = lv->swapped(made.channels);
+        if (lv && (flags_ & kMaskedKeyer) && !lv->hasAlpha()) sel.push_back("A");
         if (!made.bounds.empty() && !sel.empty()) {
             made.data.assign((size_t)made.bounds.area() * made.channels.size(), 0.0f);
             RenderArgs ta{a.engine, a.frame, made.bounds, lv.get()};

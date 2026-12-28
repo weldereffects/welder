@@ -614,7 +614,9 @@ std::vector<NodeDef> build() {
                  "(optional: where new grain is made from the plate's, e.g. over a removed object). The grain is measured "
                  "against brightness on the plate, then applied to the comp at the comp's brightness."});
     d.push_back({"Denoise", "Filter",
-                 {C("output", "output", "denoised", {"denoised", "noise"}), F("amount", "amount", 1, 0, 1),
+                 {Tip(Ch("channels", "channels", "rgb"), "The channels it cleans. A layer's red, green and blue are cleaned as one picture, every other channel on its\n"
+                                                         "own with the noise measured there. all: every layer in the pipe, each taking its own time"),
+                  C("output", "output", "denoised", {"denoised", "noise"}), F("amount", "amount", 1, 0, 1),
                   Div("spatial"), F("luma", "luma", 1, 0, 4, "Strength on brightness detail (x the measured noise)"),
                   F("chroma", "chroma", 1.5, 0, 6, "Strength on colour noise (usually the worst part)"),
                   F("spatial_size", "search size (px)", 4, 0, 12, "How far it looks for similar patches: larger is smoother and slower"),
@@ -2971,6 +2973,45 @@ json newNodeParams(const std::string& type) {
         for (const KnobDef& k : d->knobs)
             if (k.name == "channels" && k.type == Knob::Channels && k.def == "all") p["channels"] = "rgba";
     return p;
+}
+
+std::vector<std::string> suggestedNodes(const std::string& type, int input, const std::string& label) {
+    using L = std::vector<std::string>;
+    const std::string cat = categoryOf(type);
+    auto is = [&](std::initializer_list<const char*> types) { return std::find(types.begin(), types.end(), type) != types.end(); };
+    const bool matteNode = is({"Roto", "PowerRoto", "TrackMask", "Cryptomatte", "AlphaGen"});
+    if (input < 0) {  // what comes after it
+        if (type == "PlateExtend") return {"EdgeKey", "ScreenClean", "Merge", "Blur", "RotoPaint"};
+        if (matteNode) return {"Blur", "ErodeFine", "Dilate", "MatteRefine", "Copy", "Merge", "Invert"};
+        if (cat == "Keyer") return {"MatteRefine", "SpillSuppress", "EdgeExtend", "Merge", "Copy", "Grade", "ErodeFine"};
+        if (is({"MotionVectors"})) return {"VectorBlur", "FlowRetime", "SurfaceLock", "IDistort"};
+        if (is({"Camera", "CameraTracker", "VanishingCamera"})) return {"SceneRender", "Scene3D", "Project3D", "Scene"};
+        if (is({"Card", "Cube", "Sphere", "Cylinder", "ReadGeo", "PointsToMesh", "EditMesh", "TransformGeo", "Scene"}))
+            return {"Scene", "TransformGeo", "SceneRender", "EditMesh"};
+        if (type == "Axis") return {"Camera", "Card", "TransformGeo", "Axis"};
+        if (cat == "Deep" && type != "DeepToImage") return {"DeepMerge", "DeepToImage", "DeepGrade", "DeepHoldout", "DeepTransform"};
+        if (cat == "Value") return {"Math", "MapRange", "CombineXYZ"};
+        return {"Write", "RotoPaint", "Blur", "Grade", "ColorCorrect", "Merge", "Transform"};
+    }
+    std::string l = label;
+    for (char& c : l) c = (char)std::tolower((unsigned char)c);
+    if (l == "mask" || l == "garbage" || l == "core" || l == "matte" || (l == "holdout" && cat != "Deep"))
+        return {"PowerRoto", "Roto", "RotoPaint", "Keyer", "TrackMask", "Radial", "Ramp"};
+    if ((type == "EdgeKey" && l == "c") || l == "clean plate") return {"PlateExtend", "Read", "FrameHold", "RotoPaint", "Blur"};
+    if (type == "EdgeKey" && l == "key") return {"Denoise", "DegrainSimple", "Median", "Blur"};
+    if (l == "vectors" || l == "flow") return {"MotionVectors", "Read"};
+    if (l == "cam") return {"Camera", "CameraTracker", "VanishingCamera"};
+    if (l == "axis") return {"Axis", "Camera"};
+    if (l == "obj/scn" || l == "scn" || l == "scene" || l == "geo") return {"Scene", "Card", "ReadGeo", "Cube", "Sphere", "TransformGeo"};
+    if (l == "stmap" || l == "uv") return {"Read", "LensDistortion", "Expression"};
+    if (l == "depth") return {"Depth", "Read", "Shuffle", "Ramp"};
+    if (l == "bg" || l == "bg1") return {"Read", "Grade", "Transform", "Reformat", "Blur", "Constant"};
+    if (cat == "Deep") return {"DeepRead", "DeepFromImage", "DeepMerge", "DeepTransform", "DeepGrade"};
+    if (cat == "Value") return {"Value", "Math", "Oscillator", "Time", "MapRange"};
+    if (cat == "3D" && !is({"SceneRender", "Scene3D", "CameraTracker", "VanishingCamera"})) return {"Read", "Card", "ReadGeo", "TransformGeo", "Axis"};
+    if (cat == "Keyer") return {"Read", "Denoise", "Reformat", "Crop", "Grade"};
+    if (type == "Write") return {"Reformat", "Grade", "ColorCorrect", "Merge", "Crop", "Read"};
+    return {"Read", "Grade", "ColorCorrect", "Transform", "Blur", "Merge", "Shuffle"};
 }
 
 const std::vector<std::string>& categories() {

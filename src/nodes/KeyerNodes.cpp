@@ -1003,11 +1003,11 @@ private:
 
 void registerKeyerNodes() {
     auto& r = NodeRegistry::instance();
-    r.add("ScreenKeyer", [] { return std::make_unique<ScreenKeyerNode>(); });
-    r.add("ChromaKeyer", [] { return std::make_unique<ChromaKeyerNode>(); });
-    r.add("Keyer", [] { return std::make_unique<KeyerNode>(); });
-    r.add("HueKeyer", [] { return std::make_unique<HueKeyerNode>(); });
-    r.add("Difference", [] { return std::make_unique<DifferenceNode>(); });
+    r.add("ScreenKeyer", [] { return masked<ScreenKeyerNode>("ScreenKeyer"); });
+    r.add("ChromaKeyer", [] { return masked<ChromaKeyerNode>("ChromaKeyer"); });
+    r.add("Keyer", [] { return masked<KeyerNode>("Keyer"); });
+    r.add("HueKeyer", [] { return masked<HueKeyerNode>("HueKeyer"); });
+    r.add("Difference", [] { return masked<DifferenceNode>("Difference"); });
     r.add("Despill", [] { return masked<DespillNode>("Despill"); });
     r.add("EdgeKey", [] { return masked<IBKGimmeNode>("EdgeKey"); });
     r.add("PlateExtend", [] { return masked<IBKColourNode>("PlateExtend"); });
