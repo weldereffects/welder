@@ -63,8 +63,14 @@ ImagePtr LayerView::see(Node* in, ImagePtr img) const {
     // the picture the node works on; its other inputs (a map, a matte) are as they are
     if (!img || !in) return img;
     if (in != self_->input((size_t)self_->mainInput()))
-        for (Node* o : self_->inputs)
-            if (o == in) return img;
+        for (size_t i = 0; i < self_->inputs.size(); ++i)
+            if (self_->inputs[i] == in) {
+                // EdgeKey's clean plate and denoised copy are the same picture: their own layer, where they have it
+                const bool same = self_->type == "EdgeKey" && (i == 1 || i == 5) &&
+                                  std::any_of(pairs_.begin(), pairs_.end(), [&](const auto& p) { return img->ch(p.first) >= 0; });
+                if (!same) return img;
+                break;
+            }
     {
         std::lock_guard<std::mutex> l(m_);
         for (auto& [from, to] : kept_)

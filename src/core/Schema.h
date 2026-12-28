@@ -73,6 +73,10 @@ struct NodeDef {
 
 const std::vector<NodeDef>& nodeDefs();
 const NodeDef* nodeDef(const std::string& type);
+// What a node made in the editor starts with where that isn't the knob's own default. A knob that isn't in a
+// comp's file reads as its default, so a better start for new nodes goes here and older comps keep their look.
+// Resetting a knob goes back to these too.
+json newNodeParams(const std::string& type);
 const std::vector<std::string>& categories();  // toolbar order
 unsigned int categoryColor(const std::string& category);  // ImU32 (ABGR)
 std::string categoryOf(const std::string& type);

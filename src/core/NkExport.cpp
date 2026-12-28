@@ -369,7 +369,7 @@ struct Writer {
         if (const int common = maskedFlags(type)) {  // (Masked.h's: the format's own classes differ in what they have)
             if ((common & kMaskedMask) && (!in(n, maskedInput(type)).empty() || p.value("mask_channel", std::string()).rfind("in:", 0) == 0))
                 warn("its mask was not written");
-            if ((common & kMaskedChannels) && has("channels") && p["channels"] != "all") warn("its channel choice was not written");
+            if ((common & kMaskedChannels) && has("channels") && p["channels"] != "all" && p["channels"] != "rgba") warn("its channel choice was not written");
         }
         auto filter = [&] {  // Welder's filter names are the classic, lower-case (plus bilinear)
             if (!has("filter") || !p["filter"].is_string()) return;

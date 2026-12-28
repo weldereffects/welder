@@ -234,7 +234,7 @@ def read(jd, name):
 class DecodeMemory(unittest.TestCase):
     """The last step on a card that is nearly full (#235): make room first, tile only when that isn't enough."""
 
-    def decode(self, free_gb, free_after_gb, side=1024):
+    def decode(self, free_gb, free_after_gb, side=1024, encode=False):
         from unittest import mock
         from strata_ml.tasks import imagegen as ig
         state = {"free": free_gb, "freed": 0, "tiles": None}
@@ -258,6 +258,10 @@ class DecodeMemory(unittest.TestCase):
         class Pipe:
             vae = Vae()
 
+            def _encode_vae_image(self, image, generator=None):
+                state["tiles"] = (self.vae.use_tiling, self.vae.tile_sample_min_size, self.vae.tile_latent_min_size)
+                return image
+
             def _unpatchify_latents(self, x):
                 return torch.zeros(1, 1, side // 8, side // 8)
 
@@ -271,7 +275,12 @@ class DecodeMemory(unittest.TestCase):
                 mock.patch.object(torch.cuda, "is_available", lambda: True), \
                 mock.patch.object(torch.cuda, "empty_cache", lambda: None), \
                 mock.patch.object(torch.cuda, "mem_get_info", lambda d: (int(state["free"] * 2 ** 30), 16 * 2 ** 30)):
-            ig.decode(Pipe(), torch.zeros(1, 4, 4), 2, 2)
+            if encode:
+                pipe = Pipe()
+                ig.guard_encode(pipe)
+                pipe._encode_vae_image(type("T", (), {"device": dev, "shape": (1, 3, side, side)})(), generator=None)
+            else:
+                ig.decode(Pipe(), torch.zeros(1, 4, 4), 2, 2)
         v = Pipe.vae
         self.assertEqual((v.use_tiling, v.tile_sample_min_size, v.tile_latent_min_size), (False, 1024, 128))  # put back
         return state["freed"], state["tiles"]
@@ -284,6 +293,11 @@ class DecodeMemory(unittest.TestCase):
 
     def test_small_tiles_when_still_short(self):
         self.assertEqual(self.decode(2, 2), (1, (True, 512, 64)))
+
+    def test_encoding_the_source_makes_room_too(self):
+        self.assertEqual(self.decode(8, 8, encode=True), (0, (False, 1024, 128)))
+        self.assertEqual(self.decode(2, 12, encode=True), (1, (False, 1024, 128)))
+        self.assertEqual(self.decode(2, 2, encode=True), (1, (True, 512, 64)))
 
 
 @unittest.skipUnless(HAVE, "needs numpy, torch, diffusers, transformers, peft and opencv")
@@ -534,6 +548,9 @@ class ImageGenTests(unittest.TestCase):
         self.assertEqual(plan("none", {"transformer": 4 * gb, "text_encoder": 2 * gb}, 24 * gb), "none")
         self.assertEqual(plan("sequential", {"transformer": 4 * gb}, 24 * gb), "sequential")
         self.assertEqual(plan("auto", {"transformer": 4 * gb}, 0), "none", "no GPU")
+        # a 9 GB model on a 16 GB card: whole when the card is free, in blocks when other programs have 5 GB of it (#235)
+        self.assertEqual(plan("auto", {"transformer": 9 * gb}, 16 * gb, 15 * gb), "model")
+        self.assertEqual(plan("auto", {"transformer": 9 * gb}, 16 * gb, 11 * gb), "group")
 
     def test_samplers(self):
         for s in self.ig.SAMPLERS:

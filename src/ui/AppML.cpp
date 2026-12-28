@@ -4,9 +4,11 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <thread>
 
 #include "App.h"
 #include "color/Color.h"
+#include "gpu/Gpu.h"
 #include "ml/ML.h"
 #include "nodes/CameraTrackerNode.h"
 #include "nodes/MLNodes.h"
@@ -286,6 +288,12 @@ void App::pollML() {
     if (t - mlPollTime_ < 0.4) return;
     mlPollTime_ = t;
     ml::poll();  // (a cancel the worker ignores)
+    // A job starting: the model needs the card's memory more than frames kept there for reuse. Past what the
+    // card has, the driver pages it, which stalls the job and corrupts the picture on screen (#235).
+    if (const ml::WorkerInfo w = ml::workerInfo(); (w.online ? w.job : "") != mlGpuJob_) {
+        mlGpuJob_ = w.online ? w.job : "";
+        if (!mlGpuJob_.empty()) std::thread([] { gpu::releaseMemory(); }).detach();  // (reads frames back: not on the UI thread)
+    }
     if (!comp) return;
     std::vector<std::pair<std::string, std::string>> follow;  // (node, slot) to start once this pass is done
     for (auto& up : comp->nodes) {

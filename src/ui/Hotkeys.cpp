@@ -92,6 +92,7 @@ const std::vector<Shortcut>& shortcuts() {
         {"Node Graph", "Shift+X", "swap A and B inputs", true, "graph.swap_ab"},
         {"Node Graph", "Y", "connect the first selected node to the output of the second", true, "graph.connect"},
         {"Node Graph", "Shift+Y", "connect the second selected node to the output of the first", true, "graph.connect_reverse"},
+        {"Node Graph", "Shift+I", "list the selected node's inputs to pick one to connect (two nodes selected: connect the first to the second there)", true, "graph.pick_input"},
         {"Node Graph", "\\", "snap all nodes to the grid", true, "graph.snap_all"},
         {"Node Graph", "Shift+\\", "snap the selected nodes to the grid", true, "graph.snap_selected"},
         {"Node Graph", "Alt+Shift+A", "auto-align: lay out the selected nodes (or all) as a clean tree", true, "graph.auto_align"},
@@ -566,6 +567,7 @@ void handleHotkeys(App& app, UiState& ui) {
         if (keymap::act("graph.delete")) { graphDelete(app); return; }
         if (keymap::act("graph.disable")) { graphToggleDisable(app); return; }
         if (keymap::act("graph.rename")) { g.openRename = true; return; }
+        if (keymap::act("graph.pick_input")) { g.openInputs = true; return; }
         if (keymap::act("graph.info")) { g.openInfo = true; return; }
         if (keymap::act("graph.project_settings")) { app.openPanel(App::kProjectPanel); return; }
         if (keymap::act("graph.fit")) { graphFrame(app, ui); return; }

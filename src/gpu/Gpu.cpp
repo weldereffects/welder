@@ -667,13 +667,13 @@ std::atomic<bool> gResidentOn = [] {
 }();
 
 // Too many frames held on the card: the oldest go back to the CPU (spilled) and free their memory.
-void spillResidents(Device& d) {
+void spillResidents(Device& d, size_t keep) {
     for (int guard = 0; guard < 1024; ++guard) {
         Resident* victim = nullptr;
         std::unique_lock<std::mutex> rl;  // the victim's lock, from choosing it to letting it go
         {
             std::lock_guard<std::mutex> l(d.resM);
-            if (d.residentBytes <= d.budget) return;
+            if (d.residentBytes <= keep) return;
             for (auto it = d.residents.rbegin(); it != d.residents.rend(); ++it) {
                 std::unique_lock<std::mutex> tl((*it)->impl->m, std::try_to_lock);
                 if (tl && (*it)->impl->inUse == 0) {
@@ -750,8 +750,24 @@ size_t setBudget(size_t bytes) {
     Device* d = ready();
     if (!d) return 0;
     const size_t was = d->budget.exchange(bytes);
-    spillResidents(*d);
+    spillResidents(*d, d->budget);
     return was;
+}
+
+void releaseMemory() {
+    if (!dev().tried) return;  // (no GPU work yet: nothing to give back, and no need to start the GPU)
+    Device* d = ready();
+    if (!d) return;
+    spillResidents(*d, 0);
+    std::multimap<size_t, Buf> bufs;
+    {
+        std::lock_guard<std::mutex> l(d->resM);
+        bufs.swap(d->freeBufs);
+        d->freeBytes = 0;
+    }
+    for (auto& [cap, b] : bufs) freeBuffer(*d, b);
+    std::lock_guard<std::mutex> l(d->slotM);
+    freeIdleSlots(*d, SIZE_MAX);
 }
 
 Resident::~Resident() {
@@ -868,7 +884,7 @@ bool runSequence(const char* kernel, const std::vector<Buffer>& bufs, const std:
                     std::lock_guard<std::mutex> l(r->m);
                     r->inUse--;
                 }
-            if (keeps) spillResidents(d);  // (after the slot is free: a spill reads back through one)
+            if (keeps) spillResidents(d, d.budget);  // (after the slot is free: a spill reads back through one)
         }
     } unhold{d, from, keeps};
     SlotLease lease(d);

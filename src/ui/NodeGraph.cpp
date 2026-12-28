@@ -156,7 +156,9 @@ std::string subtitleOnly(const Node* n) {
     // the classic "(all)": the channels, when they aren't the node's usual ones
     if (std::string k = channelKnob(n); !k.empty() && n->type != "Merge") {
         std::string def, cur = channelText(n, k, &def);
-        if (!cur.empty() && cur != def) return "(" + cur + ")";
+        const json fresh = newNodeParams(n->type);  // (what a new one starts with is usual too)
+        const bool usual = fresh.contains(k) ? cur == fresh[k] || !n->params.has(k) : cur == def;
+        if (!cur.empty() && !usual) return "(" + cur + ")";
     }
     return "";
 }
@@ -461,6 +463,8 @@ ImVec2 inputPoint(const Node* n, int i, ImVec2* dir) {
     if (tops <= 1) return ImVec2(p.x + s.x / 2, p.y);
     // B (input 0) a third of the way in, A two thirds; any more (A2, A3...) out by the right edge,
     // so B and A stay put as extra inputs come and go
+    if (tops > 3 && !bInputNode(n))  // several inputs of their own (EdgeKey): evenly, so each can be grabbed (#235)
+        return ImVec2(std::round(p.x + s.x * (topIdx + 0.5f) / tops), p.y);
     float t = topIdx == 0 ? 1.0f / 3 : topIdx == 1 ? 2.0f / 3 : 0.88f + 0.04f * (topIdx - 2);
     return ImVec2(std::round(p.x + s.x * std::min(t, 0.96f)), p.y);
 }
@@ -705,19 +709,9 @@ void createNode(App& app, UiState& ui, const std::string& type, const json& para
         if (!f.empty()) params0["file"] = f;
     }
     // New ones start with the better settings; comps from before them keep their look (#164, #235).
-    if (type == "EdgeKey")
-        for (const auto& [k, v] : {std::pair<const char*, nlohmann::json>{"hdr", true}, {"hdr_above", 1}, {"clamp_negative", true},
-                                   {"screen_replace", "soft colour"}, {"inside_replace", "soft colour"}})
-            if (!params0.contains(k)) params0[k] = v;
-    if (type == "PlateExtend" && !params0.contains("method")) {
-        params0["method"] = "adaptive";
-        if (!params0.contains("erode")) params0["erode"] = 0;
-    }
-    if (type == "EdgeExtend" && !params0.contains("mode")) {  // a new one carries the edge's own colours (#164); older scripts: the smooth fill
-        params0["mode"] = "edge colours";
-        params0["erode"] = 1;
-        params0["smooth"] = 1;
-    }
+    const json fresh = newNodeParams(type);
+    for (const auto& [k, v] : fresh.items())
+        if (!params0.contains(k)) params0[k] = v;
     if (type == "Copy" && !params0.contains("from") && !params0.contains("layer_copy")) {  // a new Copy copies the alpha
         params0["from"] = json::array({"A"});
         params0["to"] = json::array({"A"});
@@ -3015,7 +3009,7 @@ void drawNodeGraph(App& app, UiState& ui) {
     // Dragging nodes, a pipe or a selection box to the edge of the graph scrolls the graph that way (#109).
     g.autoPanning = false;
     if ((g.drag == GraphState::Drag::Move && g.moved) || g.drag == GraphState::Drag::Marquee ||
-        ((g.drag == GraphState::Drag::FromInput || g.drag == GraphState::Drag::FromOutput) && !g.edgeArmed)) {
+        ((g.drag == GraphState::Drag::FromInput || g.drag == GraphState::Drag::FromOutput) && !g.edgeArmed && !g.wireHeld)) {
         const float zone = 30.0f;
         auto push = [&](float m, float lo, float hi) {  // -1..1: how far into (or past) the edge zone
             if (m < lo + zone) return -std::min(1.0f, (lo + zone - m) / zone);
@@ -3368,7 +3362,20 @@ void drawNodeGraph(App& app, UiState& ui) {
                 dl->AddText(at, theme().accent, pipeName.c_str());
             }
             const float movedPx = std::hypot(io.MousePos.x - g.dragStartScreen.x, io.MousePos.y - g.dragStartScreen.y);
-            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            if (g.wireHeld) {  // picked from the list of inputs (Shift+I): a click puts it down
+                const bool click = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+                if (ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
+                    (click && (!hovered || target == n || (!target && n->input(g.dragInput))))) {  // (beside a node: left as it was)
+                    g.wireHeld = false;
+                    g.drag = GraphState::Drag::None;
+                    break;
+                }
+                if (!click) break;
+                g.wireHeld = false;
+            } else if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+                break;
+            }
+            {
                 std::string nn = n->name, tn = target && target != n ? target->name : "";
                 int idx = g.dragInput;
                 bool fromInput = g.drag == GraphState::Drag::FromInput;
@@ -3446,7 +3453,16 @@ void drawNodeGraph(App& app, UiState& ui) {
         g.openInfo = false;
         ImGui::OpenPopup("node_info");
     }
-    g.openRename = g.openInfo = false;
+    if (g.openInputs) {
+        // one node: a wire to carry from the input picked; two: from the first selected, straight to the second
+        const bool two = app.selection.size() == 2 && g.selOrder.size() >= 2 && app.selection.count(g.selOrder[0]) && app.selection.count(g.selOrder[1]);
+        g.inputsOf = two ? g.selOrder[0] : app.selection.size() == 1 ? *app.selection.begin() : "";
+        g.inputsFrom = two ? g.selOrder[1] : "";
+        Node* n = app.node(g.inputsOf);
+        if (n && n->maxInputs() > 0 && !isPrecomp(n)) ImGui::OpenPopup("node_inputs");
+        else app.message(n ? n->name + " has no inputs to list" : "select a node (or two: the one to connect, then its source) to list its inputs");
+    }
+    g.openRename = g.openInfo = g.openInputs = false;
 
     // ---- right-click menu
     if (ImGui::BeginPopup("graph_ctx")) {
@@ -3493,6 +3509,7 @@ void drawNodeGraph(App& app, UiState& ui) {
         if (ImGui::MenuItem("Delete", keymap::label("graph.delete"), false, !app.selection.empty())) graphDelete(app);
         ImGui::Separator();
         Node* one = app.selection.size() == 1 ? app.node(*app.selection.begin()) : nullptr;
+        if (ImGui::MenuItem("Connect an input...", keymap::label("graph.pick_input"), false, one || app.selection.size() == 2)) g.openInputs = true;
         if (ImGui::MenuItem("Group selected", keymap::label("graph.group"), false, !app.selection.empty())) graphGroup(app, ui);
         if (ImGui::MenuItem("Open group", keymap::label("graph.enter_group"), false, one && one->type == "Group")) graphEnter(app, ui);
         if (ImGui::MenuItem("Expand group", keymap::label("graph.ungroup"), false, one && one->type == "Group")) graphUngroup(app, ui);
@@ -3645,6 +3662,58 @@ void drawNodeGraph(App& app, UiState& ui) {
             ImGui::CloseCurrentPopup();
         }
         if (ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+
+    // ---- Shift+I : the node's inputs by name, to pick one when their arrows are close together (#235)
+    if (ImGui::BeginPopup("node_inputs")) {
+        Node* n = app.node(g.inputsOf);
+        int pick = -1;
+        if (n) {
+            ImGui::TextDisabled("%s", g.inputsFrom.empty() ? ("connect an input of " + n->name).c_str()
+                                                           : (g.inputsFrom + " into " + n->name).c_str());
+            ImGui::Separator();
+            const int count = n->maxInputs();
+            float nameW = 0;
+            auto name = [&](int k) {
+                const std::string l = n->inputLabel(k);
+                return !l.empty() ? l : k == 0 ? std::string("input") : "input " + std::to_string(k + 1);
+            };
+            for (int k = 0; k < count; ++k) nameW = std::max(nameW, ImGui::CalcTextSize(name(k).c_str()).x);
+            const float digitW = ImGui::CalcTextSize("0").x * 2, gap = ImGui::GetFontSize();
+            const float rowW = digitW + nameW + gap + ImGui::GetFontSize() * 10;
+            for (int k = 0; k < count; ++k) {
+                ImGui::PushID(k);
+                const ImVec2 at = ImGui::GetCursorScreenPos();
+                if (ImGui::Selectable("##in", false, 0, ImVec2(rowW, 0))) pick = k;
+                ImDrawList* pl = ImGui::GetWindowDrawList();
+                const ImU32 dim = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+                if (k < 9) pl->AddText(at, dim, std::to_string(k + 1).c_str());
+                pl->AddText(ImVec2(at.x + digitW, at.y), ImGui::GetColorU32(ImGuiCol_Text), name(k).c_str());
+                pl->AddText(ImVec2(at.x + digitW + nameW + gap, at.y), dim, n->input(k) ? n->input(k)->name.c_str() : "-");
+                ImGui::PopID();
+                if (k < 9 && !ImGui::IsWindowAppearing() &&
+                    (ImGui::IsKeyPressed((ImGuiKey)(ImGuiKey_1 + k), false) || ImGui::IsKeyPressed((ImGuiKey)(ImGuiKey_Keypad1 + k), false)))
+                    pick = k;
+            }
+        }
+        if (pick >= 0 && !g.inputsFrom.empty()) {
+            app.checkpoint(n->type == "Viewer");
+            app.edit([&app, dst = g.inputsOf, src = g.inputsFrom, pick](Comp& c) {
+                std::string err;
+                Node *d = c.find(dst), *s = c.find(src);
+                if (d && s && !c.setInput(d, pick, s, &err)) app.message(err);
+            });
+        } else if (pick >= 0) {
+            g.drag = GraphState::Drag::FromInput;
+            g.dragNode = g.inputsOf;
+            g.dragInput = pick;
+            g.dragStartScreen = io.MousePos;
+            g.edgeArmed = false;
+            g.wireHeld = true;
+            app.message("click the node to connect to " + n->name + "'s " + (n->inputLabel(pick).empty() ? std::string("input") : n->inputLabel(pick)) + " (Esc: cancel)");
+        }
+        if (!n || pick >= 0 || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
     }
 

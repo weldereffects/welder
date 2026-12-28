@@ -270,7 +270,7 @@ void statusBanner(ImageGenNode& g, const mlnodes::JobSpec& s, const RunState& rs
     if (rs.st.state == "error") banner(rs.st.message.empty() ? "the job failed: see the log below" : rs.st.message, kErrBg, kErrText);
     if (!rs.busy && !s.error.empty() && g.params.str("checkpoint", "") != "") banner(s.error, kWarnBg, kWarnText);
     const double mpx = g.params.num("width", 0, 1024) * g.params.num("height", 0, 1024) / 1e6;
-    if (!rs.busy && mpx > imagegen::kWarnArea / 1e6) {
+    if (!rs.busy && mpx > imagegen::warnArea(imagegen::cardGB()) / 1e6) {
         char b[256];
         std::snprintf(b, sizeof(b),
                       "%.1f megapixels: the models are made for about 1 to 2. A size like this can fill the card's and the "
@@ -740,16 +740,18 @@ void sizeRow(App& app, ImageGenNode& g, Engine& e) {
         mh = (int)std::lround(f.height / e.scale());
     }
     const bool take = pt.active && pt.found;  // (a take was generated at its size: that size works)
-    const auto [sw, sh] = take ? std::pair<int, int>(imagegen::snapSize(mw), imagegen::snapSize(mh)) : imagegen::matchSize(mw, mh);
-    const bool smaller = !take && (double)mw * mh > imagegen::kMatchArea;
+    const double card = imagegen::cardGB(), area = imagegen::matchArea(card);
+    const auto [sw, sh] = take ? std::pair<int, int>(imagegen::snapSize(mw), imagegen::snapSize(mh)) : imagegen::matchSize(mw, mh, area);
+    const bool smaller = !take && (double)mw * mh > area;
     kit::skipLabel();  // its own row, under the presets
     ImGui::BeginDisabled(!mw || !mh);
     char tip[256];
     if (!mw) std::snprintf(tip, sizeof(tip), "connect a source or promote a take");
     else if (smaller)
         std::snprintf(tip, sizeof(tip),
-                      "%d x %d is too big for the models: scaled down to %d x %d.\n"
-                      "Scale the result back up after it, or type a larger size below.", mw, mh, sw, sh);
+                      "%d x %d is too big for the models%s: scaled down to %d x %d.\n"
+                      "Scale the result back up after it, or type a larger size below.",
+                      mw, mh, area < imagegen::kMatchArea ? " on this graphics card" : "", sw, sh);
     else std::snprintf(tip, sizeof(tip), "%d x %d, snapped to 16: %d x %d", mw, mh, sw, sh);
     if (pill("Match Input", mw && sw == W && sh == H, tip)) {
         editGen(app, g.name, [w = sw, h = sh](ImageGenNode& n, Comp&) { n.setSize(w, h); });

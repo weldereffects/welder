@@ -34,7 +34,7 @@ Single files and memory
   files): a "model.diffusion_model." prefix is dropped and fp8 weights are scaled back up by
   their weight_scale (ComfyUI "scaled fp8" / "fp8 mixed") to `dtype` before Diffusers converts
   the names. The rest of the pipeline (text encoder, VAE) comes from the matching Diffusers folder.
-  offload "auto" (the default) measures the loaded components against the GPU: when the largest
+  offload "auto" (the default) measures the loaded components against the GPU and what it has free: when the largest
   one (FLUX.2 [dev]'s 32B transformer or 24B text encoder, [klein]'s 4B / 9B ones) fits with room
   for activations it uses enable_model_cpu_offload() (one component on the GPU at a time, so a
   24 GB card never holds the text encoder and the transformer together); when it doesn't, block-
@@ -48,6 +48,7 @@ block: a watcher thread turns the job's cancel file into a flag that hooks on
 every transformer block check.
 """
 
+import contextlib
 import gc
 import hashlib
 import json
@@ -326,19 +327,32 @@ def component_bytes(pipe):
     return out
 
 
-def plan_offload(requested, sizes, vram_bytes):
+def plan_offload(requested, sizes, vram_bytes, free_bytes=None):
     """What `offload` means on this machine: "auto" -> "model" when the largest component fits in VRAM
-    with room for activations, else "group"; "none" -> "model" when the whole pipeline doesn't fit."""
+    with room for activations, else "group"; "none" -> "model" when the whole pipeline doesn't fit.
+    `free_bytes`: what the card has free before anything is loaded. The desktop, the viewer and other programs
+    have the rest, and Windows pages the card's memory rather than refuse a model that doesn't fit beside them."""
     requested = requested if requested in OFFLOADS else "auto"
     if vram_bytes <= 0:
         return "none"
     biggest = max(sizes.values()) if sizes else 0
     room = vram_bytes - _HEADROOM_GB * 2 ** 30
-    if requested == "auto":
-        return "model" if biggest * _HEADROOM <= room else "group"
-    if requested == "none" and sum(sizes.values()) * _HEADROOM > room:
-        return "model" if biggest * _HEADROOM <= room else "group"
+
+    def fits(n):
+        return n * _HEADROOM <= room and (free_bytes is None or n + _HEADROOM_GB * 2 ** 30 <= free_bytes)
+    if requested == "auto" or (requested == "none" and not fits(sum(sizes.values()))):
+        return "model" if fits(biggest) else "group"
     return requested
+
+
+def _free_bytes():
+    """The card's free memory (under a VRAM limit: what's left below it), or None when it can't be told."""
+    from ..util import gpu_free_mb
+    try:
+        mb = gpu_free_mb()
+    except Exception:  # noqa: BLE001
+        return None
+    return int(mb * 2 ** 20) if mb is not None else None
 
 
 def place_pipeline(pipe, offload):
@@ -436,12 +450,15 @@ def _finish_load(ctx, p, pipe, cls_name, ckpt, folder, offload, key):
         sizes = component_bytes(pipe)
         from ..util import gpu_total_bytes
         vram = gpu_total_bytes()
-        used = plan_offload(offload, sizes, vram)
+        free = _free_bytes()
+        used = plan_offload(offload, sizes, vram, free)
         ctx.log("components (GB): " + ", ".join(f"{k} {v / 2 ** 30:.1f}" for k, v in sizes.items())
-                + f"; GPU {vram / 2 ** 30:.1f} GB; offload {offload} -> {used}")
+                + f"; GPU {vram / 2 ** 30:.1f} GB" + (f", {free / 2 ** 30:.1f} GB free" if free else "")
+                + f"; offload {offload} -> {used}")
         place_pipeline(pipe, used)
     if p.get("vae_tiling") and hasattr(pipe.vae, "enable_tiling"):
         pipe.vae.enable_tiling()
+    guard_encode(pipe)
     info = {
         "class": cls_name,
         "family": "flux3" if cls_name == FLUX3 else "flux2",
@@ -560,6 +577,17 @@ def encode_image(pipe, rgb01, gen):
     dev = _vae_device(pipe)
     with torch.no_grad():
         return pipe._encode_vae_image(t.to(dev, pipe.vae.dtype), generator=gen)
+
+
+def guard_encode(pipe):
+    """Make room for every image the pipeline encodes, the source and the references alike: a 2112 x 1120 source
+    in FLUX 3's fp32 VAE wants several GB, on top of the text encoder still on the card (#235)."""
+    encode = pipe._encode_vae_image
+
+    def guarded(image, generator=None):
+        with vae_room(pipe, image.device, image.shape[-2], image.shape[-1]):
+            return encode(image=image, generator=generator)
+    pipe._encode_vae_image = guarded
 
 
 def _vae_device(pipe):
@@ -948,15 +976,57 @@ def run(ctx, p):
                               + (f" ({warnings[0]})" if warnings else ""))
 
 
-def vae_decode_bytes(height, width, dtype_bytes):
-    """About the most GPU memory a FLUX VAE decode of a height x width image takes. Its last blocks hold six
-    tensors of 128 full-resolution channels at once (measured: 6.0 for 512 and 768 pixels), and the
-    convolutions want working memory on top."""
+def vae_bytes(height, width, dtype_bytes):
+    """About the most GPU memory a FLUX VAE takes to decode a height x width image; encoding one stays below it.
+    The decoder's last blocks hold six tensors of 128 full-resolution channels at once (measured: 6.0 for 512
+    and 768 pixels), and the convolutions want working memory on top."""
     return int(height) * int(width) * 128 * dtype_bytes * 10
 
 
-# Tiles for a decode that wouldn't fit. The VAE's own are 1024 pixels, which leaves an image up to that size whole.
+# Tiles for a picture that wouldn't fit. The VAE's own are 1024 pixels, which leaves an image up to that size whole.
 SMALL_TILE = 512
+
+
+@contextlib.contextmanager
+def vae_room(pipe, dev, height, width):
+    """Room on the card for the VAE to encode or decode a height x width image within the `with`.
+
+    These are the run's biggest bursts of GPU memory, on top of the model still on the card. On a 16 GB card they
+    went past what was free and Windows started paging the card's memory: a step took minutes and the screen
+    flickered (#225, #235). Hand back what torch keeps cached first; when that isn't enough, move the model off
+    the card (as the job's end does anyway), then work in small tiles."""
+    import torch
+    vae, tiles = pipe.vae, None
+    if getattr(dev, "type", str(dev)) == "cuda" and torch.cuda.is_available():
+        need = vae_bytes(height, width, torch.finfo(vae.dtype).bits // 8)
+
+        def short():
+            torch.cuda.empty_cache()
+            try:
+                return need > torch.cuda.mem_get_info(dev)[0] * 0.8
+            except Exception:  # noqa: BLE001
+                return False
+        if short():
+            try:
+                pipe.maybe_free_model_hooks()
+            except Exception:  # noqa: BLE001
+                pass
+            if short() and hasattr(vae, "enable_tiling"):
+                tiles = {k: getattr(vae, k) for k in ("use_tiling", "tile_sample_min_size", "tile_latent_min_size")
+                         if hasattr(vae, k)}
+                vae.enable_tiling()
+                if all(isinstance(tiles.get(k), int) for k in ("tile_sample_min_size", "tile_latent_min_size")):
+                    ratio = max(1, tiles["tile_sample_min_size"] // max(1, tiles["tile_latent_min_size"]))
+                    vae.tile_sample_min_size = min(SMALL_TILE, tiles["tile_sample_min_size"])
+                    vae.tile_latent_min_size = vae.tile_sample_min_size // ratio
+    try:
+        yield
+    finally:
+        if tiles is not None:
+            if not tiles.get("use_tiling") and hasattr(vae, "disable_tiling"):
+                vae.disable_tiling()
+            for k, v in tiles.items():
+                setattr(vae, k, v)
 
 
 def decode(pipe, packed, h, w):
@@ -969,41 +1039,7 @@ def decode(pipe, packed, h, w):
         lat = pipe._unpatchify_latents(lat * bn_std + bn_mean)
         dev = _vae_device(pipe)
         lat = lat.to(dev, pipe.vae.dtype)
-        # The decode is the run's biggest burst of GPU memory, on top of the transformer still on the card.
-        # On a 16 GB card it went past what was free and Windows started paging the card's memory: the last
-        # step took minutes and the screen flickered (#225, #235). Hand back the sampler's leftovers first;
-        # when that isn't enough, move the transformer off the card (as the job's end does anyway), then
-        # decode in small tiles.
-        vae, tiles = pipe.vae, None
-        if getattr(dev, "type", str(dev)) == "cuda" and torch.cuda.is_available():
-            need = vae_decode_bytes(lat.shape[-2] * 8, lat.shape[-1] * 8, torch.finfo(vae.dtype).bits // 8)
-
-            def short():
-                torch.cuda.empty_cache()
-                try:
-                    return need > torch.cuda.mem_get_info(dev)[0] * 0.8
-                except Exception:  # noqa: BLE001
-                    return False
-            if short():
-                try:
-                    pipe.maybe_free_model_hooks()
-                except Exception:  # noqa: BLE001
-                    pass
-                if short() and hasattr(vae, "enable_tiling"):
-                    tiles = {k: getattr(vae, k) for k in ("use_tiling", "tile_sample_min_size", "tile_latent_min_size")
-                             if hasattr(vae, k)}
-                    vae.enable_tiling()
-                    if all(isinstance(tiles.get(k), int) for k in ("tile_sample_min_size", "tile_latent_min_size")):
-                        ratio = max(1, tiles["tile_sample_min_size"] // max(1, tiles["tile_latent_min_size"]))
-                        vae.tile_sample_min_size = min(SMALL_TILE, tiles["tile_sample_min_size"])
-                        vae.tile_latent_min_size = vae.tile_sample_min_size // ratio
-        try:
-            img = vae.decode(lat, return_dict=False)[0]
-        finally:
-            if tiles is not None:
-                if not tiles.get("use_tiling") and hasattr(vae, "disable_tiling"):
-                    vae.disable_tiling()
-                for k, v in tiles.items():
-                    setattr(vae, k, v)
+        with vae_room(pipe, dev, lat.shape[-2] * 8, lat.shape[-1] * 8):
+            img = pipe.vae.decode(lat, return_dict=False)[0]
     img = (img[0].float().clamp(-1, 1) * 0.5 + 0.5).permute(1, 2, 0).cpu().numpy()
     return img.astype(np.float32)

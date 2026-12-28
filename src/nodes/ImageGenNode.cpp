@@ -1,7 +1,9 @@
 #include "ImageGenNode.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <mutex>
 #include <random>
 
 #include "../core/Comp.h"
@@ -37,9 +39,27 @@ int snapSize(double px) {
     return std::clamp(s, kMinSize, kMaxSize);
 }
 
-std::pair<int, int> matchSize(double w, double h) {
-    if (w > 0 && h > 0 && w * h > kMatchArea) {
-        const double s = std::sqrt(kMatchArea / (w * h));
+double matchArea(double gb) {
+    if (gb <= 0 || gb >= 20) return kMatchArea;
+    return gb >= 15 ? 1920.0 * 1088.0 : gb >= 11 ? 1.5e6 : 1024.0 * 1024.0;
+}
+
+double cardGB() {
+    static std::mutex m;  // (the panel asks every frame, and it's a file)
+    static double asked = -1e9, known = 0;
+    std::lock_guard<std::mutex> l(m);
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (now - asked < 1) return known;
+    asked = now;
+    const json p = ml::workerInfo().packages;
+    auto num = [&](const char* k) { return p.is_object() && p.contains(k) && p[k].is_number() ? p[k].get<double>() : 0.0; };
+    const double gb = num("vram_gb"), cap = num("vram_limit_gb");
+    return known = cap > 0 && (gb <= 0 || cap < gb) ? cap : gb;
+}
+
+std::pair<int, int> matchSize(double w, double h, double area) {
+    if (w > 0 && h > 0 && w * h > area) {
+        const double s = std::sqrt(area / (w * h));
         w *= s;
         h *= s;
     }
@@ -235,7 +255,7 @@ bool ImageGenNode::matchInput(Engine& e) {
     if (!in) return false;
     Format f = in->format(e, runFrame);
     const double s = e.scale();  // the input's full size, also with proxy on
-    const auto [w, h] = matchSize(std::round(f.width * f.pixelAspect / s), std::round(f.height / s));
+    const auto [w, h] = matchSize(std::round(f.width * f.pixelAspect / s), std::round(f.height / s), matchArea(cardGB()));
     setSize(w, h);
     return true;
 }

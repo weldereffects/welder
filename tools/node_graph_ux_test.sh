@@ -65,6 +65,25 @@ out=$(run "alt=1;gstroke=20,100,80,100,80,160,320,160;alt=0;inputs=M;key=ctrl+z;
 ok "the stroke cuts the pipes it crosses, only those" '[ "$(echo "$out" | grep "inputs M" | head -1)" = "KEYS inputs M: B=- A=Fg" ]'
 ok "one undo brings both back" '[ "$(echo "$out" | grep "inputs M" | tail -1)" = "KEYS inputs M: B=Bg A=Fg mask=Mk" ]'
 
+# EdgeKey's six inputs are spread along the top, and Shift+I lists them (#235): one node selected, then a
+# click on the source; two selected, straight from the second into the first
+cat > "$WORK/comp.weld" <<'JSON'
+{"strata": 1, "format": {"width": 640, "height": 360}, "frame_range": [1, 1], "fps": 24,
+ "nodes": [
+  {"name": "Fg", "type": "Constant", "params": {"color": [0, 1, 0, 1]}, "ui": {"x": 0, "y": 0}},
+  {"name": "Dn", "type": "Constant", "params": {"color": [0, 1, 0, 1]}, "ui": {"x": 300, "y": 0}},
+  {"name": "K", "type": "EdgeKey", "inputs": ["Fg"], "params": {}, "ui": {"x": 0, "y": 200}}
+ ]}
+JSON
+out=$(run "ports=K;sel=K;gat=50,300;key=shift+i;key=6;gclick=350,10;inputs=K;key=ctrl+z;inputs=K" pickinput)
+ok "EdgeKey: every input at its own place" '[ "$(echo "$out" | grep "ports K" | grep -oE "T@[0-9]+" | sort -u | wc -l)" = 6 ]'
+ok "Shift+I, 6, click a node: it goes into key" '[ "$(echo "$out" | grep "inputs K" | head -1)" = "KEYS inputs K: fg=Fg c=- bg=- garbage=- core=- key=Dn" ]'
+ok "one undo takes it out" '[ "$(echo "$out" | grep "inputs K" | tail -1)" = "KEYS inputs K: fg=Fg" ]'
+out=$(run "sel=K;gat=50,300;key=shift+i;key=6;gat=200,120;key=esc;gclick=350,10;inputs=K" pickcancel)
+ok "Esc puts the wire away" '[ "$(echo "$out" | grep "inputs K" | head -1)" = "KEYS inputs K: fg=Fg" ]'
+out=$(run "gclick=50,210;gshiftclick=350,10;key=shift+i;key=2;inputs=K" picktwo)
+ok "two selected: the second goes into the first" '[ "$(echo "$out" | grep "inputs K" | head -1)" = "KEYS inputs K: fg=Fg c=Dn" ]'
+
 # Cutting viewers' pipes: undo puts them back (#46; undo otherwise leaves the viewers' routing alone)
 cat > "$WORK/comp.weld" <<'JSON'
 {"strata": 1, "format": {"width": 640, "height": 360}, "frame_range": [1, 1], "fps": 24,
