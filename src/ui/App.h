@@ -293,6 +293,11 @@ public:
     bool sidePorts = true;        // the setting: A and mask inputs on the side facing their source (B stays on top)
     bool dropSequences = true;    // the setting: a dropped image frame brings its whole sequence, a dropped folder its sequences (#185)
     bool newNodeOnA = false;      // the setting: a new Merge-type node takes the selected node on its A input (#174), else B
+    // the settings: what the node search lists first when a wire is dropped in empty space (#245)
+    bool wireSuggestFit = true, wireSuggestRecent = true, wireSuggestUsed = true;
+    std::vector<std::string> recentNodes;   // node types made by hand, the last one first (kept in the settings)
+    std::map<std::string, int> nodeUses;    // ... and how often each was
+    void countNode(const std::string& type);
     float graphSnapPx = 16;       // the setting: how near (screen px) a dragged node snaps into line with its pipes
     bool curvedPipes = false;     // the setting: node graph pipes drawn as smooth curves (wins over right-angle pipes)
     bool pipeChannels = false;    // the setting: each pipe names the channels flowing down it (rgba, rgb+depth...)

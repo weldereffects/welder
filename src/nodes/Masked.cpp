@@ -35,7 +35,7 @@ LayerView::LayerView(const Node* self, const std::string& layer, const ChannelSe
         int k = -1;
         for (int i = 0; i < 4 && k < 0; ++i)
             if (std::find(names[i].begin(), names[i].end(), n) != names[i].end()) k = i;
-        if (own.size() == 1) k = 0;  // a single channel (depth.Z) shows as a grey picture
+        if (own.size() == 1) k = self->type == "MatteRefine" ? 3 : 0;  // a single channel (depth.Z) shows as a grey picture, or as the matte
         if (k >= 0 && at[k].empty()) at[k] = c;
         else rest.push_back(c);
     }
@@ -59,14 +59,20 @@ ChannelSet LayerView::swapped(ChannelSet cs) const {
     return cs;
 }
 
+bool LayerView::hasAlpha() const {
+    return std::any_of(pairs_.begin(), pairs_.end(), [](const auto& p) { return p.second == "A"; });
+}
+
 ImagePtr LayerView::see(Node* in, ImagePtr img) const {
     // the picture the node works on; its other inputs (a map, a matte) are as they are
     if (!img || !in) return img;
     if (in != self_->input((size_t)self_->mainInput()))
         for (size_t i = 0; i < self_->inputs.size(); ++i)
             if (self_->inputs[i] == in) {
-                // EdgeKey's clean plate and denoised copy are the same picture: their own layer, where they have it
-                const bool same = self_->type == "EdgeKey" && (i == 1 || i == 5) &&
+                // a keyer's clean plate (and EdgeKey's denoised copy) is the same picture: its own layer, where it has it
+                const std::string& t = self_->type;
+                const bool plate = (i == 1 && (t == "EdgeKey" || t == "ScreenClean" || t == "Difference")) || (i == 5 && t == "EdgeKey");
+                const bool same = plate &&
                                   std::any_of(pairs_.begin(), pairs_.end(), [&](const auto& p) { return img->ch(p.first) >= 0; });
                 if (!same) return img;
                 break;

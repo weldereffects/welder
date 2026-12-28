@@ -650,6 +650,41 @@ std::string nodeCategoryMenuItems(const std::string& category) {
     return picked;
 }
 
+// What the node search lists first when a wire is dropped in empty space: the nodes that fit (into input `input`
+// of `n`, or after its output: -1), the last ones made and the most used, as Preferences > Node Graph says. No repeats.
+static std::vector<std::pair<std::string, std::string>> wireSuggestions(App& app, const Node* n, int input) {
+    std::vector<std::pair<std::string, std::string>> out;
+    const std::string cat = categoryOf(n->type);
+    auto usable = [&](const std::string& type) {
+        const NodeDef* d = nodeDef(type);
+        if (!d || !NodeRegistry::instance().has(type) || d->category == "Other" || d->category == "OFX") return false;
+        if (std::any_of(out.begin(), out.end(), [&](auto& o) { return o.second == type; })) return false;
+        return input >= 0 ? type != "Write" : NodeRegistry::instance().create(type)->maxInputs() > 0;
+    };
+    // (a node made by hand somewhere else: not a camera on a mask, or a deep node after a Read)
+    auto related = [&](const std::string& type) {
+        const std::string c = categoryOf(type);
+        return c == cat || (c != "3D" && c != "Deep" && c != "Value" && cat != "3D" && cat != "Deep" && cat != "Value");
+    };
+    auto add = [&](const char* head, const std::vector<std::string>& types, size_t most, bool made) {
+        size_t k = 0;
+        for (const std::string& t : types)
+            if (k < most && usable(t) && (!made || related(t))) out.push_back({k++ ? "" : head, t});
+    };
+    if (app.wireSuggestFit) add("suggested", suggestedNodes(n->type, input, input >= 0 ? n->inputLabel(input) : ""), 7, false);
+    if (app.wireSuggestRecent) add("recent", app.recentNodes, 4, true);
+    if (app.wireSuggestUsed) {
+        std::vector<std::pair<int, std::string>> by;
+        for (auto& [t, c] : app.nodeUses)
+            if (c > 1) by.push_back({-c, t});
+        std::sort(by.begin(), by.end());
+        std::vector<std::string> types;
+        for (auto& [c, t] : by) types.push_back(t);
+        add("most used", types, 4, true);
+    }
+    return out;
+}
+
 void createNode(App& app, UiState& ui, const std::string& type, const json& params, bool branch) {
     if (type == "Read" && !params.contains("file")) {
         // As is standard: the browser first; each file opened (or Next) becomes a Read.
@@ -658,7 +693,12 @@ void createNode(App& app, UiState& ui, const std::string& type, const json& para
         openFileDialog(ui, "Read File(s)", false,
                        {".exr", ".dpx", ".tif", ".tiff", ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".hdr", ".mov", ".mp4", ".mkv",
                         ".avi", ".mxf", ".m4v", ".webm", ".mts"},
-                       [&app, &ui, at0, atValid, branch](const std::string& path) {
+                       [&app, &ui, at0, atValid, branch, wired = ui.graph.wirePending, from = ui.graph.wireFrom, to = ui.graph.wireTo,
+                        toInput = ui.graph.wireToInput](const std::string& path) {
+                           if (wired && ui.graph.readsCreated == 0) {  // the wire that asked for it
+                               ui.graph.wirePending = true;
+                               ui.graph.wireFrom = from, ui.graph.wireTo = to, ui.graph.wireToInput = toInput;
+                           }
                            // the first at the click, the next ones beside it
                            ui.graph.createAt = at0;
                            ui.graph.createAtValid = atValid;
@@ -716,6 +756,7 @@ void createNode(App& app, UiState& ui, const std::string& type, const json& para
         params0["from"] = json::array({"A"});
         params0["to"] = json::array({"A"});
     }
+    if (type != "OFX") app.countNode(type);
     app.checkpoint();
     std::string level = ui.graph.level;
     const bool onA = app.newNodeOnA;
@@ -3009,7 +3050,9 @@ void drawNodeGraph(App& app, UiState& ui) {
     // Dragging nodes, a pipe or a selection box to the edge of the graph scrolls the graph that way (#109).
     g.autoPanning = false;
     if ((g.drag == GraphState::Drag::Move && g.moved) || g.drag == GraphState::Drag::Marquee ||
-        ((g.drag == GraphState::Drag::FromInput || g.drag == GraphState::Drag::FromOutput) && !g.edgeArmed && !g.wireHeld)) {
+        ((g.drag == GraphState::Drag::FromInput || g.drag == GraphState::Drag::FromOutput) && !g.edgeArmed &&
+         // a wire picked from the list of inputs has no button down: only over the graph, once the mouse has moved
+         (!g.wireHeld || (hovered && std::hypot(io.MousePos.x - g.dragStartScreen.x, io.MousePos.y - g.dragStartScreen.y) >= 4.0f)))) {
         const float zone = 30.0f;
         auto push = [&](float m, float lo, float hi) {  // -1..1: how far into (or past) the edge zone
             if (m < lo + zone) return -std::min(1.0f, (lo + zone - m) / zone);
@@ -3398,6 +3441,7 @@ void drawNodeGraph(App& app, UiState& ui) {
                     g.createAtValid = true;
                     g.search[0] = 0;
                     g.searchSel = 0;
+                    g.wireSuggest = wireSuggestions(app, n, fromInput ? idx : -1);
                     ImGui::OpenPopup("tab_search");
                 } else if (!fromInput && !tn.empty()) {
                     // The input arrow it was dropped on, else the first free non-mask input.
@@ -3545,7 +3589,13 @@ void drawNodeGraph(App& app, UiState& ui) {
         std::string q = lower(g.search);
         struct Item { std::string label, type; json params; };
         std::vector<Item> items;
+        // a wire was dropped: first what goes well there, the last nodes made and the most used (#245)
+        const bool suggest = g.wirePending && q.empty() && !g.wireSuggest.empty();
+        if (suggest)
+            for (auto& [head, type] : g.wireSuggest) items.push_back({type, type, json::object()});
+        const size_t suggested = items.size();
         for (auto& d : nodeDefs())
+            if (std::none_of(items.begin(), items.begin() + suggested, [&](const Item& it) { return it.type == d.type; }))
             if (d.type != "OFX" && (q.empty() || lower(d.type).find(q) != std::string::npos))
                 items.push_back({d.type, d.type, json::object()});
         // a section's name finds its nodes too ("warp", "glow", "retime"), after the name matches
@@ -3582,8 +3632,10 @@ void drawNodeGraph(App& app, UiState& ui) {
         g.searchSel = std::clamp(g.searchSel, 0, std::max(0, (int)items.size() - 1));
         int shown = 0;
         const float rowW = 260.0f * theme().uiScale;
-        for (int i = 0; i < (int)items.size() && shown < 14; ++i, ++shown) {
+        for (int i = 0; i < (int)items.size() && shown < std::max(14, (int)suggested); ++i, ++shown) {
             bool selItem = i == g.searchSel;
+            if (i < (int)suggested && !g.wireSuggest[i].first.empty()) ImGui::SeparatorText(g.wireSuggest[i].first.c_str());
+            else if (suggested && i == (int)suggested) ImGui::SeparatorText("all nodes");
             // where it lives in the menus, dim on the right: "Filter / Blur"
             std::string where;
             if (items[i].type != "@gizmo" && items[i].type != "OFX") {

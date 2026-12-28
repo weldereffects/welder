@@ -390,6 +390,11 @@ void App::loadSettings() {
             sidePorts = j.value("graph_side_ports", sidePorts);
             graphSnapPx = std::clamp(j.value("graph_snap_px", graphSnapPx), 0.0f, 40.0f);
             newNodeOnA = j.value("new_node_on_a", newNodeOnA);
+            wireSuggestFit = j.value("wire_suggest_fit", wireSuggestFit);
+            wireSuggestRecent = j.value("wire_suggest_recent", wireSuggestRecent);
+            wireSuggestUsed = j.value("wire_suggest_used", wireSuggestUsed);
+            recentNodes = j.value("recent_nodes", recentNodes);
+            nodeUses = j.value("node_uses", nodeUses);
             dropSequences = j.value("drop_sequences", dropSequences);
             curvedPipes = j.value("graph_curved_pipes", curvedPipes);
             pipeChannels = j.value("graph_pipe_channels", pipeChannels);
@@ -473,6 +478,11 @@ void App::saveSettings() {
     j["graph_side_ports"] = sidePorts;
     j["graph_snap_px"] = graphSnapPx;
     j["new_node_on_a"] = newNodeOnA;
+    j["wire_suggest_fit"] = wireSuggestFit;
+    j["wire_suggest_recent"] = wireSuggestRecent;
+    j["wire_suggest_used"] = wireSuggestUsed;
+    j["recent_nodes"] = recentNodes;
+    j["node_uses"] = nodeUses;
     j["drop_sequences"] = dropSequences;
     j["graph_curved_pipes"] = curvedPipes;
     j["graph_pipe_channels"] = pipeChannels;
@@ -3608,6 +3618,14 @@ static std::string recentKey(const std::string& p) {
 #endif
     }
     return k;
+}
+
+void App::countNode(const std::string& type) {
+    recentNodes.erase(std::remove(recentNodes.begin(), recentNodes.end(), type), recentNodes.end());
+    recentNodes.insert(recentNodes.begin(), type);
+    if (recentNodes.size() > 20) recentNodes.resize(20);
+    ++nodeUses[type];
+    saveSettings();
 }
 
 void App::addRecent(const std::string& path) {

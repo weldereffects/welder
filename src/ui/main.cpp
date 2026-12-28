@@ -1744,6 +1744,15 @@ int main(int argc, char** argv) {
                                         n->params.str("label", "").c_str());
                     } else if (what == "ports") {  // where a node's inputs come in (side and graph position)
                         std::printf("KEYS ports %s: %s\n", arg.c_str(), graphPortsText(app, arg).c_str());
+                    } else if (what == "gedge") {  // the mouse just inside the node graph's right edge
+                        const GraphState& g = ui.graph;
+                        tio.AddMousePosEvent(g.canvasOrigin.x + g.lastSize.x - 6, g.canvasOrigin.y + g.lastSize.y * 0.5f);
+                    } else if (what == "gpan") {  // where the node graph is scrolled to
+                        std::printf("KEYS gpan %.0f,%.0f\n", ui.graph.pan.x, ui.graph.pan.y);
+                    } else if (what == "suggest") {  // what a dropped wire's node search lists first
+                        std::string s;
+                        for (auto& [head, t] : ui.graph.wireSuggest) s += (head.empty() ? " " : " [" + head + "] ") + t;
+                        std::printf("KEYS suggest%s\n", s.c_str());
                     } else if (what == "inputs") {  // a node's inputs, by name
                         if (Node* in = app.node(arg)) {
                             std::string s;

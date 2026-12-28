@@ -91,4 +91,8 @@ struct MenuSection {
 std::vector<MenuSection> menuSections(const std::string& category);
 std::string menuSectionOf(const std::string& type);  // "" for an unsectioned category
 
+// The nodes most likely wanted at the end of a wire, best first: into input `input` (named `label`) of a node of
+// this type, or (input < 0) after its output. The node search offers them when a wire is dropped in empty space.
+std::vector<std::string> suggestedNodes(const std::string& type, int input, const std::string& label);
+
 }  // namespace strata::ui

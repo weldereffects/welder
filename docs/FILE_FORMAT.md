@@ -121,7 +121,8 @@ Most other image nodes take the same mask (as their last input), `mask_channel`,
 `mix`, and `channels` (default `all` when absent; the editor starts new ones on `rgba`, except those that move
 pixels or pick frames): the layer or channels the node changes, the rest passing through. A layer
 (`"channels": "diffuse"`) is worked on as if it were the picture's own R G B A. `src/nodes/Masked.h` lists the
-types.
+types. Denoise's `channels` is `rgb` when absent; it cleans each layer's red, green and blue as one picture and
+any other channel (alpha, depth) on its own.
 
 ## Nodes
 
@@ -322,7 +323,9 @@ applies the homography to the input; stabilize applies its inverse.
 | Dilate | `size` (positive grows, negative shrinks), `channels` |
 
 ### Keying
-All keyers write the matte to alpha and pass other channels through. Those with garbage and
+All keyers write the matte to alpha and pass other channels through. All but Cryptomatte take
+`channels`: on a layer the matte goes into that layer's own alpha, or into the main alpha when it has none. A clean
+plate (EdgeKey's c and key, ScreenClean's, Difference's A) is read from the same layer where it has it. Those with garbage and
 core mattes take `garbage_channel` / `core_channel` (as `mask_channel`) and `garbage_invert` / `core_invert`.
 EdgeExtend and EdgeClean: `matte_channel` and `matte_invert`.
 
@@ -331,7 +334,7 @@ EdgeExtend and EdgeClean: `matte_channel` and `matte_invert`.
 | Cryptomatte | source | `layer` (`cryptoobject`, `cryptomaterial`, `cryptoasset`), `matte_list` (comma-separated names; `<8 hex digits>` for unnamed ids), `invert`, `output` (`alpha`, `premultiplied rgba`, `matte channel`: matte.A), `preview` (false colours per id). Names are hashed as the Cryptomatte spec says (MurmurHash3); manifests in EXR headers name the picked ids. |
 | ScreenKeyer | source, garbage, core | `screen_color` [r,g,b,a], `screen_gain` (1.05), `screen_balance` (0.5), `clip_black`, `clip_white`, `screen_preblur`, `shrink_grow`, `softness` (px), `despill`, `despill_limit` (`balance`, `average`, `max`, `min`), `restore_luminance`, `output` (`final` premultiplied, `intermediate`, `matte`, `status`) |
 | PlateExtend | plate, core | `screen_type` (`green`, `blue`), `method` (`threshold`, the default when absent; `adaptive`, what new nodes get), `erode` (px, 2), `level` (1). Adaptive: `size` (px, 10), `tolerance` (0.06), `shadows` (0.5), `darks` [0,0,0], `lights` [1,1,1]. Threshold: `threshold` (0.05). Output: clean plate rgb, alpha = where the screen was found |
-| EdgeKey | fg, c (clean plate), bg, garbage, core, key (a denoised fg) | `channels` (`all`; on a layer, c and key are read from that layer where they have it, and the matte goes into the layer's own alpha), `screen_type`, `screen_color` (used when c is not connected), `no_key`, `red_weight`, `blue_green_weight` (0.5), `alpha_bias`, `despill_bias` (grey 0.5), `link_bias` (true), `clip_black`, `clip_white`, `hdr`, `hdr_above` (0), `screen_subtraction` (true), `clamp_negative` (false), `screen_replace` and `inside_replace` (`none`, `source`, `hard colour`, `soft colour`) with `screen_replace_color` and `inside_replace_color`, `use_bkg_luminance`, `use_bkg_chroma`, `output` (`premultiplied`, `unpremultiplied`, `matte`, `status`) |
+| EdgeKey | fg, c (clean plate), bg, garbage, core, key (a denoised fg) | `channels` (`all`), `screen_type`, `screen_color` (used when c is not connected), `no_key`, `red_weight`, `blue_green_weight` (0.5), `alpha_bias`, `despill_bias` (grey 0.5), `link_bias` (true), `clip_black`, `clip_white`, `hdr`, `hdr_above` (0), `screen_subtraction` (true), `clamp_negative` (false), `screen_replace` and `inside_replace` (`none`, `source`, `hard colour`, `soft colour`) with `screen_replace_color` and `inside_replace_color`, `use_bkg_luminance`, `use_bkg_chroma`, `output` (`premultiplied`, `unpremultiplied`, `matte`, `status`) |
 | ChromaKeyer | source | `screen_color`, `tolerance` (0.15), `softness` (0.35), `dark_threshold` (0.02), `despill`, `output` (`premultiplied`, `unpremultiplied`, `matte`) |
 | Keyer | source | `operation` (luminance key, red/green/blue/alpha keyer, saturation key, min/max keyer, greenscreen/bluescreen keyer), `range` [A, B, C, D], `invert` |
 | HueKeyer | source | `hue` (degrees), `width`, `softness`, `sat_threshold`, `invert` |

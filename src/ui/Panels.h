@@ -226,6 +226,7 @@ struct GraphState {
     // a pipe let go in empty space: the node search opens, and the node made there is wired to it
     // (wireFrom: its input takes this node's output; wireTo/wireToInput: it feeds that input)
     bool wirePending = false;
+    std::vector<std::pair<std::string, std::string>> wireSuggest;  // what it lists first: a heading ("": the same one on), the type
     std::string wireFrom, wireTo;
     int wireToInput = -1;
 
