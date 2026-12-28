@@ -7,7 +7,8 @@
 //   queue/<key>            jobs waiting
 //   (jobs: <cache folder>/ml-jobs/<key>/, older ones <ml home>/jobs/<key>/: job.json, in/, out/, status.json, result.json, cancel)
 //   models/<id>/.complete  downloaded models (registry: ml/strata_ml/models.json)
-//   model_dirs.json        more folders with models (the Welder folder's models/, installed by hand)
+//   model_paths.json       where the user keeps models (Preferences > ML models)
+//   model_dirs.json        the same and the other folders models are looked for in, for the worker
 //   venv/                  the Python environment setup-ml makes
 //
 // A job's key is a hash of everything it depends on, so running a node again
@@ -18,6 +19,7 @@
 #pragma once
 
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -53,15 +55,46 @@ void setOffline(bool on);
 // ------------------------------------------------------------ registry and models
 const json& registry();                    // models.json (empty object if missing)
 bool modelReady(const std::string& id);
-// Where models are found: <ml home>/models (downloads), the Welder folder's
-// models/ (installed by hand: installDir), STRATA_ML_MODELS. A model is ready
+// Where the user keeps models (Preferences > ML models; <ml home>/model_paths.json).
+struct ModelPaths {
+    std::string dir;                            // the models folder: downloads go to <dir>/<id> ("" = <ml home>/models)
+    std::vector<std::string> search;            // more folders to look in
+    std::map<std::string, std::string> models;  // one model's own folder, by id: looked in first, and downloaded to
+    bool operator==(const ModelPaths& o) const { return dir == o.dir && search == o.search && models == o.models; }
+};
+ModelPaths modelPaths();
+bool setModelPaths(const ModelPaths& p);  // saved at once, for this Welder and the worker; false = couldn't be written
+std::string modelsDir();                  // ModelPaths::dir, or <ml home>/models
+std::string modelTarget(const std::string& id);  // the folder Download puts this model in
+// Models already somewhere below `root`, however they're laid out: folders named after the model or its
+// Hugging Face repository, and weight files by name (a models folder shared with other programs). id -> the
+// folder to give ModelPaths::models. Models already where Welder looks for them (<root>/<id>) are left out
+// when root is one of modelDirs(). A walk of the folder: call it from a thread. `only`: just this model.
+std::map<std::string, std::string> findModelsIn(const std::string& root, const std::string& only = "");
+// The installed models that sit in <ml home>/models or the Welder folder's models/ while the models folder
+// is somewhere else, and moving them there (a rename on the same drive, else copy, check, delete).
+std::vector<std::string> modelsToMove();
+struct MoveState {
+    bool running = false;
+    std::string model;               // the one being moved
+    uint64_t bytes = 0, total = 0;   // over all of them
+    int moved = 0;
+    std::string error;               // why the last move stopped, or what it left behind
+};
+void startMoveModels();
+void cancelMoveModels();
+MoveState moveState();
+// Where models are found: a model's own folder (ModelPaths::models), the models folder, <ml home>/models,
+// the Welder folder's models/ (installed by hand: installDir), ModelPaths::search, STRATA_ML_MODELS. A model is ready
 // when its folder has every file models.json lists (found by name, at any depth
 // below), or a config.json for whole-repository models, or a finished download.
 std::string installDir();
 std::vector<std::string> modelDirs();
 std::string modelLocation(const std::string& id);  // the ready model's folder ("" = not installed)
 void writeModelDirs();                              // <ml home>/model_dirs.json, for the worker
-// Makes <installDir>/<id> with a PUT_FILES_HERE.txt naming the files; returns the folder.
+// Where "install by hand" puts a model: its own folder, the models folder when one is set, else <installDir>/<id>.
+std::string handInstallTarget(const std::string& id);
+// Makes that folder with a PUT_FILES_HERE.txt naming the files; returns it.
 std::string prepareInstallFolder(const std::string& id);
 // A model file in this model's folder that isn't one it needs (another version, another format): said
 // next to "missing", or a model dropped in just seems not to work (#243). "" = none.
@@ -165,8 +198,8 @@ json jobFile(const std::string& key, const std::string& rel);
 
 // ------------------------------------------------------------ ImageGen models
 // The checkpoints and LoRAs the ImageGen node offers, found in folders the user picks
-// (<ml home>/imagegen_dirs.json; by default the Welder folder's models/checkpoints and
-// models/loras, plus WELDER_CHECKPOINTS / WELDER_LORAS, path lists). A ComfyUI models/
+// (<ml home>/imagegen_dirs.json; by default checkpoints, diffusion_models, unet and loras in the models
+// folder, when one is set in Preferences, then the Welder folder's models/checkpoints and models/loras, plus WELDER_CHECKPOINTS / WELDER_LORAS, path lists). A ComfyUI models/
 // folder works too: point the lists at its checkpoints (or diffusion_models) and loras.
 struct ModelFile {
     std::string name;    // what the menus show and the node stores: the path below its folder, '/'-separated
@@ -186,6 +219,7 @@ struct ImageGenDirs {
     std::vector<std::string> checkpoints, loras;
 };
 ImageGenDirs imageGenDirs();                  // the configured folders (defaults when nothing is configured)
+ImageGenDirs imageGenDirsSet();               // only what the user picked (empty lists: on the defaults)
 void setImageGenDirs(const ImageGenDirs& d);  // empty lists = back to the defaults
 // What's in the folders: checkpoints (Diffusers folders, then single files), LoRAs (.safetensors).
 // Cached for a few seconds; `rescan` forces a fresh look.

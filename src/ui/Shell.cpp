@@ -250,7 +250,7 @@ void drawUpdateDialog(App& app, UiState& ui) {
     }
     ImGui::TextWrapped("Download the new zip from its release page and unzip it. Your settings and the ML setup aren't kept "
                        "in the Welder folder, so the new version picks them up. Models you put in the old folder's models\\ "
-                       "by hand: move that folder across (or list it in WELDER_ML_MODELS).");
+                       "by hand: move that folder across, or set a models folder in Preferences > ML models.");
     ImGui::Spacing();
     if (ImGui::Button("Open the release page")) {
         ml::openFolder(r.url.empty() ? update::kReleasesPage : r.url);
@@ -1078,7 +1078,8 @@ static const struct {
     const char* name;
     int id;
 } kPrefsPages[] = {{"Appearance", 0}, {"Keyboard and mouse", 2}, {"Roto", 3},       {"Node Graph", 5}, {"OFX", 6},
-                   {"Autosave", 7},   {"Python", 8},             {"MCP server", 9}, {"Updates", 10},  {"Caches", 11}};
+                   {"Autosave", 7},   {"Python", 8},             {"MCP server", 9}, {"Updates", 10},  {"Caches", 11},
+                   {"ML models", kPrefsModelsPage}};
 
 // A box with a title bar around a group of settings (Preferences). Boxes don't nest.
 static ImDrawListSplitter gPrefsSplit;
@@ -1763,7 +1764,7 @@ static void drawPreferences(App& app, UiState& ui) {
     }
     static int page = 0;  // kPrefsPages
     if (ui.prefsTab >= 0) {
-        page = ui.prefsTab == 1 ? 0 : ui.prefsTab == 4 ? 5 : std::min(ui.prefsTab, 11);  // (4: Edit mode, gone)
+        page = ui.prefsTab == 1 ? 0 : ui.prefsTab == 4 ? 5 : std::min(ui.prefsTab, kPrefsModelsPage);  // (4: Edit mode, gone)
         ui.prefsTab = -1;
     }
     const float footH = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.y * 2 + 6;
@@ -2076,6 +2077,7 @@ static void drawPreferences(App& app, UiState& ui) {
     ImGui::Spacing();
     prefsBoxEnd();
     }
+    if (page == kPrefsModelsPage) drawModelsPrefs(app, ui);
     if (page == 11) {
     prefsBox("Caches");
     ImGui::TextWrapped("One folder holds everything Welder caches: the disk cache of finished frames, BlenderRender's frames, "
@@ -2236,7 +2238,9 @@ static void drawPreferences(App& app, UiState& ui) {
     ImGui::Separator();
     ImGui::AlignTextToFramePadding();
     ImGui::TextDisabled("%s", page == 0 ? "Changes preview live. Presets are saved as small .json files you can share."
-                                        : "Changes apply as you make them. Cancel puts every setting back as it was.");
+                       : page == kPrefsModelsPage
+                           ? "Folders and models change at once and stay changed, also with Cancel."
+                           : "Changes apply as you make them. Cancel puts every setting back as it was.");
     const float bw = fsz * 5.5f;
     ImGui::SameLine(ImGui::GetContentRegionMax().x - bw * 2 - ImGui::GetStyle().ItemSpacing.x);
     const bool ok = ImGui::Button("OK", ImVec2(bw, 0));

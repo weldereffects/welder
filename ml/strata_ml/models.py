@@ -169,34 +169,37 @@ def download(ctx, params):
     model_id = params["model"]
     m = model_info(model_id)
     dest = ctx.model_dir(model_id)
-    os.makedirs(dest, exist_ok=True)
-    if os.path.exists(os.path.join(dest, ".complete")):
-        return {"message": "already downloaded"}
     from .util import find_model
-    if find_model(ctx.home, model_id):
-        return {"message": f"already installed in {find_model(ctx.home, model_id)}"}
+    have = find_model(ctx.home, model_id)
+    if have:
+        return {"message": f"already installed in {have}"}
     from .util import offline
     if offline(ctx.home):
         raise RuntimeError(f"Welder's ML is in offline mode, so it can't download {m['label']}. Copy the model in "
                            "by hand (install by hand), or turn offline mode off in the ML panel.")
+    try:
+        os.makedirs(dest, exist_ok=True)
+    except OSError as e:
+        raise RuntimeError(f"Can't make the folder {dest} ({e.strerror or e}). Is its drive connected? The models "
+                           "folder is set in Preferences > ML models.") from e
     total = float(m.get("size_gb", 1.0)) * 1e9
     token = hf_token(ctx.home)
     if m.get("installer") == "tapnext":  # Google's checkpoint, converted here to ONNX (+ ONNX Runtime)
         from .tasks.tapnext_export import install as install_tapnext
         install_tapnext(ctx, m, dest)
         with open(os.path.join(dest, ".complete"), "w", encoding="utf-8") as f:
-            json.dump({"source": m.get("url"), "time": time.time()}, f)
+            json.dump({"model": model_id, "source": m.get("url"), "time": time.time()}, f)
         return {"message": f"downloaded {m['label']}"}
     if m.get("installer") == "corridorkey":  # its code from GitHub, then its own download script
         from .tasks.corridorkey import install
         install(ctx, m, dest, token)
         with open(os.path.join(dest, ".complete"), "w", encoding="utf-8") as f:
-            json.dump({"repo": m["repo"], "commit": m.get("code", {}).get("commit"), "time": time.time()}, f)
+            json.dump({"model": model_id, "repo": m["repo"], "commit": m.get("code", {}).get("commit"), "time": time.time()}, f)
         return {"message": f"downloaded {m['label']}"}
     # Marks the folder as mid-download: a snapshot's small index files arrive first, and they alone made
     # the model look installed (green) seconds into a 20 GB download (#152). Removed once it's complete.
     with open(os.path.join(dest, ".downloading"), "w", encoding="utf-8") as f:
-        json.dump({"repo": m["repo"], "time": time.time()}, f)
+        json.dump({"model": model_id, "repo": m["repo"], "time": time.time()}, f)
     args = {"repo": m["repo"], "files": m.get("files", []), "snapshot": bool(m.get("snapshot")), "dir": dest, "token": token,
             "allow_patterns": m.get("allow_patterns")}  # (a snapshot of only these files: ImageGen's Diffusers parts)
     ctx.log(f"downloading {m['repo']} -> {dest}")
@@ -225,7 +228,7 @@ def download(ctx, params):
         from .tasks.tapnext_export import ensure_runtime
         ensure_runtime(ctx)
     with open(os.path.join(dest, ".complete"), "w", encoding="utf-8") as f:
-        json.dump({"repo": m["repo"], "time": time.time()}, f)
+        json.dump({"model": model_id, "repo": m["repo"], "time": time.time()}, f)
     try:
         os.remove(os.path.join(dest, ".downloading"))
     except OSError:
@@ -234,10 +237,16 @@ def download(ctx, params):
 
 
 def delete(ctx, params):
+    """Deletes a model Welder downloaded. Only a folder with this model's own download marker: a folder
+    picked by hand can hold anything."""
     import shutil
+    from .util import _complete_for, _marked_for
     model_id = params["model"]
-    model_info(model_id)
+    info = model_info(model_id)
     d = ctx.model_dir(model_id)
-    if os.path.isdir(d):
-        shutil.rmtree(d, ignore_errors=True)
+    if not os.path.isdir(d):
+        return {"message": f"{model_id} isn't in {d}"}
+    if not (_complete_for(d, model_id, info) or _marked_for(d, ".downloading", model_id)):
+        raise RuntimeError(f"{d} wasn't downloaded by Welder: delete it by hand")
+    shutil.rmtree(d, ignore_errors=True)
     return {"message": f"deleted {model_id}"}

@@ -1,8 +1,11 @@
 // Properties panel section for ML nodes: the worker, the models the node
 // needs (with Download buttons), and Run / Cancel with the job's progress.
+// Also Preferences > ML models: where models are kept, and every model at once.
 #include <chrono>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
+#include <future>
 #include <map>
 
 #include "App.h"
@@ -287,7 +290,14 @@ void workerSection(App& app, const std::string& needPkg) {
                           ml::home().c_str());
 }
 
-void modelRow(App& app, const std::string& id) {
+// What Preferences > ML models has already worked out about a model, off the UI thread.
+struct ModelStatus {
+    std::string where, stray, target;
+};
+
+// One model: ready / its download / Download and install by hand. `known`: the row is in Preferences' table,
+// which shows the name itself and looked the model up already.
+void modelRow(App& app, const std::string& id, const ModelStatus* known = nullptr) {
     ImGui::PushID(id.c_str());
     const json& reg = ml::registry();
     json info = reg.contains("models") && reg["models"].contains(id) ? reg["models"][id] : json::object();
@@ -295,13 +305,14 @@ void modelRow(App& app, const std::string& id) {
     double gb = info.value("size_gb", 0.0);
     std::string key = "download-" + id;
     auto name = [&] {
+        if (known) return;
         ImGui::SameLine();
         ImGui::TextUnformatted(lbl.c_str());
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("%s\n%s\n%s", info.value("repo", std::string()).c_str(),
                               info.value("license", std::string()).c_str(), info.value("license_url", std::string()).c_str());
     };
-    std::string where = modelLocationCached(id);
+    std::string where = known ? known->where : modelLocationCached(id);
     if (!where.empty()) {
         ImGui::TextColored(kGood, "ready    ");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("in %s", where.c_str());
@@ -339,7 +350,7 @@ void modelRow(App& app, const std::string& id) {
             }
             if (ImGui::SmallButton("install by hand")) {
                 std::string d = ml::prepareInstallFolder(id);
-                if (d.empty()) app.message("couldn't make the folder in " + ml::installDir());
+                if (d.empty()) app.message("couldn't make the folder " + ml::handInstallTarget(id));
                 else {
                     const bool opened = ml::openFolder(d);
                     app.message((opened ? "put " : "no file manager found to open it: put ") + lbl + " in " + d +
@@ -350,14 +361,15 @@ void modelRow(App& app, const std::string& id) {
                 std::string files;
                 for (auto& f : info.value("files", json::array())) files += "\n  " + f.get<std::string>();
                 if (info.value("snapshot", false)) files = "\n  the whole repository (keep its folders)";
-                ImGui::SetTooltip("Opens %s/%s - put the model's files there:%s\nfrom huggingface.co/%s",
-                                  ml::installDir().c_str(), id.c_str(), files.c_str(), info.value("repo", std::string()).c_str());
+                ImGui::SetTooltip("Opens %s - put the model's files there:%s\nfrom huggingface.co/%s",
+                                  ml::handInstallTarget(id).c_str(), files.c_str(), info.value("repo", std::string()).c_str());
             }
             name();
             // a model file put there that isn't the one (another size, another format)
             static std::map<std::string, std::pair<double, std::string>> strays;
             auto& stray = strays[id];
-            if (stray.first == 0 || nowS() - stray.first > 1.5) stray = {nowS(), ml::strayModelFile(id)};
+            if (known) stray = {nowS(), known->stray};
+            else if (stray.first == 0 || nowS() - stray.first > 1.5) stray = {nowS(), ml::strayModelFile(id)};
             if (!stray.second.empty()) {
                 std::string files;
                 for (auto& f : info.value("files", json::array())) files += (files.empty() ? "" : ", ") + f.get<std::string>();
@@ -447,9 +459,27 @@ void onnxRuntimeRow(App& app) {
     ImGui::PopID();
 }
 
+// The "models" heading over a node's models, with the way to all of them.
+void modelsHeading(UiState& ui) {
+    ImGui::Spacing();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("models");
+    ImGui::SameLine();
+    drawManageModelsButton(ui);
+}
+
 }  // namespace
 
-void drawAITrackerML(App& app, Node* n) {
+void drawManageModelsButton(UiState& ui) {
+    if (ImGui::SmallButton("Manage models...")) {
+        ui.showPrefs = true;
+        ui.prefsTab = kPrefsModelsPage;
+    }
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Preferences > ML models: the folder models are kept in, and every model's download and place");
+}
+
+void drawAITrackerML(App& app, UiState& ui, Node* n) {
     ImGui::PushID("aitrackerml");
     ImGui::SeparatorText("ML");
     if (ml::packageDir().empty()) {
@@ -459,8 +489,7 @@ void drawAITrackerML(App& app, Node* n) {
     }
     // the worker downloads (and, for TAPNext++, converts) the models; tracking itself runs in Welder
     workerSection(app, "");
-    ImGui::Spacing();
-    ImGui::TextDisabled("models");
+    modelsHeading(ui);
     const int size = n->params.str("quality", "Fast 256").find("512") != std::string::npos ? 512 : 256;
     modelRow(app, aitrack::tapNextModelId(size));  // the one Quality picks first, then the other
     modelRow(app, aitrack::tapNextModelId(size == 512 ? 256 : 512));
@@ -474,7 +503,6 @@ void drawMLWorker(App& app, const std::string& needPkg) { workerSection(app, nee
 void drawMLModelRow(App& app, const std::string& id) { modelRow(app, id); }
 
 void drawMLPanel(App& app, UiState& ui, Node* n) {
-    (void)ui;
     auto* m = dynamic_cast<mlnodes::MLNode*>(n);
     if (!m) return;
     ImGui::PushID("mlpanel");
@@ -504,8 +532,7 @@ void drawMLPanel(App& app, UiState& ui, Node* n) {
             if (std::find(models.begin(), models.end(), id) == models.end()) models.push_back(id);
     }
     if (!models.empty()) {
-        ImGui::Spacing();
-        ImGui::TextDisabled("models");
+        modelsHeading(ui);
         for (auto& id : models) modelRow(app, id);
     }
     if (n->type == "LTX") {
@@ -604,6 +631,416 @@ void drawMLPanel(App& app, UiState& ui, Node* n) {
         ImGui::PopID();
     }
     ImGui::PopID();
+}
+
+// ------------------------------------------------------------ Preferences > ML models
+namespace {
+
+// Everything on the page that needs the disk, looked up on a thread: 40-odd models in folders that may be
+// on a network drive would stall the UI.
+struct ModelsPage {
+    std::map<std::string, ModelStatus> models;
+    std::vector<std::string> toMove;
+    bool dirThere = true;
+    double freeGB = -1;
+};
+struct ModelsPageState {
+    ModelsPage page;
+    bool have = false, dirty = true;
+    double when = -1e9;
+    std::future<ModelsPage> loading;
+    // looking for models already in a folder
+    std::future<std::map<std::string, std::string>> finding;
+    std::string findRoot, findOnly, found;
+};
+ModelsPageState& modelsPageState() {
+    static ModelsPageState s;
+    return s;
+}
+
+template <class T>
+bool futureReady(std::future<T>& f) {
+    return f.valid() && f.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+}
+
+void startFind(const std::string& root, const std::string& only = "") {
+    auto& st = modelsPageState();
+    if (st.finding.valid()) return;
+    st.findRoot = root;
+    st.findOnly = only;
+    st.found.clear();
+    st.finding = std::async(std::launch::async, [root, only] { return ml::findModelsIn(root, only); });
+}
+
+void refreshModelsPage() {
+    auto& st = modelsPageState();
+    if (futureReady(st.loading)) {
+        st.page = st.loading.get();
+        st.have = true;
+        st.when = nowS();
+    }
+    if (futureReady(st.finding)) {
+        const auto hits = st.finding.get();
+        ml::ModelPaths p = ml::modelPaths();
+        for (auto& [id, dir] : hits) p.models[id] = dir;
+        if (!hits.empty()) ml::setModelPaths(p);
+        if (st.findOnly.empty())
+            st.found = hits.empty() ? "No other models found in " + st.findRoot
+                       : hits.size() == 1 ? "Found 1 model in " + st.findRoot + ": it's used from where it is"
+                                          : "Found " + std::to_string(hits.size()) + " models in " + st.findRoot +
+                                                ": they're used from where they are";
+        else if (hits.empty())
+            st.found = ml::modelLabel(st.findOnly) + " isn't in " + st.findRoot + " yet: Download puts it there";
+        st.dirty = true;
+    }
+    if (!st.loading.valid() && (st.dirty || nowS() - st.when > 2.0)) {
+        st.dirty = false;
+        st.loading = std::async(std::launch::async, [] {
+            ModelsPage pg;
+            const json& reg = ml::registry();
+            if (reg.contains("models"))
+                for (auto& [id, info] : reg["models"].items()) {
+                    ModelStatus m;
+                    m.where = ml::modelLocation(id);
+                    m.target = ml::modelTarget(id);
+                    if (m.where.empty()) m.stray = ml::strayModelFile(id);
+                    pg.models[id] = m;
+                }
+            if (!ml::moveState().running) pg.toMove = ml::modelsToMove();
+            std::error_code ec;
+            std::filesystem::path d = ml::fsPath(ml::modelsDir());
+            pg.dirThere = ml::modelPaths().dir.empty() || std::filesystem::is_directory(d, ec);
+            while (!std::filesystem::exists(d, ec) && d.has_parent_path() && d != d.parent_path()) d = d.parent_path();
+            const auto sp = std::filesystem::space(d, ec);
+            if (!ec) pg.freeGB = sp.available / 1e9;
+            return pg;
+        });
+    }
+}
+
+// Which nodes use a model: the groups of the table, in this order.
+const char* modelGroup(const std::string& id) {
+    auto is = [&](const char* p) { return id.rfind(p, 0) == 0; };
+    if (is("flux")) return "ImageGen";
+    if (is("ltx") || is("dwpose")) return "LTX, AlphaGen";
+    if (is("sam2") || is("owlv2") || is("vitmatte") || is("mematte")) return "TrackMask";
+    if (is("corridorkey")) return "CorridorKey";
+    if (is("tapnext") || is("florence") || is("rtdetr")) return "AITracker";
+    if (is("video-depth") || is("metric-video")) return "Depth";
+    if (is("mapanything")) return "Reconstruct";
+    if (is("trellis") || is("dinov3") || is("birefnet")) return "GeoGen";
+    return "Other";
+}
+const char* const kModelGroups[] = {"ImageGen", "LTX, AlphaGen", "TrackMask", "CorridorKey", "AITracker",
+                                    "Depth",    "Reconstruct",   "GeoGen",    "Other"};
+
+// Preferences is a modal: the folder browser takes its place, and it comes back on this page.
+void pickFolder(UiState& ui, const char* title, const std::string& start, std::function<void(const std::string&)> ok) {
+    ImGui::CloseCurrentPopup();
+    UiState* u = &ui;
+    openFolderDialog(ui, title, [u, ok](const std::string& p) {
+        ok(p);
+        u->showPrefs = true;
+        u->prefsTab = kPrefsModelsPage;
+    }, start);
+}
+
+bool savePaths(App& app, const ml::ModelPaths& p) {
+    modelsPageState().dirty = true;
+    if (ml::setModelPaths(p)) return true;
+    app.message("error: can't write model_paths.json in " + ml::home());
+    return false;
+}
+
+void useModelsDir(App& app, const std::string& dir) {
+    ml::ModelPaths p = ml::modelPaths();
+    if (!dir.empty()) {
+        std::error_code ec;
+        const std::filesystem::path d = ml::fsPath(dir);
+        if (!d.is_absolute()) {
+            app.message("error: the models folder needs its whole path: " + dir);
+            return;
+        }
+        std::filesystem::create_directories(d, ec);
+        if (ec) {
+            app.message("error: can't use " + dir + ": " + ec.message());
+            return;
+        }
+    }
+    p.dir = dir;
+    if (savePaths(app, p) && !dir.empty()) startFind(dir);
+}
+
+// A list of folders with Remove, and Add.... True when `dirs` changed; an added one goes through `add`.
+bool folderList(UiState& ui, const char* id, std::vector<std::string>& dirs, const char* title,
+                std::function<void(const std::string&)> add) {
+    bool changed = false;
+    ImGui::PushID(id);
+    for (size_t i = 0; i < dirs.size(); ++i) {
+        ImGui::PushID((int)i);
+        if (ImGui::SmallButton("Remove")) {
+            dirs.erase(dirs.begin() + (long)i);
+            ImGui::PopID();
+            changed = true;
+            break;
+        }
+        ImGui::SameLine();
+        ImGui::TextUnformatted(dirs[i].c_str());
+        ImGui::PopID();
+    }
+    if (ImGui::SmallButton("Add folder...")) pickFolder(ui, title, ml::modelsDir(), std::move(add));
+    ImGui::PopID();
+    return changed;
+}
+
+void modelsTable(App& app, UiState& ui) {
+    auto& st = modelsPageState();
+    const ml::ModelPaths paths = ml::modelPaths();
+    static char filter[64] = "";
+    static bool installedOnly = false;
+    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 14);
+    ImGui::InputTextWithHint("##modelfilter", "filter: name or node", filter, sizeof filter);
+    ImGui::SameLine();
+    ImGui::Checkbox("Installed only", &installedOnly);
+    if (!st.have) {
+        ImGui::TextDisabled("looking for models...");
+        return;
+    }
+    auto low = [](std::string s) {
+        for (auto& c : s) c = (char)std::tolower((unsigned char)c);
+        return s;
+    };
+    const json& reg = ml::registry();
+    for (const char* group : kModelGroups) {
+        std::vector<std::string> ids;
+        int ready = 0, all = 0;
+        for (auto& [id, info] : reg["models"].items()) {
+            if (std::strcmp(modelGroup(id), group) != 0) continue;
+            const bool in = !st.page.models[id].where.empty();
+            ++all;
+            ready += in;
+            if (installedOnly && !in) continue;
+            if (filter[0] && low(ml::modelLabel(id) + " " + id + " " + group).find(low(filter)) == std::string::npos) continue;
+            ids.push_back(id);
+        }
+        if (ids.empty()) continue;
+        char head[128];
+        std::snprintf(head, sizeof head, "%s   (%d of %d installed)###%s", group, ready, all, group);
+        ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+        if (filter[0]) ImGui::SetNextItemOpen(true);
+        if (!ImGui::TreeNodeEx(head, ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_NoTreePushOnOpen)) continue;
+        if (!ImGui::BeginTable(group, 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) continue;
+        ImGui::TableSetupColumn("model", ImGuiTableColumnFlags_WidthStretch, 1.25f);
+        ImGui::TableSetupColumn("status", ImGuiTableColumnFlags_WidthStretch, 0.95f);
+        ImGui::TableSetupColumn("folder", ImGuiTableColumnFlags_WidthStretch, 1.2f);
+        for (auto& id : ids) {
+            const json& info = reg["models"][id];
+            const ModelStatus& ms = st.page.models[id];
+            ImGui::PushID(id.c_str());
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            ImGui::TextWrapped("%s", ml::modelLabel(id).c_str());
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s\n%.2f GB from huggingface.co/%s\n%s", ml::modelLabel(id).c_str(), ml::modelSizeGB(id),
+                                  info.value("repo", std::string()).c_str(), info.value("license", std::string()).c_str());
+            ImGui::TableNextColumn();
+            modelRow(app, id, &ms);
+            ImGui::TableNextColumn();
+            const bool own = paths.models.count(id) > 0;
+            if (ImGui::SmallButton("Folder...")) {
+                const std::string start = own ? paths.models.at(id) : ml::modelsDir();
+                pickFolder(ui, "Folder for this model", start, [&app, id](const std::string& p) {
+                    ml::ModelPaths q = ml::modelPaths();
+                    q.models[id] = p;
+                    if (savePaths(app, q)) startFind(p, id);  // (the model may be in a folder inside the one picked)
+                });
+            }
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Give this model a folder of its own: where it already is, or where Download should put it");
+            if (own) {
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Reset")) {
+                    ml::ModelPaths q = ml::modelPaths();
+                    q.models.erase(id);
+                    savePaths(app, q);
+                }
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Use the models folder for it again (its files stay in\n%s)", paths.models.at(id).c_str());
+            }
+            ImGui::SameLine();
+            const std::string& at = ms.where.empty() ? ms.target : ms.where;
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ms.where.empty() ? ImGuiCol_TextDisabled : ImGuiCol_Text));
+            // the end of a long path says more than its start
+            std::string shown = at;
+            const float room = ImGui::GetContentRegionAvail().x;
+            while (shown.size() > 8 && ImGui::CalcTextSize(("..." + shown).c_str()).x > room) {
+                size_t cut = 1;
+                while (cut < shown.size() && ((unsigned char)shown[cut] & 0xC0) == 0x80) ++cut;  // (whole UTF-8 characters)
+                shown.erase(0, cut);
+            }
+            ImGui::TextUnformatted(shown.size() == at.size() ? at.c_str() : ("..." + shown).c_str());
+            ImGui::PopStyleColor();
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(ms.where.empty() ? "Download puts it in\n%s" : "in %s\n(click to open)", at.c_str());
+            if (!ms.where.empty() && ImGui::IsItemClicked()) ml::openFolder(at);
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+        if (std::strcmp(group, "AITracker") == 0) onnxRuntimeRow(app);
+    }
+}
+
+}  // namespace
+
+void drawModelsPrefs(App& app, UiState& ui) {
+    refreshModelsPage();
+    auto& st = modelsPageState();
+    if (ml::packageDir().empty()) {
+        ImGui::TextColored(kBad, "The ml folder is missing next to Welder: the AI nodes need it.");
+        return;
+    }
+    const ml::ModelPaths paths = ml::modelPaths();
+    const ml::MoveState mv = ml::moveState();
+    const bool finding = st.finding.valid();
+
+    prefsBox("Models folder");
+    ImGui::TextWrapped("Every AI node downloads its models here and looks for them here first. Changes on this page apply at once.");
+    kit::rowLabel("folder");
+    {
+        const std::string dir = ml::modelsDir();
+        static char buf[1024];
+        static std::string shownDir;
+        if (shownDir != dir) {
+            std::snprintf(buf, sizeof buf, "%s", dir.c_str());
+            shownDir = dir;
+        }
+        const float bw = ImGui::CalcTextSize("Browse...").x + ImGui::GetStyle().FramePadding.x * 2;
+        ImGui::BeginDisabled(mv.running || finding);
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - bw * 3 - ImGui::GetStyle().ItemSpacing.x * 3 - 8);
+        ImGui::InputText("##modelsdir", buf, sizeof buf);
+        if (ImGui::IsItemDeactivatedAfterEdit() && dir != buf) {
+            useModelsDir(app, buf);
+            shownDir.clear();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Browse...##models", ImVec2(bw, 0)))
+            pickFolder(ui, "Models folder", dir, [&app](const std::string& p) { useModelsDir(app, p); });
+        ImGui::SameLine();
+        ImGui::BeginDisabled(paths.dir.empty());
+        if (ImGui::Button("Default##models", ImVec2(bw, 0))) useModelsDir(app, "");
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s/models", ml::home().c_str());
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Open##models", ImVec2(bw, 0))) {
+            std::error_code ec;
+            std::filesystem::create_directories(ml::fsPath(dir), ec);
+            ml::openFolder(dir);
+        }
+    }
+    if (st.have && !st.page.dirThere) {
+        kit::skipLabel();
+        ImGui::TextColored(kBad, "This folder can't be found. Is its drive connected?");
+    } else if (st.have && st.page.freeGB >= 0) {
+        kit::skipLabel();
+        ImGui::TextDisabled("%.0f GB free on this drive", st.page.freeGB);
+    }
+    kit::skipLabel();
+    if (finding) ImGui::TextColored(kWarn, "looking for models in %s ...", st.findRoot.c_str());
+    else {
+        ImGui::BeginDisabled(mv.running);
+        if (ImGui::Button("Find models in this folder")) startFind(ml::modelsDir());
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Looks through the folder and its subfolders for models that are already there, however they're\n"
+                              "laid out (another program's models folder, say), and uses them from where they are.\n"
+                              "Choosing a folder does this by itself; do it again after copying models in.");
+        if (!st.found.empty()) {
+            kit::skipLabel();
+            ImGui::PushTextWrapPos(0);
+            ImGui::TextDisabled("%s", st.found.c_str());
+            ImGui::PopTextWrapPos();
+        }
+    }
+    if (mv.running) {
+        kit::skipLabel();
+        char b[160];
+        std::snprintf(b, sizeof b, "moving %s   %.1f / %.1f GB", mv.model.c_str(), mv.bytes / 1e9, mv.total / 1e9);
+        ImGui::ProgressBar(mv.total ? (float)((double)mv.bytes / mv.total) : 0.0f, ImVec2(ImGui::GetFontSize() * 24, 0), b);
+        ImGui::SameLine();
+        if (ImGui::SmallButton("cancel##move")) ml::cancelMoveModels();
+        st.dirty = true;
+    } else {
+        if (!st.page.toMove.empty()) {
+            double gb = 0;
+            std::string names;
+            for (auto& id : st.page.toMove) gb += ml::modelSizeGB(id), names += "\n  " + ml::modelLabel(id);
+            kit::skipLabel();
+            char b[96];
+            std::snprintf(b, sizeof b, "Move %d installed model%s here (about %.1f GB)###movemodels", (int)st.page.toMove.size(),
+                          st.page.toMove.size() == 1 ? "" : "s", gb);
+            const bool busy = !worker().job.empty() && worker().online;
+            ImGui::BeginDisabled(busy);
+            if (ImGui::Button(b)) ml::startMoveModels();
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip(busy ? "The ML worker is running a job: move them when it's done.%s"
+                                       : "They're still in Welder's old folders, and work from there. Moving copies each one,\n"
+                                         "checks it, and then deletes the old one:%s",
+                                  busy ? "" : names.c_str());
+        }
+        if (mv.moved > 0 || !mv.error.empty()) {
+            kit::skipLabel();
+            ImGui::PushTextWrapPos(0);
+            if (!mv.error.empty()) ImGui::TextColored(kBad, "%s", mv.error.c_str());
+            else ImGui::TextColored(kGood, "%d model%s moved", mv.moved, mv.moved == 1 ? "" : "s");
+            ImGui::PopTextWrapPos();
+        }
+    }
+    prefsBoxEnd();
+
+    prefsBox("Worker and Hugging Face account");
+    workerSection(app, "");
+    prefsBoxEnd();
+
+    prefsBox("Models");
+    modelsTable(app, ui);
+    prefsBoxEnd();
+
+    prefsBox("Other folders with models");
+    ImGui::TextWrapped("Looked in after the models folder, for example a shared network drive. Nothing is downloaded to them.");
+    {
+        ml::ModelPaths p = paths;
+        if (folderList(ui, "search", p.search, "A folder with models", [&app](const std::string& d) {
+                ml::ModelPaths q = ml::modelPaths();
+                q.search.push_back(d);
+                if (savePaths(app, q)) startFind(d);
+            }))
+            savePaths(app, p);
+    }
+    prefsBoxEnd();
+
+    prefsBox("ImageGen checkpoints and LoRAs");
+    ImGui::TextWrapped("Folders whose files ImageGen's checkpoint and LoRA menus list. With none added here: checkpoints, "
+                       "diffusion_models, unet and loras in the models folder.");
+    {
+        ml::ImageGenDirs set = ml::imageGenDirsSet();
+        bool changed = false;
+        ImGui::TextDisabled("Checkpoints");
+        changed |= folderList(ui, "ckpts", set.checkpoints, "A folder with checkpoints", [](const std::string& d) {
+            ml::ImageGenDirs q = ml::imageGenDirsSet();
+            q.checkpoints.push_back(d);
+            ml::setImageGenDirs(q);
+        });
+        ImGui::TextDisabled("LoRAs");
+        changed |= folderList(ui, "loras", set.loras, "A folder with LoRAs", [](const std::string& d) {
+            ml::ImageGenDirs q = ml::imageGenDirsSet();
+            q.loras.push_back(d);
+            ml::setImageGenDirs(q);
+        });
+        if (changed) ml::setImageGenDirs(set);
+    }
+    prefsBoxEnd();
 }
 
 }  // namespace strata::ui

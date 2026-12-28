@@ -247,6 +247,62 @@ class WorkerTests(unittest.TestCase):
         finally:
             shutil.rmtree(hand, ignore_errors=True)
 
+    def test_picked_model_folders(self):
+        """The models folder and one model's own folder (Preferences > ML models, in model_dirs.json)."""
+        from strata_ml import models
+        from strata_ml.util import JobContext, find_model, model_target, models_dir
+        root = tempfile.mkdtemp(prefix="strata-models-")
+        name = "ltx-2.5-22b-ic-lora-alpha-gen-0.9.safetensors"
+        jd = os.path.join(self.home, "jobs", "x")
+        os.makedirs(jd)
+        ctx = JobContext(self.home, jd)
+        try:
+            self.assertEqual(models_dir(self.home), os.path.join(self.home, "models"))
+            big, own = os.path.join(root, "big"), os.path.join(root, "own")
+
+            def config(**k):
+                with open(os.path.join(self.home, "model_dirs.json"), "w") as f:
+                    json.dump(k, f)
+            config(models_dir=big, paths={}, dirs=[])
+            self.assertEqual(ctx.model_dir("dwpose"), os.path.join(big, "dwpose"))
+            old = os.path.join(self.home, "models", "dwpose")  # downloaded before the folder was picked: still found
+            os.makedirs(old)
+            open(os.path.join(old, ".complete"), "w").close()
+            self.assertEqual(find_model(self.home, "dwpose"), old)
+            # a download goes to the picked folder
+            real = models._run_download
+
+            def fake(ctx, args, env, dest, total, err_path):
+                open(os.path.join(args["dir"], name), "w").close()
+                return 0, ""
+            models._run_download = fake
+            try:
+                models.download(ctx, {"model": "ltx-ic-alpha-gen"})
+            finally:
+                models._run_download = real
+            self.assertEqual(find_model(self.home, "ltx-ic-alpha-gen"), os.path.join(big, "ltx-ic-alpha-gen"))
+            # one model's own folder: new, then holding other things
+            config(models_dir=big, paths={"ltx-ic-alpha-gen": own}, dirs=[])
+            self.assertEqual(model_target(self.home, "ltx-ic-alpha-gen"), own)
+            os.makedirs(own)
+            open(os.path.join(own, "other.txt"), "w").close()
+            self.assertEqual(model_target(self.home, "ltx-ic-alpha-gen"), os.path.join(own, "ltx-ic-alpha-gen"))
+            with open(os.path.join(own, ".complete"), "w") as f:
+                json.dump({"model": "dwpose"}, f)
+            self.assertEqual(find_model(self.home, "ltx-ic-alpha-gen"), os.path.join(big, "ltx-ic-alpha-gen"))
+            os.makedirs(os.path.join(own, "loras"))
+            open(os.path.join(own, "loras", name), "w").close()
+            self.assertEqual(find_model(self.home, "ltx-ic-alpha-gen"), own)
+            # delete never takes a folder Welder didn't fill
+            config(models_dir=root, paths={"ltx-ic-alpha-gen": os.path.join(own, "loras")}, dirs=[])
+            os.makedirs(os.path.join(own, "loras", "ltx-ic-alpha-gen"))
+            with self.assertRaises(RuntimeError):
+                models.delete(ctx, {"model": "ltx-ic-alpha-gen"})
+            self.assertTrue(os.path.exists(os.path.join(own, "loras", name)))
+        finally:
+            ctx.close()
+            shutil.rmtree(root, ignore_errors=True)
+
     def test_download_messages(self):
         from strata_ml.models import _explain, registry
         r = registry()
