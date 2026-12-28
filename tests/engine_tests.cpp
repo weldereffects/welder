@@ -2318,6 +2318,102 @@ int main(int argc, char** argv) {
         ml::setAppDir("");
     });
 
+    test("ML: a models folder, a folder per model, finding and moving models", [&] {
+        namespace fs = std::filesystem;
+        if (!ml::registry().contains("models")) return;  // (no ml package next to the tests)
+        auto root = tmp / "mlpaths";
+        fs::remove_all(root);
+        fs::create_directories(root / "bin");
+        ml::setHome((root / "home").string());
+        ml::setAppDir((root / "bin").string());
+        const fs::path big = root / "big" / "Mod\xC3\xA8les";  // (not ASCII)
+        auto put = [](const fs::path& p, const std::string& text = "x") {
+            fs::create_directories(p.parent_path());
+            std::ofstream(p, std::ios::binary) << text;
+        };
+        auto same = [](const std::string& a, const fs::path& b) { return !a.empty() && ml::fsPath(a) == b; };
+        const std::string lora = "ltx-ic-alpha-gen", loraFile = "ltx-2.5-22b-ic-lora-alpha-gen-0.9.safetensors";
+
+        // nothing picked: as before
+        ml::setModelPaths({});  // (and no answers remembered from the test before)
+        CHECK(same(ml::modelsDir(), root / "home" / "models") && same(ml::modelTarget(lora), root / "home" / "models" / lora));
+        put(root / "home" / "models" / lora / loraFile);
+        put(root / "home" / "models" / lora / ".complete", "{}");
+        CHECK(same(ml::modelLocation(lora), root / "home" / "models" / lora));
+
+        // a models folder: downloads and hand installs go there, the old place still counts
+        ml::ModelPaths p;
+        p.dir = " \"" + ml::pathString(big) + "/\" ";  // as pasted
+        CHECK(ml::setModelPaths(p));
+        CHECK(same(ml::modelsDir(), big) && same(ml::modelTarget("dwpose"), big / "dwpose") && same(ml::handInstallTarget("dwpose"), big / "dwpose"));
+        CHECK(same(ml::modelLocation(lora), root / "home" / "models" / lora));
+        CHECK(same(ml::imageGenDirs().checkpoints.front(), big / "checkpoints") && same(ml::imageGenDirs().loras.front(), big / "loras"));
+        {
+            std::ifstream f(root / "home" / "model_dirs.json");
+            json j = json::parse(f);
+            CHECK(same(j["models_dir"].get<std::string>(), big) && same(j["dirs"][0].get<std::string>(), ml::fsPath(ml::installDir())));
+        }
+
+        // models already there, laid out another way
+        const json& reg = ml::registry()["models"];
+        put(big / "loras" / "video" / "ltx-2.5-22b-ic-lora-pixel-spatial-upscaler-x2-1.0.safetensors");
+        for (auto& f : reg["ltx-2.5"]["files"]) put(big / ml::fsPath(f.get<std::string>()));  // diffusion_models/, vae/ ...
+        put(big / "some" / "FLUX.2-klein-4B" / "model_index.json", "{}");
+        put(big / "models--facebook--map-anything-apache" / "snapshots" / "abc" / "config.json", "{}");
+        put(big / "odd" / "config.json", "{}");             // names that say nothing: not a model by themselves
+        put(big / "odd" / "model.safetensors");
+        put(big / "odd" / "preprocessor_config.json", "{}");
+        put(big / "dwpose" / "yolox_l.onnx");               // one file of two
+        CHECK(!ml::modelReady("ltx-2.5"));
+        auto found = ml::findModelsIn(ml::pathString(big));
+        CHECK(found.size() == 4);
+        CHECK(same(found["ltx-ic-upscaler"], big / "loras" / "video") && same(found["ltx-2.5"], big));
+        CHECK(same(found["flux2-klein-4b"], big / "some" / "FLUX.2-klein-4B"));
+        CHECK(same(found["mapanything"], big / "models--facebook--map-anything-apache" / "snapshots" / "abc"));
+        CHECK(ml::findModelsIn(ml::pathString(big), "ltx-ic-upscaler").size() == 1);
+        p = ml::modelPaths();
+        p.models = found;
+        ml::setModelPaths(p);
+        CHECK(ml::modelPaths() == p && same(ml::modelLocation("ltx-2.5"), big) && ml::modelReady("flux2-klein-4b") && ml::modelReady("mapanything"));
+        CHECK(!ml::modelReady("dwpose") && !ml::modelReady("dinov3-vitl16"));
+
+        // a folder for one model: itself when new or empty, a folder inside it when it holds other things
+        p.models["dwpose"] = ml::pathString(root / "pose");
+        ml::setModelPaths(p);
+        CHECK(same(ml::modelTarget("dwpose"), root / "pose"));
+        put(root / "pose" / "other.txt");
+        CHECK(same(ml::modelTarget("dwpose"), root / "pose" / "dwpose"));
+        // another model's finished download there doesn't make this one ready
+        put(root / "pose" / ".complete", "{\"model\": \"mapanything\"}");
+        CHECK(!ml::modelReady("dwpose"));
+        put(root / "pose" / "dwpose" / "yolox_l.onnx");
+        put(root / "pose" / "dwpose" / "dw-ll_ucoco_384.onnx");
+        ml::setModelPaths(p);  // (forgets the cached answer)
+        CHECK(same(ml::modelLocation("dwpose"), root / "pose" / "dwpose"));
+
+        // moving what's in the old place
+        put(root / "models" / "sam2.1-hiera-tiny" / "sam2.1_hiera_tiny.pt", std::string(100000, 'w'));
+        CHECK(ml::modelsToMove().size() == 2);
+        put(big / "sam2.1-hiera-tiny" / "PUT_FILES_HERE.txt");  // (from "install by hand": not in the way)
+        ml::startMoveModels();
+        for (int i = 0; i < 500 && ml::moveState().running; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        CHECK(!ml::moveState().running && ml::moveState().moved == 2 && ml::moveState().error.empty());
+        CHECK(same(ml::modelLocation(lora), big / lora) && !fs::exists(root / "home" / "models" / lora));
+        CHECK(fs::file_size(big / "sam2.1-hiera-tiny" / "sam2.1_hiera_tiny.pt") == 100000 && ml::modelsToMove().empty());
+        // something else in the way: left alone, and said
+        put(root / "models" / "sam2.1-hiera-small" / "sam2.1_hiera_small.pt");
+        put(big / "sam2.1-hiera-small" / "mine.txt");
+        ml::startMoveModels();
+        for (int i = 0; i < 500 && ml::moveState().running; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        CHECK(ml::moveState().moved == 0 && !ml::moveState().error.empty());
+        CHECK(fs::exists(root / "models" / "sam2.1-hiera-small" / "sam2.1_hiera_small.pt") && fs::exists(big / "sam2.1-hiera-small" / "mine.txt"));
+
+        ml::setModelPaths({});
+        CHECK(!fs::exists(root / "home" / "model_paths.json") && same(ml::modelsDir(), root / "home" / "models"));
+        ml::setHome("");
+        ml::setAppDir("");
+    });
+
     test("ML: a copied ML home's environments are pointed at its own Python", [&] {
         namespace fs = std::filesystem;
         auto h = tmp / "mlcopied";

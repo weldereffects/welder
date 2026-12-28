@@ -1779,7 +1779,7 @@ int main(int argc, char** argv) {
                         app.openPanel(arg);
                     } else if (what == "float") {  // a node's floating property window
                         openFloatPanel(app, ui, arg);
-                    } else if (what == "prefs") {  // Preferences, on a page (0 Appearance, 1 Colours, ... 11 Caches)
+                    } else if (what == "prefs") {  // Preferences, on a page (0 Appearance, 1 Colours, ... 11 Caches, 12 ML models)
                         ui.showPrefs = true;
                         ui.prefsTab = std::atoi(arg.c_str());
                     } else if (what == "look") {  // a built-in theme's look ("linux"), as Preferences picks it

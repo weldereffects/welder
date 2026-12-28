@@ -83,6 +83,36 @@ run on the GPU, and the rest run on the CPU:
   full-precision maths, so it's slower than CUDA on a comparable card. TrackMask
   loads SAM 2.1 for every job there instead of keeping it loaded between jobs.
 
+### Choosing where models are kept
+
+**Edit > Preferences > ML models** manages every model in one place (**Manage
+models...** in a node's ML section opens it):
+
+* **Models folder**: where **Download** puts models and where Welder looks first,
+  for example `D:\ML\Models`. Each model gets a folder of its own there
+  (`D:\ML\Models\ltx-2.5`). **Default** goes back to `ml\models` in the ML home.
+* When you choose a folder, Welder looks through it for models that are already
+  there, also when they're laid out another way: folders named after the Hugging Face
+  repository, Hugging Face's own cache folders, or loose weight files in `loras\`,
+  `diffusion_models\`, `vae\` and so on. It uses them from where they are. **Find
+  models in this folder** looks again after you've copied something in.
+* Models in Welder's old folders keep working. **Move installed models here** takes
+  them to the new folder: each is copied, checked, and only then deleted from the old
+  place (on the same drive it's a rename).
+* **Models**: every model by the node that uses it, with its state, **Download**,
+  **install by hand** and its folder. **Folder...** gives one model a folder of its
+  own, say a second drive for the biggest one; **Reset** puts it back on the models
+  folder. If the folder you pick already holds other files, Download makes a folder
+  for the model inside it.
+* **Other folders with models** are looked in too, but nothing is downloaded to them.
+* **ImageGen checkpoints and LoRAs**: the folders its menus list. Until you add one,
+  those are `checkpoints\`, `diffusion_models\`, `unet\` and `loras\` in the models
+  folder, and the Welder folder's `models\checkpoints` and `models\loras`.
+
+The choice is saved in `<ml home>\model_paths.json`, so every Welder that shares the
+ML home uses it. The Python environments and small caches stay in the ML home
+(`WELDER_ML_HOME` moves that).
+
 ### Installing models by hand
 
 Instead of **Download**, you can put the models in the Welder folder yourself:
@@ -106,11 +136,14 @@ The panel shows **ready** as soon as every file is there; hover it to see
 which folder it found. **install by hand** next to **Download** makes the
 folder and opens it.
 
-Models are looked for in this order: `ml\models` (downloads), the Welder
-folder's `models\`, then any folders in `WELDER_ML_MODELS` (separated by `;`),
-for example a big drive shared between installs. When you update Welder, unzip
-the new version over the old folder so `models\` stays put, or keep the models
-elsewhere with `WELDER_ML_MODELS`.
+With a models folder set in Preferences > ML models, **install by hand** makes the
+folder there instead.
+
+Models are looked for in this order: the model's own folder, the models folder
+(both set in Preferences > ML models), `ml\models`, the Welder folder's `models\`,
+the other folders listed in Preferences, then any folders in `WELDER_ML_MODELS`
+(separated by `;`). When you update Welder, unzip the new version over the old
+folder so `models\` stays put, or keep the models in a models folder outside it.
 
 ### Machines without internet access
 
@@ -129,8 +162,9 @@ access, then copy what it made to the others:
    isn't copied. Leave out `hf_token` if you don't want your Hugging Face token
    on the other machines.
 3. Copy the models too: they're in the ML home's `models\` (downloads) and the
-   Welder folder's `models\` (installed by hand). A shared drive works as well:
-   point `WELDER_ML_MODELS` at it on every machine.
+   Welder folder's `models\` (installed by hand), or the models folder set in
+   Preferences > ML models. A shared drive works as well: make it the models folder
+   there, or point `WELDER_ML_MODELS` at it on every machine.
 4. On each offline machine, tick **offline** in any AI node's ML section (or set
    `WELDER_ML_OFFLINE=1`). The worker then never goes to the network, so nothing
    waits on a connection timing out, and **Download** is turned off.

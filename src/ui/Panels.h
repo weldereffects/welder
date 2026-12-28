@@ -814,8 +814,10 @@ void drawCamTrackerPanel(App& app, UiState& ui, Node* n);
 void drawMLPanel(App& app, UiState& ui, Node* n);  // ML nodes: worker, models, run
 // The ML worker's row (state, Set up ML, HF token); `needPkg`: a Python package the node needs.
 void drawMLWorker(App& app, const std::string& needPkg);
+void drawManageModelsButton(UiState& ui);          // opens Preferences > ML models
+void drawModelsPrefs(App& app, UiState& ui);       // Preferences > ML models
 void drawMLModelRow(App& app, const std::string& id);
-void drawAITrackerML(App& app, Node* n);  // the AITracker's ML section: worker, model Downloads, ONNX Runtime  // a model's ready / Download / install by hand row
+void drawAITrackerML(App& app, UiState& ui, Node* n);  // the AITracker's ML section: worker, model Downloads, ONNX Runtime  // a model's ready / Download / install by hand row
 // ImageGen's panel (ImageGenPanel.cpp): Generate bar, contact sheet, source chip, mode, LoRA stack,
 // size presets. `knob` draws one of the node's schema knobs by name with the panel's own widgets.
 void drawImageGenPanel(App& app, UiState& ui, Node* n, const std::function<void(const char*)>& knob);
@@ -862,6 +864,7 @@ void drawShortcutsWindow(App& app, UiState& ui);  // opens Preferences on the Ke
 void drawShortcutsEditor(App& app, UiState& ui);  // that page (Keymap.cpp)
 bool shortcutsTakingKeys();                       // a key being recorded (Esc is the editor's, this frame)
 void shortcutsStopRecording();
+constexpr int kPrefsModelsPage = 12;               // UiState::prefsTab for ML models
 constexpr int kPrefsKeysPage = 2;                 // UiState::prefsTab for Keyboard and mouse
 // A box with a title bar around a group of settings (Preferences). Boxes don't nest.
 void prefsBox(const char* title);

@@ -16,7 +16,7 @@ UPDATES
   anywhere: your settings and the ML setup live outside the Welder folder
   (%APPDATA%\Welder and %LOCALAPPDATA%\Welder\ml), so the new one picks them up.
   Models you put in the old folder's models\ by hand: move that folder across,
-  or list it in WELDER_ML_MODELS.
+  or set a models folder outside it in Edit > Preferences > ML models.
 
 DEV MODE (a fix before it's released)
   GitHub builds every pull request and every change to main. Edit >

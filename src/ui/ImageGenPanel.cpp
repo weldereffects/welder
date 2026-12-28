@@ -819,6 +819,7 @@ void drawImageGenPanel(App& app, UiState& ui, Node* n, const std::function<void(
             ImGui::TextDisabled("Gated models: accept the licence on Hugging Face first, and set your Hugging Face "
                                 "token in the ML panel. The checkpoint menu lists a model once it has downloaded.");
             ImGui::PopTextWrapPos();
+            drawManageModelsButton(ui);
             ImGui::TreePop();
         }
         knob("checkpoint");

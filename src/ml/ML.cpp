@@ -561,9 +561,10 @@ const json& registry() {
 }
 
 // ------------------------------------------------------------ where models live
-// Downloads go to <ml home>/models/<id>. Models installed by hand go in the
-// Welder folder's models/<id> (installDir), or a folder named in
-// STRATA_ML_MODELS (several separated by ';' on Windows, ':' elsewhere). The
+// Downloads go to <models folder>/<id>: <ml home>/models, or the folder picked in
+// Preferences > ML models (model_paths.json, which can also name a folder for one
+// model and more folders to look in). Models installed by hand go there too, or in
+// the Welder folder's models/<id> (installDir), or a folder named in STRATA_ML_MODELS (several separated by ';' on Windows, ':' elsewhere). The
 // worker gets the same list through <ml home>/model_dirs.json.
 std::string installDir() {
     std::string app;
@@ -580,8 +581,104 @@ std::string installDir() {
     return S(fs::weakly_canonical(P(app) / ".." / "models"));
 }
 
+namespace {
+std::string homeModels() { return S(P(home()) / "models"); }
+
+bool sameFolder(const fs::path& a, const fs::path& b) {
+    std::error_code ec;
+    if (fs::equivalent(a, b, ec) && !ec) return true;
+    return a.lexically_normal() == b.lexically_normal();
+}
+
+// A folder as typed or picked: no quotes (Windows' "Copy as path"), spaces or slashes around it.
+std::string cleanFolder(std::string s) {
+    auto drop = [](char c) { return c == ' ' || c == '\t' || c == '"' || c == '\r' || c == '\n'; };
+    while (!s.empty() && drop(s.back())) s.pop_back();
+    while (!s.empty() && drop(s.front())) s.erase(s.begin());
+    while (s.size() > 1 && (s.back() == '/' || s.back() == '\\') && s[s.size() - 2] != ':') s.pop_back();
+    return s;
+}
+
+std::mutex gPathsM;
+struct PathsCache {
+    std::string file;  // (tests change the home)
+    fs::file_time_type when{};
+    uintmax_t size = 0;
+    ModelPaths paths;
+};
+PathsCache gPaths;
+
+std::mutex gLocM;
+std::map<std::string, std::pair<std::chrono::steady_clock::time_point, std::string>> gLoc;  // modelLocation's answers
+void forgetImageGenScan();
+}  // namespace
+
+ModelPaths modelPaths() {
+    const std::string file = S(P(home()) / "model_paths.json");
+    std::error_code ec, ec2;
+    const auto when = fs::last_write_time(P(file), ec);  // (another Welder may change it)
+    const uintmax_t size = fs::file_size(P(file), ec2);
+    std::lock_guard<std::mutex> l(gPathsM);
+    if (ec || ec2) {
+        gPaths = {};
+        return {};
+    }
+    if (gPaths.file == file && gPaths.when == when && gPaths.size == size) return gPaths.paths;
+    ModelPaths p;
+    const json j = readJson(file);
+    if (j.is_object()) {
+        if (j.contains("dir") && j["dir"].is_string()) p.dir = cleanFolder(j["dir"]);
+        if (j.contains("search") && j["search"].is_array())
+            for (auto& x : j["search"])
+                if (x.is_string() && !cleanFolder(x).empty()) p.search.push_back(cleanFolder(x));
+        if (j.contains("models") && j["models"].is_object())
+            for (auto& [id, x] : j["models"].items())
+                if (x.is_string() && !cleanFolder(x).empty()) p.models[id] = cleanFolder(x);
+    }
+    gPaths = {file, when, size, p};
+    return p;
+}
+
+bool setModelPaths(const ModelPaths& in) {
+    ModelPaths p;
+    p.dir = cleanFolder(in.dir);
+    if (!p.dir.empty() && sameFolder(P(p.dir), P(homeModels()))) p.dir.clear();
+    for (auto& s : in.search)
+        if (const std::string c = cleanFolder(s); !c.empty() && std::find(p.search.begin(), p.search.end(), c) == p.search.end())
+            p.search.push_back(c);
+    for (auto& [id, s] : in.models)
+        if (const std::string c = cleanFolder(s); !c.empty()) p.models[id] = c;
+    std::error_code ec;
+    fs::create_directories(P(home()), ec);
+    const std::string file = S(P(home()) / "model_paths.json");
+    bool ok = true;
+    if (p == ModelPaths{}) fs::remove(P(file), ec);
+    else ok = writeFileAtomic(file, json{{"dir", p.dir}, {"search", p.search}, {"models", p.models}}.dump(1));
+    {
+        std::lock_guard<std::mutex> l(gPathsM);
+        gPaths = {};
+    }
+    {
+        std::lock_guard<std::mutex> l(gLocM);
+        gLoc.clear();
+    }
+    forgetImageGenScan();
+    writeModelDirs();  // a worker that's running reads it for each job
+    return ok;
+}
+
+std::string modelsDir() {
+    const std::string d = modelPaths().dir;
+    return d.empty() ? homeModels() : d;
+}
+
 std::vector<std::string> modelDirs() {
-    std::vector<std::string> d = {S(P(home()) / "models"), installDir()};
+    const ModelPaths mp = modelPaths();
+    std::vector<std::string> d;
+    if (!mp.dir.empty()) d.push_back(mp.dir);
+    d.push_back(homeModels());
+    d.push_back(installDir());
+    d.insert(d.end(), mp.search.begin(), mp.search.end());
     if (const char* e = std::getenv("STRATA_ML_MODELS"); e && *e) {
 #ifdef _WIN32
         const char sep = ';';
@@ -606,9 +703,11 @@ std::vector<std::string> modelDirs() {
 void writeModelDirs() {
     std::error_code ec;
     fs::create_directories(P(home()), ec);
+    const ModelPaths mp = modelPaths();
     std::vector<std::string> d = modelDirs();
-    d.erase(d.begin());  // <home>/models: the worker knows it
-    json j = {{"dirs", d}, {"jobs", jobsDir()}};
+    // the worker knows <home>/models, and gets the models folder on its own
+    d.erase(std::remove_if(d.begin(), d.end(), [&](const std::string& x) { return x == homeModels() || x == mp.dir; }), d.end());
+    json j = {{"dirs", d}, {"jobs", jobsDir()}, {"models_dir", mp.dir}, {"paths", mp.models}};
     std::string cur;
     if (readFile(S(P(home()) / "model_dirs.json"), cur) && cur == j.dump(1)) return;
     writeFileAtomic(S(P(home()) / "model_dirs.json"), j.dump(1));
@@ -643,59 +742,387 @@ bool downloadUnfinished(const fs::path& d) {
 }
 }  // namespace
 
-std::string findModel(const std::string& id) {
+namespace {
+json modelInfo(const std::string& id) {
     const json& r = registry();
-    const json info = r.contains("models") && r["models"].contains(id) ? r["models"][id] : json::object();
+    return r.contains("models") && r["models"].contains(id) ? r["models"][id] : json::object();
+}
+
+// Whether the finished-download marker in `d` is this model's: a folder the user picked for one model may
+// hold another's download.
+bool completeFor(const fs::path& d, const std::string& id, const json& info) {
     std::error_code ec;
-    for (auto& base : modelDirs()) {
-        fs::path d = P(base) / P(id);
-        if (!fs::is_directory(d, ec)) continue;
-        if (fs::exists(d / ".complete", ec)) return S(d);
-        if (downloadUnfinished(d)) continue;  // still downloading, or a download left half done (#152)
-        if (info.value("snapshot", false)) {  // a Hugging Face model folder: config.json, or a Diffusers index
-            auto marked = [&](const fs::path& x) {
-                return fs::exists(x / "config.json", ec) || fs::exists(x / "model_index.json", ec) ||
-                       fs::exists(x / "modular_model_index.json", ec);
-            };
-            if (marked(d)) return S(d);
+    if (!fs::exists(d / ".complete", ec)) return false;
+    if (S(d.filename()) == id) return true;
+    const json j = readJson(S(d / ".complete"));
+    if (!j.is_object()) return false;
+    if (j.contains("model")) return j["model"] == json(id);
+    return j.contains("repo") && j["repo"] == info.value("repo", json());
+}
+
+// The ready model in folder d ("" = not there, or not whole). `own`: d is the model's own folder
+// (<models>/<id>); a folder the user picked may hold other models too, so its subfolders don't count.
+std::string readyIn(const fs::path& d, const std::string& id, const json& info, bool own) {
+    std::error_code ec;
+    if (!fs::is_directory(d, ec)) return "";
+    if (completeFor(d, id, info)) return S(d);
+    if (downloadUnfinished(d)) return "";  // still downloading, or a download left half done (#152)
+    if (info.value("snapshot", false)) {  // a Hugging Face model folder: config.json, or a Diffusers index
+        auto marked = [&](const fs::path& x) {
+            return fs::exists(x / "config.json", ec) || fs::exists(x / "model_index.json", ec) ||
+                   fs::exists(x / "modular_model_index.json", ec);
+        };
+        if (marked(d)) return S(d);
+        if (own)
             for (auto& e : fs::directory_iterator(d, ec))
                 if (e.is_directory(ec) && marked(e.path())) return S(e.path());
-            continue;
-        }
-        const json files = info.value("files", json::array());
-        bool all = !files.empty();
-        for (auto& f : files)
-            if (!f.is_string() || findFile(d, f.get<std::string>()).empty()) {
-                all = false;
-                break;
+        return "";
+    }
+    const json files = info.value("files", json::array());
+    if (files.empty()) return "";
+    for (auto& f : files)
+        if (!f.is_string() || findFile(d, f.get<std::string>()).empty()) return "";
+    return S(d);
+}
+
+std::string lower(std::string s) {
+    for (auto& c : s) c = (char)std::tolower((unsigned char)c);
+    return s;
+}
+
+// A weights file whose name alone says which model it is (not model.safetensors, config.json ...).
+bool tellingName(const std::string& rel) {
+    const fs::path p = P(rel);
+    const std::string ext = lower(S(p.extension())), stem = lower(S(p.stem()));
+    if (ext != ".safetensors" && ext != ".pt" && ext != ".pth" && ext != ".ckpt" && ext != ".onnx") return false;
+    for (const char* g : {"model", "pytorch_model", "diffusion_pytorch_model", "encoder_model", "decoder_model", "vision_encoder",
+                          "embed_tokens"})
+        if (stem == g) return false;
+    return true;
+}
+}  // namespace
+
+std::string findModel(const std::string& id) {
+    const json info = modelInfo(id);
+    const ModelPaths mp = modelPaths();
+    if (auto it = mp.models.find(id); it != mp.models.end()) {
+        for (const auto& [d, own] : {std::pair<fs::path, bool>{P(it->second) / P(id), true}, {P(it->second), false}})
+            if (std::string r = readyIn(d, id, info, own); !r.empty()) return r;
+    }
+    for (auto& base : modelDirs())
+        if (std::string r = readyIn(P(base) / P(id), id, info, true); !r.empty()) return r;
+    return "";
+}
+
+// The worker works out the same folder (JobContext.model_dir in ml/strata_ml/util.py).
+std::string modelTarget(const std::string& id) {
+    const ModelPaths mp = modelPaths();
+    auto it = mp.models.find(id);
+    if (it == mp.models.end()) return S(P(modelsDir()) / P(id));
+    // the picked folder itself when it's empty, new or already this model's; else a folder inside it, so
+    // its files and markers don't mix with what's there
+    const fs::path d = P(it->second);
+    std::error_code ec;
+    if (S(d.filename()) == id || !fs::exists(d, ec) || fs::is_empty(d, ec)) return S(d);
+    for (const char* mark : {".complete", ".downloading"}) {
+        const json j = readJson(S(d / mark));
+        if (j.is_object() && j.contains("model") && j["model"] == json(id)) return S(d);
+    }
+    return S(d / P(id));
+}
+
+std::map<std::string, std::string> findModelsIn(const std::string& rootS, const std::string& only) {
+    std::map<std::string, std::string> out;
+    const fs::path root = P(cleanFolder(rootS));
+    std::error_code ec;
+    const json& reg = registry();
+    if (!fs::is_directory(root, ec) || !reg.contains("models")) return out;
+    std::map<std::string, std::vector<fs::path>> folders, files;  // lower-case name -> where
+    folders[lower(S(root.filename()))].push_back(root);
+    std::vector<std::pair<fs::path, int>> stack{{root, 0}};
+    size_t seen = 0;
+    const size_t kMost = 200000;  // (a whole drive picked by mistake)
+    while (!stack.empty() && seen < kMost) {
+        auto [dir, depth] = stack.back();
+        stack.pop_back();
+        std::error_code e1;
+        fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, e1), end;
+        for (; !e1 && it != end && seen < kMost; it.increment(e1), ++seen) {
+            std::error_code e2;
+            const std::string name = S(it->path().filename());
+            if (name.empty() || name[0] == '.') continue;
+            if (it->is_directory(e2)) {
+                if (it->is_symlink(e2)) continue;  // (no loops)
+                std::string key = lower(name);
+                // Hugging Face's own cache: models--<owner>--<repo>/snapshots/<revision>
+                if (key.rfind("models--", 0) == 0) {
+                    key = key.substr(key.rfind("--") + 2);
+                    for (auto& rev : fs::directory_iterator(it->path() / "snapshots", e2))
+                        if (std::error_code e3; rev.is_directory(e3)) folders[key].push_back(rev.path());
+                    continue;
+                }
+                folders[key].push_back(it->path());
+                if (depth < 6) stack.push_back({it->path(), depth + 1});
+            } else if (tellingName(name)) {
+                files[lower(name)].push_back(it->path());
             }
-        if (all) return S(d);
+        }
+    }
+    const std::vector<std::string> bases = modelDirs();
+    const bool searched = std::any_of(bases.begin(), bases.end(), [&](const std::string& b) { return sameFolder(P(b), root); });
+    for (auto& [id, info] : reg["models"].items()) {
+        if (!info.is_object() || (!only.empty() && id != only)) continue;
+        if (searched && !readyIn(root / P(id), id, info, true).empty()) continue;  // found there as it is
+        std::string repo = info.value("repo", std::string());
+        repo = lower(repo.substr(repo.rfind('/') + 1));
+        std::string hit;
+        for (const std::string& key : {lower(id), repo}) {
+            auto f = folders.find(key);
+            if (!hit.empty() || key.empty() || f == folders.end()) continue;
+            for (auto& d : f->second)
+                if (hit = readyIn(d, id, info, d != root); !hit.empty()) break;
+        }
+        const json want = info.value("files", json::array());
+        if (hit.empty() && !want.empty() && !info.value("snapshot", false) &&
+            std::all_of(want.begin(), want.end(), [](const json& f) { return f.is_string() && tellingName(f.get<std::string>()); })) {
+            // loose files, one folder or several: the folder that holds them all
+            fs::path common;
+            bool all = true;
+            for (auto& f : want) {
+                auto at = files.find(lower(S(P(f.get<std::string>()).filename())));
+                if (at == files.end()) {
+                    all = false;
+                    break;
+                }
+                const fs::path d = at->second.front().parent_path();
+                if (common.empty()) common = d;
+                while (common != root && std::mismatch(common.begin(), common.end(), d.begin(), d.end()).first != common.end())
+                    common = common.parent_path();
+            }
+            if (all) hit = readyIn(common, id, info, false);
+        }
+        if (!hit.empty()) out[id] = hit;
+    }
+    return out;
+}
+
+// ------------------------------------------------------------ moving models to the models folder
+namespace {
+struct Mover {
+    std::mutex m;
+    MoveState st;
+    std::atomic<bool> stop{false};
+    std::thread t;
+    ~Mover() {  // Welder quits: what's being copied stays where it was
+        stop = true;
+        if (t.joinable()) t.join();
+    }
+};
+Mover& mover() {
+    static Mover m;
+    return m;
+}
+
+uint64_t treeBytes(const fs::path& d) {
+    std::error_code ec;
+    uint64_t n = 0;
+    for (auto it = fs::recursive_directory_iterator(d, fs::directory_options::skip_permission_denied, ec);
+         !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        std::error_code e2;
+        if (it->is_regular_file(e2)) n += (uint64_t)it->file_size(e2);
+    }
+    return n;
+}
+
+// Copies a file, counting into the mover's bytes. "" or what went wrong.
+std::string copyFile(const fs::path& from, const fs::path& to, Mover& mv) {
+    std::ifstream in(from, std::ios::binary);
+    std::ofstream out(to, std::ios::binary | std::ios::trunc);
+    if (!in) return "can't read " + S(from);
+    if (!out) return "can't write " + S(to);
+    std::vector<char> buf(8 << 20);
+    uint64_t n = 0;
+    while (in) {
+        if (mv.stop) return "stopped";
+        in.read(buf.data(), (std::streamsize)buf.size());
+        const std::streamsize got = in.gcount();
+        if (got <= 0) break;
+        if (!out.write(buf.data(), got)) return "can't write " + S(to) + " (is the drive full?)";
+        n += (uint64_t)got;
+        std::lock_guard<std::mutex> l(mv.m);
+        mv.st.bytes += (uint64_t)got;
+    }
+    out.close();
+    std::error_code ec;
+    const uintmax_t size = fs::file_size(from, ec);
+    if (!out || ec || size != n || fs::file_size(to, ec) != n || ec) return "couldn't copy all of " + S(from);
+    return "";
+}
+
+// One model's folder to `to`. "" or what went wrong; `from` is only deleted once `to` is whole.
+std::string moveFolder(const fs::path& from, const fs::path& to, Mover& mv, uint64_t bytes) {
+    std::error_code ec;
+    if (const fs::path rel = to.lexically_normal().lexically_relative(from.lexically_normal()); !rel.empty() && *rel.begin() != "..")
+        return "the models folder is inside " + S(from);
+    fs::create_directories(to.parent_path(), ec);
+    if (ec) return "can't make " + S(to.parent_path()) + ": " + ec.message();
+    if (fs::exists(to, ec)) {
+        // in the way: only what "install by hand" or a stopped download left can go
+        for (auto& e : fs::directory_iterator(to, ec))
+            if (S(e.path().filename()) != "PUT_FILES_HERE.txt") return S(to) + " is already there, with other files in it";
+        fs::remove_all(to, ec);
+    }
+    fs::rename(from, to, ec);  // the same drive: at once
+    if (!ec) {
+        std::lock_guard<std::mutex> l(mv.m);
+        mv.st.bytes += bytes;
+        return "";
+    }
+    if (const auto sp = fs::space(to.parent_path(), ec); !ec && sp.available < bytes) {
+        char b[96];
+        std::snprintf(b, sizeof(b), "needs %.1f GB, %.1f GB free on ", bytes / 1e9, sp.available / 1e9);
+        return b + S(to.parent_path());
+    }
+    const fs::path tmp = to.parent_path() / P(S(to.filename()) + ".moving");
+    fs::remove_all(tmp, ec);  // (one left by a crash)
+    std::string err;
+    fs::create_directories(tmp, ec);
+    if (ec) err = "can't make " + S(tmp) + ": " + ec.message();
+    fs::recursive_directory_iterator it(from, ec), end;
+    if (err.empty() && ec) err = "can't read " + S(from) + ": " + ec.message();
+    for (; err.empty() && it != end; it.increment(ec)) {
+        const fs::path dst = tmp / it->path().lexically_relative(from);
+        std::error_code e2;
+        if (it->is_directory(e2)) fs::create_directories(dst, e2);
+        else err = copyFile(it->path(), dst, mv);
+        if (err.empty() && e2) err = "can't write " + S(dst) + ": " + e2.message();
+    }
+    if (err.empty() && ec) err = "can't read all of " + S(from) + ": " + ec.message();
+    if (err.empty()) {
+        fs::rename(tmp, to, ec);
+        if (ec) err = "can't rename " + S(tmp) + ": " + ec.message();
+    }
+    if (!err.empty()) {
+        fs::remove_all(tmp, ec);
+        return err;
+    }
+    fs::remove(from / ".complete", ec);  // (first: a folder only half deleted mustn't look installed)
+    fs::remove_all(from, ec);
+    if (ec) {
+        std::lock_guard<std::mutex> l(mv.m);
+        mv.st.error = "copied, but the old " + S(from) + " couldn't be deleted (" + ec.message() + "): delete it yourself";
     }
     return "";
 }
 
+struct ToMove {
+    std::string id;
+    fs::path from;
+};
+std::vector<ToMove> toMove() {
+    std::vector<ToMove> v;
+    const ModelPaths mp = modelPaths();
+    const json& reg = registry();
+    if (mp.dir.empty() || !reg.contains("models")) return v;
+    for (auto& [id, info] : reg["models"].items()) {
+        if (!info.is_object() || !readyIn(P(mp.dir) / P(id), id, info, true).empty()) continue;
+        for (auto& base : {homeModels(), installDir()}) {
+            if (sameFolder(P(base), P(mp.dir))) continue;
+            const fs::path d = P(base) / P(id);
+            std::error_code ec;
+            if (fs::is_symlink(d, ec) || readyIn(d, id, info, true).empty()) continue;  // (a link: the user put it there)
+            v.push_back({id, d});
+            break;
+        }
+    }
+    return v;
+}
+}  // namespace
+
+std::vector<std::string> modelsToMove() {
+    std::vector<std::string> v;
+    for (auto& m : toMove()) v.push_back(m.id);
+    return v;
+}
+
+MoveState moveState() {
+    std::lock_guard<std::mutex> l(mover().m);
+    return mover().st;
+}
+
+void cancelMoveModels() { mover().stop = true; }
+
+void startMoveModels() {
+    Mover& mv = mover();
+    {
+        std::lock_guard<std::mutex> l(mv.m);
+        if (mv.st.running) return;
+        mv.st = {};
+        mv.st.running = true;
+    }
+    if (mv.t.joinable()) mv.t.join();
+    mv.stop = false;
+    if (workerInfo().online) stopWorker();  // it keeps loaded models' files open; the next job starts it again
+    mv.t = std::thread([&mv] {
+        const std::string dest = modelsDir();
+        const std::vector<ToMove> v = toMove();
+        std::vector<uint64_t> sizes;
+        uint64_t total = 0;
+        for (auto& m : v) sizes.push_back(treeBytes(m.from)), total += sizes.back();
+        {
+            std::lock_guard<std::mutex> l(mv.m);
+            mv.st.total = total;
+        }
+        for (size_t i = 0; i < v.size() && !mv.stop; ++i) {
+            {
+                std::lock_guard<std::mutex> l(mv.m);
+                mv.st.model = v[i].id;
+            }
+            const std::string err = moveFolder(v[i].from, P(dest) / P(v[i].id), mv, sizes[i]);
+            std::lock_guard<std::mutex> l(mv.m);
+            if (err.empty()) ++mv.st.moved;
+            else {
+                mv.st.error = mv.stop ? "stopped" : modelLabel(v[i].id) + ": " + err;
+                break;
+            }
+        }
+        {
+            std::lock_guard<std::mutex> l(gLocM);
+            gLoc.clear();
+        }
+        forgetImageGenScan();
+        std::lock_guard<std::mutex> l(mv.m);
+        mv.st.running = false;
+        mv.st.model.clear();
+    });
+}
+
 // Cached for a second: panels ask every frame and the answer is a folder scan.
 std::string modelLocation(const std::string& id) {
-    static std::mutex m;
-    static std::map<std::string, std::pair<std::chrono::steady_clock::time_point, std::string>> cache;
     auto now = std::chrono::steady_clock::now();
     {
-        std::lock_guard<std::mutex> l(m);
-        auto it = cache.find(id);
-        if (it != cache.end() && now - it->second.first < std::chrono::milliseconds(1000)) return it->second.second;
+        std::lock_guard<std::mutex> l(gLocM);
+        auto it = gLoc.find(id);
+        if (it != gLoc.end() && now - it->second.first < std::chrono::milliseconds(1000)) return it->second.second;
     }
     std::string r = findModel(id);
-    std::lock_guard<std::mutex> l(m);
-    cache[id] = {now, r};
+    std::lock_guard<std::mutex> l(gLocM);
+    gLoc[id] = {now, r};
     return r;
 }
 
 bool modelReady(const std::string& id) { return !modelLocation(id).empty(); }
 
+std::string handInstallTarget(const std::string& id) {
+    const ModelPaths mp = modelPaths();
+    if (!mp.dir.empty() || mp.models.count(id)) return modelTarget(id);
+    return S(P(installDir()) / P(id));
+}
+
 std::string prepareInstallFolder(const std::string& id) {
     const json& r = registry();
     const json info = r.contains("models") && r["models"].contains(id) ? r["models"][id] : json::object();
-    fs::path d = P(installDir()) / P(id);
+    fs::path d = P(handInstallTarget(id));
     std::error_code ec;
     fs::create_directories(d, ec);
     if (ec) return "";
@@ -725,8 +1152,10 @@ std::string strayModelFile(const std::string& id) {
     const json files = info.value("files", json::array());
     if (files.empty() || info.value("snapshot", false)) return "";
     std::error_code ec;
-    for (auto& base : modelDirs()) {
-        const fs::path d = P(base) / P(id);
+    std::vector<fs::path> dirs;
+    if (const ModelPaths mp = modelPaths(); mp.models.count(id)) dirs.push_back(P(modelTarget(id)));
+    for (auto& base : modelDirs()) dirs.push_back(P(base) / P(id));
+    for (const fs::path& d : dirs) {
         if (!fs::is_directory(d, ec) || downloadUnfinished(d)) continue;
         for (auto& e : fs::directory_iterator(d, fs::directory_options::skip_permission_denied, ec)) {
             if (!e.is_regular_file(ec)) continue;
@@ -1764,6 +2193,11 @@ ScanCache& scanCache() {
     return c;
 }
 
+void forgetImageGenScan() {
+    std::lock_guard<std::mutex> l(scanCache().m);
+    scanCache().time = -1e9;
+}
+
 std::string kindCached(const ModelFile& m);
 void rescanIfOld(bool force) {
     auto& c = scanCache();
@@ -1872,13 +2306,26 @@ std::optional<ModelFile> findIn(const std::vector<ModelFile>& v, const std::stri
 
 }  // namespace
 
-ImageGenDirs imageGenDirs() {
+ImageGenDirs imageGenDirsSet() {
     json j = readJson(S(P(home()) / "imagegen_dirs.json"));
     ImageGenDirs d;
     d.checkpoints = jsonStrings(j, "checkpoints");
     d.loras = jsonStrings(j, "loras");
-    if (d.checkpoints.empty()) d.checkpoints = {S(P(installDir()) / "checkpoints")};
-    if (d.loras.empty()) d.loras = {S(P(installDir()) / "loras")};
+    return d;
+}
+
+ImageGenDirs imageGenDirs() {
+    ImageGenDirs d = imageGenDirsSet();
+    const std::string mine = modelPaths().dir;  // the models folder, laid out as Welder's or as ComfyUI's models/
+    if (d.checkpoints.empty()) {
+        if (!mine.empty())
+            for (const char* sub : {"checkpoints", "diffusion_models", "unet"}) d.checkpoints.push_back(S(P(mine) / sub));
+        addUnique(d.checkpoints, {S(P(installDir()) / "checkpoints")});
+    }
+    if (d.loras.empty()) {
+        if (!mine.empty()) d.loras.push_back(S(P(mine) / "loras"));
+        addUnique(d.loras, {S(P(installDir()) / "loras")});
+    }
     addUnique(d.checkpoints, envList("WELDER_CHECKPOINTS"));
     addUnique(d.loras, envList("WELDER_LORAS"));
     return d;

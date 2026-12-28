@@ -29,8 +29,9 @@ def main(dest_root):
         "(pip install -U huggingface_hub; hf auth login):",
         "  hf download <repo> <file> --local-dir models\\<folder>",
         "",
-        "To keep models on another drive, set STRATA_ML_MODELS to that folder (with the",
-        "same <folder>\\<files> layout; several folders separated by ';').",
+        "To keep models on another drive, choose that folder in Welder: Edit > Preferences >",
+        "ML models. (Or set WELDER_ML_MODELS to it, with the same <folder>\\<files> layout;",
+        "several folders separated by ';'.)",
         "",
         "Folder                     Model                                                   Size",
     ]

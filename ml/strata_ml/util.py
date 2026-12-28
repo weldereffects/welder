@@ -225,21 +225,63 @@ def _adopt_torch_hub_cache(torch_home):
         pass
 
 
-def model_dirs(home):
-    """<home>/models (downloads), then the folders Welder lists in <home>/model_dirs.json (the Welder
-    folder's models/, for models installed by hand) and STRATA_ML_MODEL_DIRS."""
-    dirs = [os.path.join(home, "models")]
+def _model_config(home):
+    """What Welder wrote about where models are: <home>/model_dirs.json ({} when there's none)."""
     try:
         with open(os.path.join(home, "model_dirs.json"), encoding="utf-8") as f:
-            dirs += [d for d in json.load(f).get("dirs", []) if isinstance(d, str)]
+            j = json.load(f)
+        return j if isinstance(j, dict) else {}
     except (OSError, ValueError):
-        pass
+        return {}
+
+
+def models_dir(home):
+    """The models folder downloads go to: the one picked in Preferences > ML models, else <home>/models."""
+    d = _model_config(home).get("models_dir")
+    return d if isinstance(d, str) and d else os.path.join(home, "models")
+
+
+def model_path(home, model_id):
+    """The folder picked in Preferences > ML models for this one model, or None."""
+    paths = _model_config(home).get("paths")
+    d = paths.get(model_id) if isinstance(paths, dict) else None
+    return d if isinstance(d, str) and d else None
+
+
+def model_dirs(home):
+    """The models folder, <home>/models, then the folders Welder lists in <home>/model_dirs.json (the
+    Welder folder's models/, for models installed by hand, and the user's own) and STRATA_ML_MODEL_DIRS."""
+    dirs = [models_dir(home), os.path.join(home, "models")]
+    more = _model_config(home).get("dirs")
+    dirs += [d for d in more if isinstance(d, str)] if isinstance(more, list) else []
     dirs += [d for d in os.environ.get("STRATA_ML_MODEL_DIRS", "").split(os.pathsep) if d]
     out = []
     for d in dirs:
         if d not in out:
             out.append(d)
     return out
+
+
+def _marked_for(d, mark, model_id):
+    """Whether folder d's marker file (.complete, .downloading) names this model."""
+    try:
+        j = read_json(os.path.join(d, mark))
+        return isinstance(j, dict) and j.get("model") == model_id
+    except (OSError, ValueError):
+        return False
+
+
+def model_target(home, model_id):
+    """Where a download of the model goes (ml::modelTarget in Welder works out the same folder)."""
+    d = model_path(home, model_id)
+    if not d:
+        return os.path.join(models_dir(home), model_id)
+    # the picked folder itself when it's empty, new or already this model's; else a folder inside it, so
+    # its files and markers don't mix with what's there
+    if os.path.basename(d.rstrip("/\\")) == model_id or not os.path.exists(d) or not os.listdir(d) \
+            or _marked_for(d, ".complete", model_id) or _marked_for(d, ".downloading", model_id):
+        return d
+    return os.path.join(d, model_id)
 
 
 def find_file(folder, rel):
@@ -268,31 +310,60 @@ def download_unfinished(d):
     return False
 
 
+def _complete_for(d, model_id, info):
+    """Whether the finished-download marker in d is this model's: a folder picked for one model may hold
+    another's download."""
+    p = os.path.join(d, ".complete")
+    if not os.path.exists(p):
+        return False
+    if os.path.basename(d.rstrip("/\\")) == model_id:
+        return True
+    try:
+        j = read_json(p)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(j, dict):
+        return False
+    if "model" in j:
+        return j["model"] == model_id
+    return "repo" in j and j["repo"] == info.get("repo")
+
+
+def _ready_in(d, model_id, info, own):
+    """The ready model in folder d, or None. `own`: d is the model's own folder (<models>/<id>); a folder
+    the user picked may hold other models too, so its subfolders don't count."""
+    if not os.path.isdir(d):
+        return None
+    if _complete_for(d, model_id, info):
+        return d
+    if download_unfinished(d):  # a download that was started here and hasn't finished (#152)
+        return None
+    if info.get("snapshot"):
+        # config.json (a transformers model), or a Diffusers index (ImageGen's FLUX folders)
+        marks = ("config.json", "model_index.json", "modular_model_index.json")
+        if any(os.path.exists(os.path.join(d, m)) for m in marks):
+            return d
+        for e in sorted(os.listdir(d)) if own else ():
+            if any(os.path.exists(os.path.join(d, e, m)) for m in marks):
+                return os.path.join(d, e)
+        return None
+    files = info.get("files", [])
+    return d if files and all(find_file(d, f) for f in files) else None
+
+
 def find_model(home, model_id):
     """The folder of an installed model, or None. Ready: a finished download (.complete), every file
-    models.json lists (found by name at any depth), or config.json for whole-repository models."""
+    models.json lists (found by name at any depth), or config.json for whole-repository models. Looked
+    for in the folder picked for it, then in <each of model_dirs>/<id>."""
     from .models import registry
     info = registry()["models"].get(model_id, {})
-    for base in model_dirs(home):
-        d = os.path.join(base, model_id)
-        if not os.path.isdir(d):
-            continue
-        if os.path.exists(os.path.join(d, ".complete")):
-            return d
-        if download_unfinished(d):  # a download that was started here and hasn't finished (#152)
-            continue
-        if info.get("snapshot"):
-            # config.json (a transformers model), or a Diffusers index (ImageGen's FLUX folders)
-            marks = ("config.json", "model_index.json", "modular_model_index.json")
-            if any(os.path.exists(os.path.join(d, m)) for m in marks):
-                return d
-            for e in sorted(os.listdir(d)):
-                if any(os.path.exists(os.path.join(d, e, m)) for m in marks):
-                    return os.path.join(d, e)
-            continue
-        files = info.get("files", [])
-        if files and all(find_file(d, f) for f in files):
-            return d
+    picked = model_path(home, model_id)
+    places = [(os.path.join(picked, model_id), True), (picked, False)] if picked else []
+    places += [(os.path.join(base, model_id), True) for base in model_dirs(home)]
+    for d, own in places:
+        r = _ready_in(d, model_id, info, own)
+        if r:
+            return r
     return None
 
 
@@ -302,7 +373,6 @@ class JobContext:
     def __init__(self, home, jobdir):
         self.home = home
         self.jobdir = jobdir
-        self.models_dir = os.path.join(home, "models")
         self.out_dir = os.path.join(jobdir, "out")
         os.makedirs(self.out_dir, exist_ok=True)
         self.cancel_path = os.path.join(jobdir, "cancel")
@@ -368,16 +438,14 @@ class JobContext:
 
     def model_dir(self, model_id):
         """Where a download of the model goes."""
-        return os.path.join(self.models_dir, model_id)
+        return model_target(self.home, model_id)
 
     def require_model(self, model_id):
-        """The installed model's folder: downloaded, or put by hand in the Welder folder's models/."""
+        """The installed model's folder: downloaded, put there by hand, or picked in Preferences > ML models."""
         d = find_model(self.home, model_id)
         if d is None:
-            dirs = model_dirs(self.home)
-            hand = dirs[1] if len(dirs) > 1 else dirs[0]
-            raise RuntimeError(f"model '{model_id}' is not installed: use Download in the node's panel, "
-                               f"or put its files in {os.path.join(hand, model_id)}")
+            raise RuntimeError(f"model '{model_id}' is not installed: use Download in the node's panel or in "
+                               f"Preferences > ML models, or put its files in {self.model_dir(model_id)}")
         return d
 
     def model_file(self, model_id, rel):
