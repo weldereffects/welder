@@ -1,3 +1,4 @@
+#include "../core/Layers.h"
 #include "../core/Parallel.h"
 #include "ExrIO.h"
 
@@ -305,6 +306,8 @@ struct Layout {
     ChannelSet cs, finalCs;
     Box bounds;
     bool lumaOnly = false;
+    std::vector<int> beauty;  // no plain R G B, but a layer that is the picture: its channels in `cs`, as R G B (A)
+    int added() const { return lumaOnly ? 3 : (int)beauty.size(); }  // channels put before the file's
 };
 
 Layout layoutOf(Imf::MultiPartInputFile& in, const std::string& path) {
@@ -376,6 +379,18 @@ Layout layoutOf(Imf::MultiPartInputFile& in, const std::string& path) {
     L.bounds = Box(uni.min.x - disp.min.x, disp.max.y - uni.max.y, uni.max.x - disp.min.x + 1, disp.max.y - uni.min.y + 1);
     L.finalCs = cs;
     if (lumaOnly) L.finalCs.insert(L.finalCs.begin(), {"R", "G", "B"});
+    else if (channelIndex(cs, "R") < 0 && channelIndex(cs, "G") < 0 && channelIndex(cs, "B") < 0) {
+        // Blender's multilayer files hold the picture as ViewLayer.Combined only: it is the main one too
+        if (const std::string b = layers::beautyLayer(cs); !b.empty()) {
+            int at[4] = {-1, -1, -1, -1};
+            for (auto& c : layers::channelsIn(cs, b))
+                if (const int k = layers::colourRank(c); k < 4) at[k] = channelIndex(cs, c);
+            const int n = at[3] >= 0 && channelIndex(cs, "A") < 0 ? 4 : 3;
+            L.beauty.assign(at, at + n);
+            const ChannelSet main = rgbaChannels();
+            L.finalCs.insert(L.finalCs.begin(), main.begin(), main.begin() + n);
+        }
+    }
     return L;
 }
 }  // namespace
@@ -399,7 +414,7 @@ ExrFile readExr(const std::string& path) {
         auto img = std::make_shared<Image>(bounds, finalCs);
         const int n = img->nch();
         const int W = bounds.width();
-        const int off = lumaOnly ? 3 : 0;
+        const int off = L.added();
 
         // Read each part straight into the interleaved buffer, rows top-down, then flip once.
         for (int p : imageParts) {
@@ -432,6 +447,13 @@ ExrFile readExr(const std::string& path) {
                 px[0] = px[1] = px[2] = px[y];
             }
         }
+        if (!L.beauty.empty())
+            parallelFor((long)bounds.area(), 1 << 14, [&](long i0, long i1) {
+                for (long i = i0; i < i1; ++i) {
+                    float* px = img->data.data() + (size_t)i * n;
+                    for (int k = 0; k < off; ++k) px[k] = px[off + L.beauty[(size_t)k]];
+                }
+            });
         out.image = img;
         out.attributes = attributesOf(in.header(0));
         for (int p = 0; p < nparts; ++p)

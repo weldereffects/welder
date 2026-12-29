@@ -10,6 +10,7 @@
 #include <set>
 
 #include "NodeUtils.h"
+#include "core/Parallel.h"
 #include "gpu/Gpu.h"
 
 namespace strata {
@@ -453,6 +454,13 @@ public:
     ChannelSet layerCopy(Engine& e, double frame) {
         std::string l = params.str("layer_copy", "none");
         if (l == "none" || l.empty() || !input(1)) return {};
+        if (l == "not in B") {  // everything A has that B hasn't
+            const ChannelSet b = e.channels(input(0), frame);
+            ChannelSet r;
+            for (auto& ch : e.channels(input(1), frame))
+                if (channelIndex(b, ch) < 0) r.push_back(ch);
+            return r;
+        }
         return parseChannels(params, "layer_copy", "none", e.channels(input(1), frame));
     }
     ChannelSet channels(Engine& e, double frame) override {
@@ -484,17 +492,22 @@ public:
             to.push_back(ch);
         }
         MaskMix mm = MaskMix::setup(a, this, 2);
-        for (size_t k = 0; k < from.size() && k < to.size(); ++k) {
-            if (from[k].empty() || to[k].empty()) continue;
-            int si = A->ch(from[k]), di = out.ch(to[k]);
-            if (di < 0) continue;
-            for (int y = out.bounds.y1; y < out.bounds.y2; ++y)
-                for (int x = out.bounds.x1; x < out.bounds.x2; ++x) {
-                    float v = si >= 0 ? A->px(x, y)[si] : 0.0f;
-                    float* o = out.px(x, y);
-                    o[di] = mm.active() ? lerpf(o[di], v, mm.weight(x, y)) : v;
+        std::vector<std::pair<int, int>> chans;  // (in A, in the result)
+        for (size_t k = 0; k < from.size() && k < to.size(); ++k)
+            if (!from[k].empty() && !to[k].empty())
+                if (const int di = out.ch(to[k]); di >= 0) chans.emplace_back(A->ch(from[k]), di);
+        const int x1 = out.bounds.x1, W = out.bounds.width(), n = out.nch(), an = A->nch();
+        parallelFor(out.bounds.height(), 8, [&](long y0, long y1) {
+            for (long y = out.bounds.y1 + y0; y < out.bounds.y1 + y1; ++y)
+                for (auto& [si, di] : chans) {  // a channel at a time along the row: the row stays in the cache
+                    const float* s = si >= 0 ? A->px(x1, (int)y) + si : nullptr;
+                    float* o = out.px(x1, (int)y) + di;
+                    for (int x = 0; x < W; ++x, o += n) {
+                        const float v = s ? s[(size_t)x * an] : 0.0f;
+                        *o = mm.active() ? lerpf(*o, v, mm.weight(x1 + x, (int)y)) : v;
+                    }
                 }
-        }
+        });
     }
 };
 

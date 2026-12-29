@@ -1,5 +1,6 @@
 #include "../nodes/Masked.h"
 #include "NkExport.h"
+#include "Layers.h"
 #include "Node.h"
 #include "Studio.h"
 
@@ -72,15 +73,22 @@ std::string nkKnob(const std::string& type, const std::string& p) {
     return it != m.end() ? it->second : p;
 }
 
+// A layer name for the .nk, where it can't hold dots or spaces: "ViewLayer.Diffuse Direct" -> ViewLayer_Diffuse_Direct.
+std::string nkLayer(std::string l) {
+    for (char& c : l)
+        if (c == '.' || c == ' ') c = '_';
+    return l;
+}
+
 // Welder channel -> .nk ("R" -> rgba.red, "diffuse.G" -> diffuse.green).
 std::string nkChannel(const std::string& c) {
     static const std::map<std::string, std::string> s = {{"R", "red"}, {"G", "green"}, {"B", "blue"}, {"A", "alpha"}};
-    auto dot = c.find('.');
+    auto dot = c.rfind('.');
     if (dot == std::string::npos) {
         auto it = s.find(c);
         return it != s.end() ? "rgba." + it->second : c;
     }
-    std::string layer = c.substr(0, dot), ch = c.substr(dot + 1);
+    std::string layer = nkLayer(c.substr(0, dot)), ch = c.substr(dot + 1);
     auto it = s.find(ch);
     return layer + "." + (it != s.end() ? it->second : ch);
 }
@@ -566,7 +574,7 @@ struct Writer {
             b.cls = "IDistort";
             mainMask(1, -1);
             std::string uv = p.value("uv", "forward.u,forward.v");
-            std::string layer = uv.substr(0, uv.find('.'));
+            std::string layer = nkLayer(layers::layerOf(uv.substr(0, uv.find(','))));
             raw("uv", uv.rfind("R,", 0) == 0 ? "rgb" : layer);
             copy("uv_scale");
             filter();
@@ -616,7 +624,7 @@ struct Writer {
             b.cls = "VectorBlur2";
             mainMask(1, 1);
             std::string uv = p.value("uv", "forward.u,forward.v");
-            raw("uv", uv.rfind("R,", 0) == 0 ? "rgb" : uv.substr(0, uv.find('.')));
+            raw("uv", uv.rfind("R,", 0) == 0 ? "rgb" : nkLayer(layers::layerOf(uv.substr(0, uv.find(',')))));
             copy("shutter", "scale");
             mixMask();
         } else if (type == "DepthDefocus") {
@@ -697,14 +705,15 @@ struct Writer {
             mixMask();
         } else if (type == "Copy") {
             b.cls = "Copy";
-            b.main = {in(n, 0), in(n, 1)};
+            const bool notInB = p.value("layer_copy", json()) == "not in B";  // the same the other way round: B's rgba onto A
+            b.main = {in(n, notInB ? 1 : 0), in(n, notInB ? 0 : 1)};
             b.mask = in(n, 2);
             json from = p.value("from", json::array()), to = p.value("to", json::array());
             for (size_t i = 0; i < from.size() && i < 8; ++i) {
                 raw("from" + std::to_string(i), nkChannel(from[i].get<std::string>()));
                 if (i < to.size()) raw("to" + std::to_string(i), nkChannel(to[i].get<std::string>()));
             }
-            if (has("layer_copy")) raw("channels", nkChannels(p["layer_copy"]));
+            if (has("layer_copy")) raw("channels", notInB ? "rgba" : nkChannels(p["layer_copy"]));
             copy("bbox");
             mixMask();
         } else if (type == "Switch" || type == "Dissolve") {
@@ -831,7 +840,7 @@ struct Writer {
                 if (s == "0") src[d] = "black";
                 else if (s == "1") src[d] = "white";
                 else {
-                    auto dot = s.find('.');
+                    auto dot = s.rfind('.');
                     std::string layer = dot == std::string::npos ? "" : s.substr(0, dot);
                     std::string ch = dot == std::string::npos ? s : s.substr(dot + 1);
                     if (!slot.count(ch) || layer != srcLayer || s.rfind("in2:", 0) == 0) ok = false;
@@ -841,7 +850,7 @@ struct Writer {
             if (ok) {
                 b.cls = "Shuffle";
                 mainMask(1, -1);
-                if (!srcLayer.empty()) raw("in", srcLayer);
+                if (!srcLayer.empty()) raw("in", nkLayer(srcLayer));
                 for (auto& [d, nm] : slot)
                     if (src.count(d) && src[d] != nm) raw(nm, src[d]);
             } else

@@ -29,7 +29,32 @@ struct Table {
     std::vector<Layer> layers;
     std::vector<std::string> drop;
     bool keepOthers = true;
-    bool dropped(const std::string& l) const { return std::find(drop.begin(), drop.end(), l) != drop.end(); }
+    // "ViewLayer" covers "ViewLayer.Depth": before 0.3.9 all of a Blender render was that one layer.
+    static bool covers(const std::string& old, const std::string& l) {
+        return old.find('.') == std::string::npos && l.rfind(old + ".", 0) == 0;
+    }
+    bool dropped(const std::string& l) const {
+        return std::any_of(drop.begin(), drop.end(), [&](const std::string& d) { return d == l || covers(d, l); });
+    }
+    // `l` of input 1 passes again; the rest of what an old entry covered (`in1`'s layers) stays dropped.
+    void undrop(const std::string& l, const std::vector<std::string>& in1) {
+        const std::vector<std::string> was = drop;
+        drop.clear();
+        for (auto& d : was) {
+            if (d == l) continue;
+            if (!covers(d, l)) drop.push_back(d);
+            else
+                for (auto& o : in1)
+                    if (o != l && covers(d, o)) drop.push_back(o);
+        }
+    }
+    // Whether a row stands in for layer `l` of input 1.
+    bool replaces(const std::string& l) const {
+        return std::any_of(layers.begin(), layers.end(), [&](const Layer& x) {
+            return x.name == l || (covers(x.name, l) && std::any_of(x.channels.begin(), x.channels.end(),
+                                                                    [](const auto& c) { return c.first.find('.') != std::string::npos; }));
+        });
+    }
     const Layer* find(const std::string& l) const {
         for (auto& x : layers)
             if (x.name == l) return &x;
@@ -54,12 +79,7 @@ inline Source parseSource(const std::string& s) {
 inline std::string sourceOf(int input, const std::string& ch) { return std::to_string(input + 1) + ":" + ch; }
 
 // 0-3 for red, green, blue, alpha however it's written (R, red, depth.X ...: X Y Z aren't colours), else 4.
-inline int rank(const std::string& ch) {
-    const size_t dot = ch.find('.');
-    std::string s = dot == std::string::npos ? ch : ch.substr(dot + 1);
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-    return s == "r" || s == "red" ? 0 : s == "g" || s == "green" ? 1 : s == "b" || s == "blue" ? 2 : s == "a" || s == "alpha" ? 3 : 4;
-}
+inline int rank(const std::string& ch) { return strata::layers::colourRank(ch); }
 
 // The full channel name of channel `ch` of layer `layer`.
 inline std::string fullName(const std::string& layer, const std::string& ch) {
@@ -130,7 +150,7 @@ inline ChannelSet outputs(const Table& t, const ChannelSet& in1) {
     if (t.keepOthers)
         for (auto& c : in1) {
             const std::string l = shuffle::layerOf(c);
-            if (!t.dropped(l) && !t.find(l)) r.push_back(c);
+            if (!t.dropped(l) && !t.replaces(l)) r.push_back(c);
         }
     for (auto& l : t.layers)
         for (auto& [c, s] : l.channels) {
@@ -156,11 +176,10 @@ inline std::vector<std::string> layersIn(const ChannelSet& cs) {
 inline std::vector<std::pair<std::string, std::string>> channelsFrom(int input, const std::string& layer, const ChannelSet& cs) {
     std::vector<std::pair<std::string, std::string>> r;
     static const char* names[] = {"red", "green", "blue", "alpha"};
-    for (auto& c : cs)
-        if (shuffle::layerOf(c) == layer)
-            r.emplace_back(layer == "rgba" && rank(c) < 4 ? names[rank(c)] : c.substr(c.find('.') == std::string::npos ? 0 : c.find('.') + 1),
-                           sourceOf(input, c));
-    std::stable_sort(r.begin(), r.end(), [](auto& a, auto& b) { return rank(a.first) < rank(b.first); });
+    ChannelSet part = strata::layers::channelsIn(cs, layer);
+    strata::layers::sortChannels(part);
+    for (auto& c : part)
+        r.emplace_back(layer == "rgba" && rank(c) < 4 ? names[rank(c)] : layer == "rgba" ? c : c.substr(layer.size() + 1), sourceOf(input, c));
     return r;
 }
 

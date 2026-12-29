@@ -22,6 +22,7 @@
 #include "color/Color.h"
 #include "ViewerGL.h"
 #include "imgui_internal.h"
+#include "LayerMenu.h"
 
 namespace strata::ui {
 
@@ -31,14 +32,8 @@ const char* kChannelNames[] = {"RGBA", "R", "G", "B", "A", "Luminance"};
 
 // Layers present in a channel list: "rgba" first, then "<layer>" for "<layer>.<ch>".
 std::vector<std::string> layersOf(const ChannelSet& cs) {
-    std::vector<std::string> r = {"rgba"};
-    std::set<std::string> seen;
-    for (auto& c : cs) {
-        auto dot = c.find('.');
-        if (dot == std::string::npos) continue;
-        std::string l = c.substr(0, dot);
-        if (seen.insert(l).second) r.push_back(l);
-    }
+    std::vector<std::string> r = layers::layersIn(cs);
+    r.insert(r.begin(), "rgba");
     return r;
 }
 
@@ -56,7 +51,8 @@ std::array<int, 4> layerChannels(const Image& img, const std::string& layer, con
     }
     std::vector<int> found;
     const char* names[4][3] = {{"R", "red", "X"}, {"G", "green", "Y"}, {"B", "blue", "Z"}, {"A", "alpha", "W"}};
-    for (int k = 0; k < 4; ++k)
+    const bool one = layers::channelsIn(img.channels, layer).size() == 1;  // (depth.Z is grey, not blue)
+    for (int k = 0; k < 4 && !one; ++k)
         for (auto* nm : names[k]) {
             int i = img.ch(layer + "." + nm);
             if (i >= 0) {
@@ -658,7 +654,7 @@ static void channelCombo(ViewerState& v) {
         if (ImGui::Selectable("all", v.channel == 0 && v.solo.empty())) pick(0, "");
         for (size_t i = 0; i < shape.channels.size(); ++i) {
             const std::string& c = shape.channels[i];
-            if (main ? c.find('.') != std::string::npos : c.rfind(v.layer + ".", 0) != 0) continue;
+            if (main ? c.find('.') != std::string::npos : layers::layerOf(c) != v.layer) continue;
             int slot = 0;
             for (int k = 0; k < 4 && !slot; ++k)
                 if (m[(size_t)k] == (int)i) slot = k + 1;
@@ -799,17 +795,18 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     };
     auto channelsSeg = [&] {
         segBegin();  // channels
-        ImGui::SetNextItemWidth(76.0f * theme().uiScale);
-        if (ImGui::BeginCombo("##layer", v.layer.c_str())) {
-            for (auto& l : v.layers)
-                if (ImGui::Selectable(l.c_str(), l == v.layer)) {
-                    v.layer = l;
-                    v.solo.clear();
-                    v.dirtyTexture = true;
-                }
+        const std::string shown = layers::label(v.layer, v.layers);
+        ImGui::SetNextItemWidth(std::clamp(ImGui::CalcTextSize(shown.c_str()).x + ImGui::GetFrameHeight() + 14, 76.0f * theme().uiScale,
+                                           150.0f * theme().uiScale));
+        if (ImGui::BeginCombo("##layer", shown.c_str(), ImGuiComboFlags_HeightLargest)) {
+            if (std::string l; layerItems(v.layers, v.layer, l)) {
+                v.layer = l;
+                v.solo.clear();
+                v.dirtyTexture = true;
+            }
             ImGui::EndCombo();
         }
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("layer");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip(shown == v.layer ? "layer" : "layer %s", v.layer.c_str());
         ImGui::SameLine(0, 4);
         channelCombo(v);
         {  // a segmented switch: RGB(A) R G B A Y

@@ -16,6 +16,7 @@
 #include <cstring>
 #include <set>
 
+#include "LayerMenu.h"
 #include "Panels.h"
 #include "PanelKit.h"
 #include "nodes/LayerRoute.h"
@@ -70,39 +71,16 @@ std::vector<std::string> newLayerChannels(const Node* n, const std::string& laye
 }
 
 // red, green, blue, alpha first within a layer (EXR files list channels alphabetically).
-int channelRank(const std::string& ch) {
-    std::string s = ch.substr(ch.find('.') == std::string::npos ? 0 : ch.find('.') + 1);
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-    if (s == "r" || s == "red") return 0;
-    if (s == "g" || s == "green") return 1;
-    if (s == "b" || s == "blue") return 2;
-    if (s == "a" || s == "alpha") return 3;
-    return 4;
-}
+int channelRank(const std::string& ch) { return layers::colourRank(ch); }
 
 // Channels of a layer. rgba always shows its four channels (as is standard).
 std::vector<std::string> channelsOfLayer(const Node* n, const std::string& layer, const ChannelSet& cs) {
     if (layer == "none" || layer.empty()) return {};
     if (layer == "rgba") return {"R", "G", "B", "A"};
-    std::vector<std::string> r;
-    for (auto& c : cs)
-        if (layerOf(c) == layer) r.push_back(c);
+    ChannelSet r = layers::channelsIn(cs, layer);
     for (auto& c : newLayerChannels(n, layer))
         if (std::find(r.begin(), r.end(), c) == r.end()) r.push_back(c);
-    std::stable_sort(r.begin(), r.end(), [](const std::string& a, const std::string& b) { return channelRank(a) < channelRank(b); });
-    return r;
-}
-
-// Every channel, grouped by layer (rgba first) with red/green/blue/alpha in order.
-ChannelSet byLayer(const ChannelSet& cs) {
-    ChannelSet r;
-    for (auto& l : layersIn(cs)) {
-        ChannelSet part;
-        for (auto& c : cs)
-            if (layerOf(c) == l) part.push_back(c);
-        std::stable_sort(part.begin(), part.end(), [](const std::string& a, const std::string& b) { return channelRank(a) < channelRank(b); });
-        r.insert(r.end(), part.begin(), part.end());
-    }
+    layers::sortChannels(r);
     return r;
 }
 
@@ -114,14 +92,16 @@ std::string displayName(const std::string& ch) {
     return ch;
 }
 
+// The same without the view layer, where the layer stands right above ("Diffuse Direct.R").
+std::string rowName(const std::string& ch) {
+    const std::string l = layerOf(ch);
+    return ch.find('.') == std::string::npos ? displayName(ch) : layers::shortName(l) + "." + layers::channelOf(ch);
+}
+
 ImU32 channelColor(const std::string& ch) {
-    std::string s = ch.substr(ch.find('.') == std::string::npos ? 0 : ch.find('.') + 1);
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return (char)std::tolower(c); });
-    if (s == "r" || s == "red") return IM_COL32(214, 64, 58, 255);
-    if (s == "g" || s == "green") return IM_COL32(70, 196, 70, 255);
-    if (s == "b" || s == "blue") return IM_COL32(62, 112, 214, 255);
-    if (s == "a" || s == "alpha") return IM_COL32(215, 215, 215, 255);
-    return IM_COL32(222, 190, 80, 255);
+    static const ImU32 colours[] = {IM_COL32(214, 64, 58, 255), IM_COL32(70, 196, 70, 255), IM_COL32(62, 112, 214, 255),
+                                    IM_COL32(215, 215, 215, 255), IM_COL32(222, 190, 80, 255)};
+    return colours[channelRank(ch)];
 }
 
 std::string sourceLabel(const std::string& src) {
@@ -170,6 +150,24 @@ void drawShufflePanel(App& app, UiState& ui, Node* n) {
         for (auto& [o, s] : map)
             if (s != "0" && s != "1" && s.rfind("in2:", 0) != 0) { in1 = layerOf(s); break; }
     }
+    // A comp saved when a Blender render was one layer, "ViewLayer": the rows follow the wires instead.
+    auto wholeRender = [&](const std::string& l, const ChannelSet& cs) {
+        const auto ls = layersIn(cs);
+        return !cs.empty() && l != "none" && std::find(ls.begin(), ls.end(), l) == ls.end() && newLayerChannels(n, l).empty() &&
+               !layers::channelsIn(cs, l).empty();
+    };
+    const bool in1A = n->params.str("in1_input", "B") == "A";
+    if (wholeRender(out1, chB)) {
+        const std::string pre = out1 + ".";
+        out1 = "rgba";
+        for (auto& [o, s] : map)
+            if (o.rfind(pre, 0) == 0) { out1 = layerOf(o); break; }
+    }
+    if (wholeRender(in1, in1A ? chA : chB)) {
+        const std::string pre = (in1A ? "in2:" : "") + in1 + ".";
+        for (auto& [o, s] : map)
+            if (s.rfind(pre, 0) == 0) { in1 = layerOf(in1A ? s.substr(4) : s); break; }
+    }
     std::string rowIn[2] = {in1, n->params.str("in2", "none")};
     std::string rowInput[2] = {n->params.str("in1_input", "B"), n->params.str("in2_input", "B")};
     std::string rowOut[2] = {out1, n->params.str("out2", "none")};
@@ -208,6 +206,11 @@ void drawShufflePanel(App& app, UiState& ui, Node* n) {
                 if (ins.size() == 1) ch = ins[0];
                 for (auto& c : ins)
                     if (ch.empty() && channelRank(c) < 4 && channelRank(c) == channelRank(outs[i])) ch = c;
+                // X Y Z (W) of a normal, position or vector layer: to red green blue (alpha)
+                if (ch.empty() && channelRank(outs[i]) < 4 &&
+                    std::none_of(ins.begin(), ins.end(), [](const std::string& c) { return channelRank(c) < 3; }))
+                    for (auto& c : ins)
+                        if (ch.empty() && layers::axisRank(c) == channelRank(outs[i])) ch = c;
                 if (ch.empty() && channelRank(outs[i]) == 4 && i < ins.size()) ch = ins[i];
                 if (ch.empty()) continue;
                 m.emplace_back(outs[i], pre + ch);
@@ -250,9 +253,9 @@ void drawShufflePanel(App& app, UiState& ui, Node* n) {
         ImGui::TextDisabled("show in rgba");
         ImGui::SameLine(kit::labelWidth());
         ImGui::SetNextItemWidth(std::min(220.0f, ImGui::GetContentRegionAvail().x));
-        if (kit::beginComboFlat("##solo", "pick a channel...")) {
-            auto item = [&](const std::string& src, const std::string& label) {
-                if (ImGui::Selectable(label.c_str())) {
+        if (kit::beginComboFlat("##solo", "pick a channel...", ImGuiComboFlags_HeightLargest)) {
+            auto route = [&](const std::string& src) {
+                {
                     Mapping m;
                     for (const char* o : {"R", "G", "B", "A"}) m.emplace_back(o, src);
                     for (auto& e : map)
@@ -267,8 +270,14 @@ void drawShufflePanel(App& app, UiState& ui, Node* n) {
                     });
                 }
             };
-            for (auto& c : byLayer(chB)) item(c, displayName(c));
-            for (auto& c : byLayer(chA)) item("in2:" + c, "A: " + displayName(c));
+            std::string c;
+            if (channelItems(chB, "", c, displayName)) route(c);
+            if (!chA.empty()) {
+                ImGui::PushID("A");
+                ImGui::SeparatorText("A input");
+                if (channelItems(chA, "", c, displayName)) route("in2:" + c);
+                ImGui::PopID();
+            }
             ImGui::Separator();
             if (ImGui::Selectable("reset (straight through)")) {
                 editNode([](Node* nd) {
@@ -316,15 +325,14 @@ void drawShufflePanel(App& app, UiState& ui, Node* n) {
         ImGui::SameLine();
         const ChannelSet& rowCh = rowInput[k] == "A" ? chA : chB;
         ImGui::SetNextItemWidth(std::max(60.0f, boxW - 80));
-        if (kit::beginComboFlat("##inlayer", rowIn[k].c_str())) {
+        if (kit::beginComboFlat("##inlayer", layers::label(rowIn[k], layersIn(rowCh)).c_str(), ImGuiComboFlags_HeightLargest)) {
             std::vector<std::string> ls = layersIn(rowCh);
             ls.insert(ls.begin(), "none");
-            for (auto& l : ls)
-                if (ImGui::Selectable(l.c_str(), l == rowIn[k])) {
-                    std::string in[2] = {rowIn[0], rowIn[1]}, ip[2] = {rowInput[0], rowInput[1]}, out[2] = {rowOut[0], rowOut[1]};
-                    in[k] = l;
-                    rewire(in, ip, out);
-                }
+            if (std::string l; layerItems(ls, rowIn[k], l)) {
+                std::string in[2] = {rowIn[0], rowIn[1]}, ip[2] = {rowInput[0], rowInput[1]}, out[2] = {rowOut[0], rowOut[1]};
+                in[k] = l;
+                rewire(in, ip, out);
+            }
             ImGui::EndCombo();
         }
         ImGui::SameLine();
@@ -332,18 +340,17 @@ void drawShufflePanel(App& app, UiState& ui, Node* n) {
         ImGui::SetNextItemWidth(boxW);
         static bool openNewLayer = false;
         static int newLayerRow = 0;
-        if (kit::beginComboFlat("##outlayer", rowOut[k].c_str())) {
+        if (kit::beginComboFlat("##outlayer", layers::label(rowOut[k], layersIn(chB)).c_str(), ImGuiComboFlags_HeightLargest)) {
             std::vector<std::string> ls = layersIn(chB);
             if (n->params.has("new_layers") && n->params.data["new_layers"].is_object())
                 for (auto& [l, v] : n->params.data["new_layers"].items())
                     if (std::find(ls.begin(), ls.end(), l) == ls.end()) ls.push_back(l);
             ls.insert(ls.begin(), "none");
-            for (auto& l : ls)
-                if (ImGui::Selectable(l.c_str(), l == rowOut[k])) {
-                    std::string in[2] = {rowIn[0], rowIn[1]}, ip[2] = {rowInput[0], rowInput[1]}, out[2] = {rowOut[0], rowOut[1]};
-                    out[k] = l;
-                    rewire(in, ip, out);
-                }
+            if (std::string l; layerItems(ls, rowOut[k], l)) {
+                std::string in[2] = {rowIn[0], rowIn[1]}, ip[2] = {rowInput[0], rowInput[1]}, out[2] = {rowOut[0], rowOut[1]};
+                out[k] = l;
+                rewire(in, ip, out);
+            }
             ImGui::Separator();
             if (ImGui::Selectable("new...")) {
                 openNewLayer = true;
@@ -434,7 +441,7 @@ void drawShufflePanel(App& app, UiState& ui, Node* n) {
         for (size_t i = 0; i < rows; ++i) {
             float cy = top + i * rowH + rowH * 0.5f;
             if (i < ins.size()) {
-                std::string label = displayName(ins[i]);
+                std::string label = rowName(ins[i]);
                 ImVec2 ts = ImGui::CalcTextSize(label.c_str());
                 dl->AddText(ImVec2(xIn - 12 - ts.x, cy - ts.y * 0.5f), IM_COL32(205, 205, 205, 255), label.c_str());
                 inDots.push_back({(rowInput[k] == "A" ? "in2:" : "") + ins[i], ImVec2(xIn, cy), channelColor(ins[i])});
@@ -459,7 +466,7 @@ void drawShufflePanel(App& app, UiState& ui, Node* n) {
                 ImGui::PopStyleVar();
                 ImGui::SameLine(0, 6);
                 ImGui::AlignTextToFramePadding();
-                ImGui::TextUnformatted(displayName(oc).c_str());
+                ImGui::TextUnformatted(rowName(oc).c_str());
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("%s  <-  %s\nright-click to pick a source", displayName(oc).c_str(),
                                       s ? sourceLabel(*s).c_str() : "passes through");
@@ -469,10 +476,14 @@ void drawShufflePanel(App& app, UiState& ui, Node* n) {
                 }
                 if (ImGui::BeginPopup("##srcmenu")) {
                     ImGui::TextDisabled("%s from", displayName(menuChannel).c_str());
-                    for (auto& c : byLayer(chB))
-                        if (ImGui::Selectable(("B: " + displayName(c)).c_str(), s && *s == c)) setSource(menuChannel, c);
-                    for (auto& c : byLayer(chA))
-                        if (ImGui::Selectable(("A: " + displayName(c)).c_str(), s && *s == "in2:" + c)) setSource(menuChannel, "in2:" + c);
+                    std::string c;
+                    if (channelItems(chB, s ? *s : "", c, displayName)) setSource(menuChannel, c);
+                    if (!chA.empty()) {
+                        ImGui::PushID("A");
+                        ImGui::SeparatorText("A input");
+                        if (channelItems(chA, s && s->rfind("in2:", 0) == 0 ? s->substr(4) : "", c, displayName)) setSource(menuChannel, "in2:" + c);
+                        ImGui::PopID();
+                    }
                     ImGui::Separator();
                     if (ImGui::Selectable("black (0)", is0)) setSource(menuChannel, "0");
                     if (ImGui::Selectable("white (1)", is1)) setSource(menuChannel, "1");

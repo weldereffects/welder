@@ -23,7 +23,7 @@ std::string resolveChannelName(const std::string& in) {
     if (l == "blue" || l == "b") return "B";
     if (l == "alpha" || l == "a") return "A";
     if (l == "depth" || l == "z") return "depth.Z";
-    auto dot = s.find('.');
+    auto dot = s.rfind('.');
     if (dot != std::string::npos) {
         std::string layer = s.substr(0, dot), ch = s.substr(dot + 1), lc = ch;
         for (auto& c : lc) c = (char)std::tolower((unsigned char)c);

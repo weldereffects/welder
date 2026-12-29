@@ -393,6 +393,7 @@ void registerCreativeNodes();
 void registerCGNodes();
 void registerDeepNodes();
 void registerGroupNodes();
+void registerBlenderPassNodes();
 void registerCryptomatteNode();
 namespace geo {
 void register3DNodes();
@@ -460,6 +461,7 @@ void registerBuiltinNodes() {
     registerCGNodes();
     registerDeepNodes();
     registerGroupNodes();
+    registerBlenderPassNodes();
     registerCryptomatteNode();
 }
 
