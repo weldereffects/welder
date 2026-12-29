@@ -224,7 +224,7 @@ the layer's space.
 | Node | Inputs | Params |
 |---|---|---|
 | Merge | B, A, mask, A2, A3… | `operation`, `video_colorspace` (the operation on sRGB-encoded colour), `alpha_masking`, `bbox` (`union`, `A`, `B`, `intersection`), `metadata_from` / `range_from` (`B`, `A`: which input's metadata and frame range pass on), `Achannels`/`Bchannels` (the layer used as rgba, default `rgba`) with `Achannels_off`/`Bchannels_off` (channels switched off: `["G"]`, read as black), `channels` (output, default `rgba`), `also_merge` (more layers from A, default `none`), `inject` (the mask into `mask.a`), `mix` |
-| Copy | B, A, mask | `from` [...], `to` [...] (channel pairs), `layer_copy` (whole layers from A, the classic `channels`), `bbox` |
+| Copy | B, A, mask | `from` [...], `to` [...] (channel pairs), `layer_copy` (whole layers from A, the classic `channels`; `not in B`: every channel of A that B hasn't), `bbox` |
 | Switch | any | `which` |
 | Dissolve | any | `which` (fractional values blend) |
 
@@ -387,7 +387,7 @@ group and its contents, as in a comp.
 | Scene | any number of inputs: gathers geometry |
 | Project3D | inputs: img, cam. A material: plug it into a geometry's img input to project img through cam onto it. `crop` (true) |
 | SceneRender | inputs: bg, obj/scn, cam. `antialiasing` (`none`, `low`, `medium`, `high`), `filter` (`impulse`, `bilinear`, `trilinear`), `z_channel` (true: depth.Z = 1 / distance), `motion_vectors` (forward.u/v, backward.u/v: pixels to where each surface is a frame later / earlier), `motionblur` (samples across the shutter, 0 = off), `shutter` (frames, 0.5), `shutter_offset` (`centred`, `start`, `end`) |
-| BlenderRead | not in files: making one (menu, or `comp.create("BlenderRead", file=...)`) builds a Group from a Blender multilayer EXR. Inside: a Read, a LayerRouter a light pass, Merges for (direct + indirect) x colour and the sum, PassRemainder, and an Output. The group's `ui.blender_read` is its view layer |
+| BlenderRead | not in files: making one (menu, or `comp.create("BlenderRead", file=...)`) builds a Group from a Blender multilayer EXR. Inside: a Read, a LayerRouter a light pass, Merges for (direct + indirect) x colour and the sum, PassRemainder, a Copy for the render's other layers, and an Output, with labelled Backdrops. `ui.centre` on a node is where its middle goes, until the graph has shown it. The group's `ui.blender_read` is its view layer |
 | PassRemainder | `view_layer`: what the light passes leave out of that view layer's Combined pass |
 | BlenderRender | inputs: cam, scn. Renders with Blender 4.2+ (below). `blender` (the executable; empty = `WELDER_BLENDER`, then the newest install found), `file` (a .blend; optional), `engine` (`cycles`, `eevee`, `workbench`, `file`), `device` (`auto`, `gpu`, `cpu`), `samples` (64), `denoise`, `transparent`, `camera` (`input`, `file`: the .blend's camera), `geometry` (`visible`, `shadow catcher`, `holdout`), `shader` (`principled`, `emission`), `pass_depth` (true), `pass_normal`, `pass_vector`, `pass_position`, `pass_mist`, `pass_diffuse`, `pass_glossy`, `pass_transmission`, `pass_emission`, `pass_environment`, `pass_ao`, `pass_shadow`, `pass_cryptomatte`, `frame_offset` (Blender frame = Welder frame + offset), `frames_ahead` (8: frames per Blender launch), `python` (run in Blender after the scene is set up; `bpy`, `scene`, `job`) |
 

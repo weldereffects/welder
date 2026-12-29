@@ -4920,10 +4920,23 @@ int main(int argc, char** argv) {
             return w;
         };
         CHECK(worst("A") < 2e-6);
+        // laid out square: every pipe goes straight down, or straight across, and no two nodes share a place
+        std::set<std::pair<double, double>> places;
+        auto mid = [&](const Node* n) { return std::make_pair(n->ui["centre"][0].get<double>(), n->ui["centre"][1].get<double>()); };
+        for (auto& n : c->nodes) {
+            if (n->group != g->name || n->type == "Backdrop") continue;
+            CHECK(n->ui.contains("centre") && places.insert(mid(n.get())).second);
+            for (size_t k = 0; k < n->inputs.size(); ++k)
+                if (const Node* in = n->input((int)k)) {
+                    const auto a = mid(in), b = mid(n.get());
+                    const double port = n->type == "Merge" ? b.second - 7 : b.second;  // where A goes in
+                    CHECK(k == 0 && n->type != "Dot" ? a.first == b.first && a.second < b.second : a.first == b.first || a.second == port);
+                }
+        }
         // graded inside, a pass changes the picture by just that much
         Node* env = nullptr;
         for (auto& n : c->nodes)
-            if (n->name.rfind("Environment", 0) == 0) env = n.get();
+            if (n->type == "LayerRouter" && n->name.rfind("Environment", 0) == 0) env = n.get();
         CHECK(env != nullptr);
         if (!env) return;
         Node* gr = c->addNode("Multiply", "Gain", {{"value", 3}});

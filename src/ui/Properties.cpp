@@ -1636,7 +1636,7 @@ void channelsKnob(Ctx& c, const KnobDef& k, float avail) {
         if (layer != "rgba" && layer != "rgb")
             for (auto& ch : layerChannels(layer)) on.insert(ch);
     }
-    const bool noBoxes = layer == "all" || layer == "none";
+    const bool noBoxes = layer == "all" || layer == "none" || layer == "not in B";
     auto store = [&](const std::string& lay, const std::set<std::string>& ons) {
         c.app.checkpoint();
         std::string key = k.name;
@@ -1659,7 +1659,7 @@ void channelsKnob(Ctx& c, const KnobDef& k, float avail) {
             return;
         }
         json val;
-        if (lay == "all" || lay == "none") val = lay;
+        if (lay == "all" || lay == "none" || lay == "not in B") val = lay;
         else if (lay == "rgba") {
             const bool r = ons.count("R"), g = ons.count("G"), b = ons.count("B"), a = ons.count("A");
             if (r && g && b && a) val = "rgba";
@@ -1698,6 +1698,7 @@ void channelsKnob(Ctx& c, const KnobDef& k, float avail) {
     if (kit::beginCombo("##layer", strata::layers::label(shown, layers).c_str(), menuW, ImGuiComboFlags_HeightLargest)) {
         std::vector<std::string> opts =
             abRow ? std::vector<std::string>{"rgba"} : std::vector<std::string>{"none", "all", "rgba", "rgb", "alpha"};
+        if (c.node->type == "Copy") opts.insert(opts.begin() + 2, "not in B");  // every channel of A that B hasn't
         for (auto& l : layers)
             if (std::find(opts.begin(), opts.end(), l) == opts.end()) opts.push_back(l);
         if (std::find(opts.begin(), opts.end(), layer) == opts.end()) opts.push_back(layer);

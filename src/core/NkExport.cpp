@@ -705,14 +705,15 @@ struct Writer {
             mixMask();
         } else if (type == "Copy") {
             b.cls = "Copy";
-            b.main = {in(n, 0), in(n, 1)};
+            const bool notInB = p.value("layer_copy", json()) == "not in B";  // the same the other way round: B's rgba onto A
+            b.main = {in(n, notInB ? 1 : 0), in(n, notInB ? 0 : 1)};
             b.mask = in(n, 2);
             json from = p.value("from", json::array()), to = p.value("to", json::array());
             for (size_t i = 0; i < from.size() && i < 8; ++i) {
                 raw("from" + std::to_string(i), nkChannel(from[i].get<std::string>()));
                 if (i < to.size()) raw("to" + std::to_string(i), nkChannel(to[i].get<std::string>()));
             }
-            if (has("layer_copy")) raw("channels", nkChannels(p["layer_copy"]));
+            if (has("layer_copy")) raw("channels", notInB ? "rgba" : nkChannels(p["layer_copy"]));
             copy("bbox");
             mixMask();
         } else if (type == "Switch" || type == "Dissolve") {

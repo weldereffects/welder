@@ -372,7 +372,8 @@ bool gSidePorts = true;
 constexpr float kSideDeadzone = 24;  // graph px either side of the node's centre
 std::map<std::pair<const Node*, int>, bool> gPortLeft;  // the side each port was last on
 
-bool bInputNode(const Node* n) { return n->maxInputs() > 1 && n->inputLabel(0) == "B"; }
+// (a LayerRouter's first input counts as its B, the others as its A's)
+bool bInputNode(const Node* n) { return n->type == "LayerRouter" || (n->maxInputs() > 1 && n->inputLabel(0) == "B"); }
 bool isALabel(const std::string& l) {
     if (l.empty() || l[0] != 'A') return false;
     for (size_t k = 1; k < l.size(); ++k)
@@ -383,7 +384,7 @@ bool isALabel(const std::string& l) {
 bool sidePort(const Node* n, int i) {
     if (!gSidePorts || Node::isKnobIndex(i)) return false;
     const std::string l = n->inputLabel(i);
-    return l == "mask" || (isALabel(l) && bInputNode(n));
+    return l == "mask" || (n->type == "LayerRouter" ? i > 0 : isALabel(l) && bInputNode(n));
 }
 // The side a side port is on: towards its source, with the deadzone.
 bool portLeft(const Node* n, int i) {
@@ -473,7 +474,7 @@ ImVec2 inputPoint(const Node* n, int i, ImVec2* dir) {
     if (tops <= 1) return ImVec2(p.x + s.x / 2, p.y);
     // B (input 0) a third of the way in, A two thirds; any more (A2, A3...) out by the right edge,
     // so B and A stay put as extra inputs come and go
-    if (tops > 3 && !bInputNode(n))  // several inputs of their own (EdgeKey): evenly, so each can be grabbed (#235)
+    if (tops > 3 && (n->type == "LayerRouter" || !bInputNode(n)))  // several inputs of their own (EdgeKey): evenly, so each can be grabbed (#235)
         return ImVec2(std::round(p.x + s.x * (topIdx + 0.5f) / tops), p.y);
     float t = topIdx == 0 ? 1.0f / 3 : topIdx == 1 ? 2.0f / 3 : 0.88f + 0.04f * (topIdx - 2);
     return ImVec2(std::round(p.x + s.x * std::min(t, 0.96f)), p.y);
@@ -531,6 +532,17 @@ ImVec2 outputPoint(const Node* n) {
 }
 
 void autoLayout(Comp& c) {
+    // Laid out by the middle, where the font wasn't known (BlenderRead's inside): the exact place, unless moved since.
+    for (auto& n : c.nodes) {
+        const auto it = n->ui.find("centre");
+        if (it == n->ui.end()) continue;
+        const json m = *it;
+        n->ui.erase("centre");
+        if (!m.is_array() || m.size() != 4 || !std::all_of(m.begin(), m.end(), [](const json& v) { return v.is_number(); })) continue;
+        const ImVec2 p = pos(n.get()), s = size(n.get());
+        if (std::fabs(p.x - m[2].get<float>()) < 0.5f && std::fabs(p.y - m[3].get<float>()) < 0.5f)
+            setPos(n.get(), ImVec2(m[0].get<float>() - s.x / 2, m[1].get<float>() - s.y / 2));
+    }
     // Place nodes without a position under their first input (or in a new column).
     float maxX = 0;
     bool any = false;
@@ -2322,7 +2334,8 @@ void drawNodeGraph(App& app, UiState& ui) {
                 float lfs = fs * std::clamp((float)n->params.num("note_font_size", 0, 20) / 16.0f, 0.8f, 3.0f);
                 if (collapsed) lfs = std::min(lfs, fs);
                 dl->PushClipRect(p0, ImVec2(p1.x - 22 * g.zoom, p1.y), true);
-                dl->AddText(font, lfs, ImVec2(p0.x + 6 * g.zoom, p0.y + 3 * g.zoom), IM_COL32(15, 15, 15, 255), label.c_str());
+                const bool dark = c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11 < 0.45;  // light words on a dark frame
+                dl->AddText(font, lfs, ImVec2(p0.x + 6 * g.zoom, p0.y + 3 * g.zoom), dark ? IM_COL32(235, 235, 235, 255) : IM_COL32(15, 15, 15, 255), label.c_str());
                 dl->PopClipRect();
             }
             {  // the minimise / open button in the title's corner
@@ -2498,7 +2511,8 @@ void drawNodeGraph(App& app, UiState& ui) {
                     } else
                         dl->AddText(font, fs * 0.85f, ImVec2(grab.x + 4, grab.y - fs), IM_COL32(200, 200, 200, 220), label.c_str());
                 }
-            } else if (i < n->maxInputs() && isMask) {  // the classic side tab: drag from it to connect a mask
+            } else if (i < n->maxInputs() && (isMask || (n->type == "LayerRouter" && dir.x != 0 && n->input(0)))) {
+                // the classic side tab: drag from it to connect a mask (or a LayerRouter's next input)
                 const float t = 6 * std::max(0.6f, g.zoom);
                 ImVec2 b = S(ip);
                 const float sd = dir.x < 0 ? -1.0f : 1.0f;  // (a mask on the left side, too)
