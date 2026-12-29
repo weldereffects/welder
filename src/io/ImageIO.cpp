@@ -78,7 +78,7 @@ static raster::Raster readStb(const std::string& path) {
 ExrFile readImage(const std::string& path, const ReadOptions& o) {
     crash::crumb("read image " + path);
     std::string e = ext(path);
-    if (e == ".exr") return readExr(path);
+    if (e == ".exr") return readExr(path, o.only);
     if (isPsdPath(path)) return readPsd(path, o);
     if (!isSupportedImagePath(path)) throw RenderError("unsupported image format: " + path);
     raster::Raster r = e == ".dpx" ? raster::readDpx(path) : e == ".tif" || e == ".tiff" ? raster::readTiff(path) : readStb(path);

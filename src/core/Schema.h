@@ -78,6 +78,13 @@ const NodeDef* nodeDef(const std::string& type);
 // Resetting a knob goes back to these too.
 json newNodeParams(const std::string& type);
 const std::vector<std::string>& categories();  // toolbar order
+// Preferences > Node Graph > Hide AI tools (#245): the nodes that run a neural network (the AI category, and RIFE)
+// are offered nowhere: menus, node search, suggestions. A comp that has them still opens and shows their results.
+bool usesAI(const std::string& type);
+void hideAITools(bool hide);
+bool aiHidden();
+inline constexpr const char* kAIHiddenNote = "AI tools are off (Preferences > Node Graph > Hide AI tools)";
+inline bool nodeOffered(const std::string& type) { return !aiHidden() || !usesAI(type); }
 unsigned int categoryColor(const std::string& category);  // ImU32 (ABGR)
 std::string categoryOf(const std::string& type);
 

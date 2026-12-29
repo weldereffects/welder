@@ -23,6 +23,7 @@
 #include "models/RtDetrDetector.h"
 #include "color/Color.h"
 #include "core/Engine.h"
+#include "core/Schema.h"
 #include "ui/Keymap.h"
 #include "ui/PanelKit.h"
 #include "ui/Panels.h"
@@ -589,11 +590,19 @@ bool aiTrackerTracking() { return gRun.worker.running(); }
 static bool trackFrom(App& app, Node* n, int dir, double seed, std::pair<double, double> range, bool step);
 
 bool startAITracking(App& app, Node* n, int dir, bool all) {
+    if (aiHidden()) {
+        app.message(kAIHiddenNote);
+        return false;
+    }
     const double f = app.frame;
     return trackFrom(app, n, dir, f, all ? app.playRange() : std::make_pair(f - 1, f + 1), !all);
 }
 
 bool startAITrackingRange(App& app, Node* n, double from, double to) {
+    if (aiHidden()) {
+        app.message(kAIHiddenNote);
+        return false;
+    }
     return trackFrom(app, n, to < from ? -1 : 1, from, {std::min(from, to), std::max(from, to)}, false);
 }
 
@@ -742,6 +751,10 @@ static bool trackFrom(App& app, Node* n, int dir, double seed, std::pair<double,
 
 // Auto-Detect Subjects: render the frame, find the subjects, spawn a point on each (on the main thread).
 bool startAutoDetect(App& app, Node* n) {
+    if (aiHidden()) {
+        app.message(kAIHiddenNote);
+        return false;
+    }
     const std::string name = n->name;
     if (gDetect.running) {
         app.message(name + ": Auto-Detect is already running");
@@ -812,6 +825,10 @@ bool startAutoDetect(App& app, Node* n) {
 
 // Find on this frame: the AI Target's words, found by Florence-2 on this frame, become a point there.
 bool startFindTarget(App& app, Node* n, const std::string& typed) {
+    if (aiHidden()) {
+        app.message(kAIHiddenNote);
+        return false;
+    }
     const std::string name = n->name;
     std::string target = typed.empty() ? n->params.data.value("ai_target", std::string()) : typed;
     while (!target.empty() && std::isspace((unsigned char)target.back())) target.pop_back();

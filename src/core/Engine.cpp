@@ -824,7 +824,7 @@ void Engine::keepForRender(const void* owner, std::shared_ptr<const void> what) 
     }
 }
 
-ImagePtr Engine::renderRegion(Node* n, double frame, const Box& box) {
+ImagePtr Engine::renderRegion(Node* n, double frame, const Box& box, const ChannelSet& only) {
     struct Rendering {
         Engine& e;
         explicit Rendering(Engine& en) : e(en) {
@@ -837,7 +837,30 @@ ImagePtr Engine::renderRegion(Node* n, double frame, const Box& box) {
             if (--e.rendering_ == 0) done.swap(e.kept_);
         }
     } rendering(*this);
-    auto out = std::make_shared<Image>(box, channels(n, frame));
+    auto out = std::make_shared<Image>(box, only.empty() ? channels(n, frame) : only);
+    if (!only.empty()) {
+        // a file that's in memory whole: straight from there, past the tiles (which hold every channel)
+        EngineScope scope(this);
+        double f = frame;
+        Node* from = n;
+        while (from) {
+            Node* to = nullptr;
+            if (from->bypassed(f)) to = from->input((size_t)from->mainInput());
+            else if (from->redirect(*this, f, to)) {
+            } else if (const int id = from->identityInput(f); id >= 0) {
+                to = from->input(id);
+                f = from->inputTime(id, f);
+            } else
+                break;
+            from = to;
+        }
+        if (cancel_) throw RenderCancelled();
+        if (from)
+            if (ImagePtr held = from->heldFrame(*this, f, only)) {
+                out->copyFrom(*held);
+                return out;
+            }
+    }
     std::vector<Box> tiles;
     const int ts = tileFor(n, frame);  // a GPU node's big tiles: one thread each, not 16 waiting on one
     int tx0 = floordiv(box.x1, ts), tx1 = floordiv(box.x2 - 1, ts);

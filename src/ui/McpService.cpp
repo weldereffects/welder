@@ -1,3 +1,4 @@
+#include "core/Schema.h"
 #include "McpService.h"
 
 #include <chrono>
@@ -106,7 +107,7 @@ void McpService::apply(App& app) {
     Impl& d = *d_;
     d.app = &app;
     d.host.app = &app;
-    bool on = app.mcpEnabled;
+    bool on = app.mcpEnabled && !aiHidden();
     int port = app.mcpPort > 0 ? app.mcpPort : mcp::kDefaultPort;
     if (const char* e = std::getenv("WELDER_MCP_PORT"); e && *e) {  // (tests, a machine set up for it)
         on = true;

@@ -582,7 +582,7 @@ public:
             out.fill(z.data());
             return;
         }
-        std::shared_ptr<const std::vector<float>> plate = plateFor(a, a.engine.hash(this, f), D);
+        std::shared_ptr<const std::vector<float>> plate = plateFor(a, hashCombine(a.engine.hash(this, f), a.viewId()), D);
         out.copyFrom(*a.fetch(input(0), a.region));
         RGBAIdx oi(out);
         const int W = D.width();

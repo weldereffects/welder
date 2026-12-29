@@ -690,7 +690,7 @@ static std::vector<std::pair<std::string, std::string>> wireSuggestions(App& app
     const std::string cat = categoryOf(n->type);
     auto usable = [&](const std::string& type) {
         const NodeDef* d = nodeDef(type);
-        if (!d || !NodeRegistry::instance().has(type) || d->category == "Other" || d->category == "OFX") return false;
+        if (!d || !NodeRegistry::instance().has(type) || d->category == "Other" || d->category == "OFX" || !nodeOffered(type)) return false;
         if (std::any_of(out.begin(), out.end(), [&](auto& o) { return o.second == type; })) return false;
         return input >= 0 ? type != "Write" : NodeRegistry::instance().create(type)->maxInputs() > 0;
     };
@@ -3381,8 +3381,10 @@ void drawNodeGraph(App& app, UiState& ui) {
     g.autoPanning = false;
     if ((g.drag == GraphState::Drag::Move && g.moved) || g.drag == GraphState::Drag::Marquee ||
         ((g.drag == GraphState::Drag::FromInput || g.drag == GraphState::Drag::FromOutput) && !g.edgeArmed &&
-         // a wire picked from the list of inputs has no button down: only over the graph, once the mouse has moved
-         (!g.wireHeld || (hovered && std::hypot(io.MousePos.x - g.dragStartScreen.x, io.MousePos.y - g.dragStartScreen.y) >= 4.0f)))) {
+         // a wire picked from the list of inputs has no button down: once the mouse has moved, and as long as it is
+         // carried, past the graph's edge too (#245), as a drag does. A click over another panel puts it down.
+         (!g.wireHeld || (std::hypot(io.MousePos.x - g.dragStartScreen.x, io.MousePos.y - g.dragStartScreen.y) >= 4.0f &&
+                          ImGui::IsMousePosValid() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))))) {
         const float zone = 30.0f;
         auto push = [&](float m, float lo, float hi) {  // -1..1: how far into (or past) the edge zone
             if (m < lo + zone) return -std::min(1.0f, (lo + zone - m) / zone);
@@ -3926,13 +3928,13 @@ void drawNodeGraph(App& app, UiState& ui) {
         const size_t suggested = items.size();
         for (auto& d : nodeDefs())
             if (std::none_of(items.begin(), items.begin() + suggested, [&](const Item& it) { return it.type == d.type; }))
-            if (d.type != "OFX" && (q.empty() || lower(d.type).find(q) != std::string::npos))
+            if (d.type != "OFX" && nodeOffered(d.type) && (q.empty() || lower(d.type).find(q) != std::string::npos))
                 items.push_back({d.type, d.type, json::object()});
         // a section's name finds its nodes too ("warp", "glow", "retime"), after the name matches
         if (q.size() >= 3)
             for (auto& d : nodeDefs()) {
                 const std::string sec = menuSectionOf(d.type);
-                if (d.type == "OFX" || sec.empty() || lower(sec).find(q) == std::string::npos) continue;
+                if (d.type == "OFX" || !nodeOffered(d.type) || sec.empty() || lower(sec).find(q) == std::string::npos) continue;
                 if (std::none_of(items.begin(), items.end(), [&](const Item& it) { return it.type == d.type; }))
                     items.push_back({d.type, d.type, json::object()});
             }

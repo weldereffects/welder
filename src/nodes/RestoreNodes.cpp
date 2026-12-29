@@ -310,6 +310,12 @@ public:
     bool timeDependent() const override { return true; }
     int identityInput(double f) override { return params.num("amount", f, 1) <= 0 ? 0 : -1; }
     void paramsChanged() override { results_.clear(); }
+    void clearCaches() override {
+        results_.clear();
+        flows_.clear();
+        std::lock_guard<std::mutex> l(framesM_);
+        frames_.clear();
+    }
     Box dod(Engine& e, double f) override { return input(0) ? e.dod(input(0), f) : Box(); }
     ChannelSet channels(Engine& e, double f) override { return input(0) ? e.channels(input(0), f) : rgbaChannels(); }
     double inputTime(int, double f) override { return f; }
@@ -319,18 +325,32 @@ public:
         const double f = a.frame;
         Box D = e.dod(input(0), f);
         if (D.empty()) return;
+        out.copyFrom(*a.fetch(input(0), a.region));  // the channels that aren't cleaned
         const int k = temporalFrames(f);
         uint64_t key = e.hash(this, f);
         for (int d = -k; d <= k; ++d) key = hashCombine(key, e.hash(input(0), f + d));
         key = hashCombine(key, ((uint64_t)(uint32_t)D.x1 << 32) ^ (uint32_t)D.y1);
         key = hashCombine(key, ((uint64_t)(uint32_t)D.x2 << 32) ^ (uint32_t)D.y2);
         auto res = results_.get(key, [&] { return build(a, D); });
-        out.copyFrom(*res);
+        const Box r = out.bounds.intersect(res->bounds);
+        std::vector<std::pair<int, int>> ch;  // out's channel, the result's
+        for (int i = 0; i < res->nch(); ++i)
+            if (const int o = out.ch(res->channels[i]); o >= 0) ch.push_back({o, i});
+        for (int y = r.y1; y < r.y2; ++y) {
+            float* o = out.px(r.x1, y);
+            const float* s = res->px(r.x1, y);
+            for (int x = r.x1; x < r.x2; ++x, o += out.nch(), s += res->nch())
+                for (auto& [to, from] : ch) o[to] = s[from];
+        }
     }
 
 private:
-    SharedCache<Image> results_{3};
+    SharedCache<Image> results_{3};  // the cleaned channels alone
     SharedCache<Flow> flows_{12};
+    // The frames the last result was made from, with the channels it needed alone: the next frame shares
+    // all but one of them, and asking the input again would read a stream's every layer for each.
+    std::mutex framesM_;
+    std::map<uint64_t, std::shared_ptr<const Image>> frames_;
 
     int temporalFrames(double f) const { return std::clamp((int)params.num("temporal_frames", f, 2), 0, 4); }
 
@@ -339,16 +359,42 @@ private:
         const double f = a.frame;
         const int W = D.width(), H = D.height();
         const ChannelSet chans = channels(e, f);
+        std::vector<Group> groups = groupsOf(chans);
+        if (groups.empty()) return std::make_shared<Image>(D, ChannelSet{});  // nothing to clean
+        // only the channels that are cleaned, and the ones their motion is found on
+        std::vector<int> at(chans.size(), -1);
+        ChannelSet need, cleaned;
+        auto take = [&](int c) {
+            if (c >= 0 && at[c] < 0) at[c] = (int)need.size(), need.push_back(chans[c]);
+        };
+        for (const Group& g : groups)
+            for (int c : g.ch) take(c);
+        cleaned = need;
+        for (const Group& g : groups)
+            for (int c : g.guide) take(c);
+        for (Group& g : groups) {
+            std::copy(g.guide, g.guide + 3, g.guideId);
+            for (int& c : g.ch) c = c < 0 ? c : at[c];
+            for (int& c : g.guide) c = c < 0 ? c : at[c];
+        }
+        std::map<uint64_t, std::shared_ptr<const Image>> used;
         auto whole = [&](double fr) {
-            auto img = std::make_shared<Image>(D, chans);
-            img->copyFrom(*e.renderRegion(input(0), fr, D));
+            uint64_t key = e.hash(input(0), fr);
+            for (int v : {D.x1, D.y1, D.x2, D.y2}) key = hashCombine(key, (uint32_t)v);
+            for (auto& c : need) key = hashString(c, key);
+            std::shared_ptr<const Image> img;
+            {
+                std::lock_guard<std::mutex> l(framesM_);
+                if (auto it = frames_.find(key); it != frames_.end()) img = it->second;
+            }
+            if (!img) img = e.renderRegion(input(0), fr, D, need);
+            used[key] = img;
             return img;
         };
         auto cur = whole(f);
-        auto out = std::make_shared<Image>(*cur);
-        const std::vector<Group> groups = groupsOf(chans);
-        if (groups.empty()) return out;  // nothing to clean
-        // the frames around this one, with every channel (each group is cleaned from the same ones)
+        auto out = std::make_shared<Image>(D, cleaned);
+        out->copyFrom(*cur);
+        // the frames around this one (each group is cleaned from the same ones)
         std::map<double, std::shared_ptr<const Image>> frames{{f, cur}};
         auto frameAt = [&](double fr) {
             auto& img = frames[fr];
@@ -356,26 +402,29 @@ private:
             return img;
         };
         const bool showNoise = params.str("output", "denoised") == "noise";
-        const int nc = out->nch();
+        const int nc = out->nch(), cc = cur->nch();  // (cleaned channels come first in both)
         for (const Group& g : groups) {
             if (e.cancelled()) throw RenderCancelled();
             auto res = g.main || !flat(*cur, g) ? clean(a, D, g, frameAt) : nullptr;  // (an even layer has nothing to clean)
             for (int k = 0; k < 3; ++k) {
                 if (g.ch[k] < 0 || (k > 0 && g.ch[k] == g.ch[0])) continue;
                 for (size_t q = 0; q < (size_t)W * H; ++q) {
-                    const float s = cur->data[q * nc + g.ch[k]];
+                    const float s = cur->data[q * cc + g.ch[k]];
                     if (!std::isfinite(s)) continue;  // (a depth's endless background)
                     out->data[q * nc + g.ch[k]] = res ? res->data[q * 3 + k] : showNoise ? 0.0f : s;
                 }
             }
         }
+        std::lock_guard<std::mutex> l(framesM_);
+        frames_ = std::move(used);
         return out;
     }
 
     // What is cleaned together: a layer's red, green and blue as one colour picture, any other channel on its own.
     struct Group {
-        int ch[3] = {-1, -1, -1};     // in the input's channels (a single one: all three the same)
+        int ch[3] = {-1, -1, -1};     // in the frames' channels (a single one: all three the same)
         int guide[3] = {-1, -1, -1};  // the picture the motion is found on
+        int guideId[3] = {-1, -1, -1};  // ... as numbered in the input, whatever else is cleaned
         bool main = false;            // the main R, G, B
         bool byMain = false;          // ... are the guide
     };
@@ -500,7 +549,7 @@ private:
                 o.cancelled = [&e] { return e.cancelled(); };
                 uint64_t fk = hashCombine(hashCombine(e.hash(input(0), f), e.hash(input(0), nf)), (uint64_t)(o.detail * 1e6));
                 fk = hashCombine(fk, ((uint64_t)(uint32_t)D.x2 << 32) ^ (uint32_t)D.y2);
-                if (!g.byMain) fk = hashCombine(fk, ((uint64_t)(uint32_t)g.guide[0] << 32) ^ (uint64_t)(g.guide[1] * 1024 + g.guide[2]));
+                if (!g.byMain) fk = hashCombine(fk, ((uint64_t)(uint32_t)g.guideId[0] << 32) ^ (uint64_t)(g.guideId[1] * 1024 + g.guideId[2]));
                 fl = flows_.get(fk, [&] {
                     Plane ln = luminance(ownGuide ? *nb : *picture(*frameAt(nf), g.guide), wts);
                     return std::make_shared<Flow>(estimateFlow(*lc, ln, o));
@@ -942,9 +991,7 @@ public:
         auto res = results_.get(key, [&] {
             ChannelSet chans = channels(e, f);
             auto img = [&](Node* n, double fr) {
-                auto im = std::make_shared<Image>(D, chans);
-                if (n) im->copyFrom(*e.renderRegion(n, fr, D));
-                return im;
+                return n ? e.renderRegion(n, fr, D, chans) : std::make_shared<const Image>(D, chans);
             };
             auto ia = img(input(0), sf.first), ib = img(input(1), sf.second);
             auto o = std::make_shared<Image>(D, chans);

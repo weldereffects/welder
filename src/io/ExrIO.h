@@ -32,7 +32,9 @@ struct ExrFile {
 // Deep parts (scanline or tiled) are flattened as they are read: each pixel's samples composited
 // front to back by depth into ordinary channels, with the nearest sample's depth as depth.Z.
 // Throws RenderError on failure.
-ExrFile readExr(const std::string& path);
+// `only`: just the layers these channels are in, where the file lets them be read apart (saves most of
+// the time and memory of a file with many layers).
+ExrFile readExr(const std::string& path, const ChannelSet& only = {});
 
 // What readExr would give, from the headers alone (no pixels read): the format, the bounds and
 // the channels. For questions such as a Read's format, which must not decode a whole frame.

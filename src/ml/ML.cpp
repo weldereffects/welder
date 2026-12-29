@@ -48,6 +48,7 @@ namespace {
 
 std::mutex gM;
 std::string gHome, gAppDir;
+std::string gPreferredHome;  // Preferences > ML models
 
 fs::path P(const std::string& s) { return fsPath(s); }
 std::string S(const fs::path& p) { return pathString(p); }
@@ -260,6 +261,20 @@ std::string home() {
     std::lock_guard<std::mutex> l(gM);
     if (!gHome.empty()) return gHome;
     if (const char* e = std::getenv("STRATA_ML_HOME"); e && *e) return e;
+    return gPreferredHome.empty() ? defaultHome() : gPreferredHome;
+}
+
+bool homeFromEnv() {
+    const char* e = std::getenv("STRATA_ML_HOME");
+    return e && *e;
+}
+
+void setPreferredHome(const std::string& dir) {
+    std::lock_guard<std::mutex> l(gM);
+    gPreferredHome = dir;
+}
+
+std::string defaultHome() {
 #ifdef _WIN32
     const char* la = std::getenv("LOCALAPPDATA");
     std::string base = la && *la ? la : (std::string(std::getenv("USERPROFILE") ? std::getenv("USERPROFILE") : "C:") + "\\AppData\\Local");
@@ -1742,7 +1757,7 @@ static void registerClient() {
     std::ofstream f(P(home()) / "clients" / std::to_string(selfPid()));
 }
 
-void releaseWorker() {
+void releaseWorker(bool wait) {
     if (!gClientRegistered) return;  // this Welder never used the worker: leave it be
     gClientRegistered = false;
     const fs::path dir = P(home()) / "clients";
@@ -1763,6 +1778,7 @@ void releaseWorker() {
     const WorkerInfo w = workerInfo();
     if (!w.online || !w.startedByWelder) return;  // (one started by hand, e.g. on another machine, keeps running)
     stopWorker(true);
+    if (!wait) return;
     // a job holds the GPU until it ends: give it a few seconds to stop at its next check, then end the
     // process, so nothing keeps working on the GPU after Welder has closed (#152)
     for (int i = 0; i < 40 && workerInfo().online; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -2305,6 +2321,43 @@ std::optional<ModelFile> findIn(const std::vector<ModelFile>& v, const std::stri
 }
 
 }  // namespace
+
+bool changeHome(const std::string& dirIn, std::string* err) {
+    auto fail = [&](const std::string& why) {
+        if (err) *err = why;
+        return false;
+    };
+    if (homeFromEnv()) return fail("WELDER_ML_HOME is set, so it decides");
+    if (moveState().running) return fail("models are being moved: wait until that's done");
+    if (setupState().running) return fail("ML setup is running: wait until it's done");
+    const std::string from = home(), dir = cleanFolder(dirIn), to = dir.empty() ? defaultHome() : dir;
+    std::error_code ec;
+    if (!P(to).is_absolute()) return fail("the ML folder needs its whole path: " + to);
+    fs::create_directories(P(to), ec);
+    if (ec) return fail("can't use " + to + ": " + ec.message());
+    if (!writeFileAtomic(S(P(to) / "write-test.tmp"), "")) return fail("can't write in " + to);
+    fs::remove(P(to) / "write-test.tmp", ec);
+    if (sameFolder(P(from), P(to))) {
+        setPreferredHome(dir);
+        return true;
+    }
+    releaseWorker(false);  // (it reads "stop" in the home it was started for)
+    // the old home's own models folder, when it has models in it and is the one in use
+    bool models = false;
+    for (auto& e : fs::directory_iterator(P(from) / "models", ec))
+        if (std::error_code e2; e.is_directory(e2)) models = true;
+    for (const char* f : {"model_paths.json", "imagegen_dirs.json", "hf_token", "offline"})
+        if (!fs::exists(P(to) / f, ec) && fs::exists(P(from) / f, ec)) fs::copy_file(P(from) / f, P(to) / f, ec);
+    setPreferredHome(dir);
+    if (models) {
+        ModelPaths p = modelPaths();
+        const std::string old = S(P(from) / "models");
+        if (std::find(p.search.begin(), p.search.end(), old) == p.search.end()) p.search.push_back(old);
+        setModelPaths(p);
+    } else
+        setModelPaths(modelPaths());  // (forgets what was found where, and tells the worker)
+    return true;
+}
 
 ImageGenDirs imageGenDirsSet() {
     json j = readJson(S(P(home()) / "imagegen_dirs.json"));

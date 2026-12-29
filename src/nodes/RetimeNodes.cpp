@@ -103,13 +103,11 @@ private:
         ChannelSet sel = parseChannels(params, "channels", "all", chans);
         for (int i = 0; i < (int)chans.size(); ++i) (channelIndex(sel, chans[i]) >= 0 ? retimed : held).push_back(i);
 
-        std::map<int, std::shared_ptr<Image>> imgs;
+        std::map<int, ImagePtr> imgs;
         auto fetch = [&](int fr) {
             auto it = imgs.find(fr);
             if (it != imgs.end()) return it->second;
-            auto src = e.renderRegion(input(0), fr, D);
-            auto img = std::make_shared<Image>(D, chans);
-            img->copyFrom(*src);
+            ImagePtr img = e.renderRegion(input(0), fr, D, chans);
             imgs[fr] = img;
             return img;
         };

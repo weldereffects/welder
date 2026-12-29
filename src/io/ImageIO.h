@@ -22,6 +22,7 @@ using ColorFn = std::function<void(float* rgb, long n, int stride)>;
 struct ReadOptions {
     bool raw = false;  // skip sRGB -> linear for 8-bit formats
     ColorFn decode;    // set: used instead of the sRGB decode (on straight, un-premultiplied values)
+    ChannelSet only;   // EXR: just the layers these channels are in (empty: all of them)
 };
 
 struct WriteOptions {

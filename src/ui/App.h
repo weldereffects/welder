@@ -338,6 +338,9 @@ public:
     std::string settingsPath;  // settings.json in the config folder
     // The cache folder (Preferences; "" = the default): the disk cache, Blender, ML jobs, temporary files.
     std::string cacheDirSetting;
+    std::string mlHomeSetting;               // Preferences > ML models: the ML folder ("" = the default; WELDER_ML_HOME wins)
+    bool setMlHome(const std::string& dir);  // false: it can't be used (said in a message)
+    void setHideAI(bool hide);               // Preferences > Node Graph > Hide AI tools (Schema aiHidden())
     void setCacheDir(const std::string& dir);
     void loadSettings();
     void saveSettings();

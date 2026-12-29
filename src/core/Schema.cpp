@@ -3,6 +3,7 @@
 #include "nodes/NoiseLib.h"
 #include "Studio.h"
 
+#include <atomic>
 #include <algorithm>
 #include <map>
 
@@ -2942,7 +2943,11 @@ static std::vector<NodeDef> withCommonKnobs(std::vector<NodeDef> defs) {
             return std::any_of(d.knobs.begin(), d.knobs.end(), [&](const KnobDef& k) { return k.name == n; });
         };
         if ((f & kMaskedChannels) && !has("channels"))
-            d.knobs.insert(d.knobs.begin(), Tip(Ch("channels", "channels", "all"), "The channels this node changes; pick a layer to work on that layer. The rest passes through"));
+            d.knobs.insert(d.knobs.begin(),
+                           (f & kMaskedEachLayer)
+                               ? Tip(Ch("channels", "channels", "rgba"), "The picture this node works on; pick a layer to work on that layer. The rest passes through.\n"
+                                                                         "all: the picture and every layer with a red, green and blue, each on its own")
+                               : Tip(Ch("channels", "channels", "all"), "The channels this node changes; pick a layer to work on that layer. The rest passes through"));
         // (these read a mask, but had no way to say which channel of it)
         static const std::vector<std::string> unnamed = {"Defocus", "DepthDefocus", "GradientMap", "HueShift", "Glow", "ExpoGlow", "SplineWarp"};
         if (std::find(unnamed.begin(), unnamed.end(), d.type) != unnamed.end())
@@ -3020,9 +3025,19 @@ std::vector<std::string> suggestedNodes(const std::string& type, int input, cons
     return {"Read", "Grade", "ColorCorrect", "Transform", "Blur", "Merge", "Shuffle"};
 }
 
+static std::atomic<bool> gHideAI{false};
+void hideAITools(bool hide) { gHideAI = hide; }
+bool aiHidden() { return gHideAI; }
+bool usesAI(const std::string& type) { return type == "RIFE" || categoryOf(type) == "AI"; }
+
 const std::vector<std::string>& categories() {
     static std::vector<std::string> c = {"Image", "Draw", "Time", "Channel", "Color", "Filter", "Keyer", "Merge", "Transform", "Stylize", "MoGraph", "3D", "Deep", "Value", "AI", "Other", "OFX"};
-    return c;
+    static const std::vector<std::string> noAI = [] {
+        std::vector<std::string> r = c;
+        r.erase(std::remove(r.begin(), r.end(), "AI"), r.end());
+        return r;
+    }();
+    return aiHidden() ? noAI : c;
 }
 
 std::string categoryOf(const std::string& type) {
@@ -3102,7 +3117,7 @@ std::vector<MenuSection> menuSections(const std::string& category) {
         if (category != sd.category) continue;
         MenuSection m{sd.title, {}};
         for (const char* t : sd.types)
-            if (auto* d = nodeDef(t); d && d->category == category) {  // (a node since removed or moved is skipped)
+            if (auto* d = nodeDef(t); d && d->category == category && nodeOffered(t)) {  // (a node since removed or moved is skipped)
                 m.types.push_back(t);
                 listed.push_back(t);
             }
@@ -3110,7 +3125,7 @@ std::vector<MenuSection> menuSections(const std::string& category) {
     }
     MenuSection rest{out.empty() ? "" : "More", {}};
     for (auto& d : nodeDefs())
-        if (d.category == category && std::find(listed.begin(), listed.end(), d.type) == listed.end())
+        if (d.category == category && nodeOffered(d.type) && std::find(listed.begin(), listed.end(), d.type) == listed.end())
             rest.types.push_back(d.type);
     if (!rest.types.empty()) out.push_back(std::move(rest));
     return out;

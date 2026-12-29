@@ -420,7 +420,10 @@ int main(int argc, char** argv) {
             started += p.value("channels", "") == "rgba";
         }
         CHECK(started > 60);
-        for (const char* t : {"Blur", "EdgeKey", "ScreenKeyer", "Keyer", "PlateExtend"}) CHECK(newNodeParams(t).value("channels", "") == "rgba");
+        CHECK(newNodeParams("Blur").value("channels", "") == "rgba");
+        for (const char* t : {"EdgeKey", "ScreenKeyer", "Keyer", "PlateExtend"})  // (theirs by default, so nothing to write: "all" is every layer)
+            for (auto& k : strata::ui::nodeDef(t)->knobs)
+                if (k.name == "channels") CHECK(newNodeParams(t).value("channels", k.def.get<std::string>()) == "rgba");
         for (const char* t : {"Write", "NaNKiller", "CameraShake", "Retime", "FlowRetime", "STMap", "Grade"}) CHECK(!newNodeParams(t).contains("channels"));
         CHECK(newNodeParams("EdgeKey")["hdr"] == true && newNodeParams("EdgeKey")["hdr_above"] == 1);
         // on a picture with nothing but rgba it's what "all" gives, bbox included; on one with layers they stay as they were
@@ -573,6 +576,161 @@ int main(int argc, char** argv) {
         }
         CHECK(std::isinf(px(all, 30, 0, "depth.Z")));
         CHECK(std::isfinite(px(all, 30, 1, "depth.Z")));
+    });
+
+    test("Denoise over several frames gives the same with other layers in the stream (#245)", [] {
+        // the frames move, so the motion and the frames kept from one render to the next count
+        const int W = 160, H = 96;
+        auto dir = std::filesystem::temp_directory_path() / "welder_tests" / "denoise_frames";
+        std::filesystem::create_directories(dir);
+        Format fmt;
+        fmt.width = W, fmt.height = H;
+        ExrWriteOptions o;
+        o.type = ExrPixelType::Float;
+        std::mt19937 rng(7);
+        std::normal_distribution<float> nd(0, 0.03f);
+        const ChannelSet rgb = {"R", "G", "B", "A"}, many = {"R", "G", "B", "A", "aov.red", "aov.green", "aov.blue", "depth.Z"};
+        for (int f = 1; f <= 7; ++f) {
+            Image a(Box(0, 0, W, H), rgb), b(Box(0, 0, W, H), many);
+            for (int y = 0; y < H; ++y)
+                for (int x = 0; x < W; ++x) {
+                    for (int c = 0; c < 4; ++c)
+                        a.px(x, y)[c] = b.px(x, y)[c] = c == 3 ? 1.0f : 0.4f + 0.2f * std::sin((x + 2 * f) * 0.2f) * std::cos(y * 0.15f) + nd(rng);
+                    for (int c = 4; c < 8; ++c) b.px(x, y)[c] = 0.1f * c + nd(rng);
+                }
+            const std::string n = std::to_string(f) + ".exr";
+            writeExr((dir / ("a." + n)).string(), a, fmt, o);
+            writeExr((dir / ("b." + n)).string(), b, fmt, o);
+        }
+        auto nodes = json{{{"name", "Ra"}, {"type", "Read"}, {"params", {{"file", (dir / "a.#.exr").string()}}}},
+                          {{"name", "Rb"}, {"type", "Read"}, {"params", {{"file", (dir / "b.#.exr").string()}}}},
+                          {{"name", "Gb"}, {"type", "Grade"}, {"inputs", {"Rb"}}, {"params", {{"channels", "aov"}, {"multiply", 1.5}}}},
+                          {{"name", "Da"}, {"type", "Denoise"}, {"inputs", {"Ra"}}},
+                          {{"name", "Db"}, {"type", "Denoise"}, {"inputs", {"Rb"}}},
+                          {{"name", "Dg"}, {"type", "Denoise"}, {"inputs", {"Gb"}}},
+                          {{"name", "All"}, {"type", "Denoise"}, {"inputs", {"Rb"}}, {"params", {{"channels", "all"}}}}};
+        auto c = comp(nodes, W, H), fresh = comp(nodes, W, H);
+        Engine one;  // (kept: frame 5 uses frames that 4 has read)
+        for (int f : {4, 5, 2}) {
+            const Box box(0, 0, W, H);
+            ImagePtr a = one.renderRegion(c->find("Da"), f, box), b = one.renderRegion(c->find("Db"), f, box),
+                     g = one.renderRegion(c->find("Dg"), f, box), all = one.renderRegion(c->find("All"), f, box),
+                     src = render(*fresh, "Rb", f), again = render(*fresh, "All", f);
+            double off = 0, passed = 0, cleaned = 0, kept = 0;
+            for (int y = 0; y < H; ++y)
+                for (int x = 0; x < W; ++x) {
+                    for (const char* k : {"R", "G", "B", "A"}) {
+                        off = std::max<double>(off, std::fabs(px(a, x, y, k) - px(b, x, y, k)));
+                        off = std::max<double>(off, std::fabs(px(a, x, y, k) - px(g, x, y, k)));
+                        off = std::max<double>(off, std::fabs(px(a, x, y, k) - px(all, x, y, k)));
+                    }
+                    for (const char* k : {"aov.red", "depth.Z"}) {
+                        passed = std::max<double>(passed, std::fabs(px(b, x, y, k) - px(src, x, y, k)));
+                        cleaned = std::max<double>(cleaned, std::fabs(px(all, x, y, k) - px(src, x, y, k)));
+                    }
+                }
+            for (size_t i = 0; i < all->data.size(); ++i) kept = std::max<double>(kept, std::fabs(all->data[i] - again->data[i]));
+            CHECK(off == 0);
+            CHECK(passed == 0);
+            CHECK(cleaned > 0.01);
+            CHECK(kept == 0);
+        }
+        // a few channels of a region are the region's own
+        Engine e;
+        ImagePtr some = e.renderRegion(c->find("Rb"), 3, Box(-4, 10, 90, 70), {"aov.green", "R", "none"}), whole = e.renderRegion(c->find("Rb"), 3, Box(-4, 10, 90, 70));
+        CHECK(some->channels == (ChannelSet{"aov.green", "R", "none"}));
+        for (int x = -4; x < 90; x += 3) CHECK(px(some, x, 30, "aov.green") == px(whole, x, 30, "aov.green") && px(some, x, 30, "R") == px(whole, x, 30, "R") && px(some, x, 30, "none") == 0);
+    });
+
+    test("Keyers on all channels key each layer's own picture (#245)", [] {
+        // the plate as the main picture, in a layer with its own alpha, and in one with an extra channel but no alpha
+        const json base = {{"screen_color", {0.1, 0.6, 0.15, 1}}};
+        for (const char* type : {"ScreenKeyer", "HueKeyer", "ChromaKeyer", "EdgeKey", "Despill", "ScreenClean"}) {
+            auto node = [&](const char* name, const char* channels) {
+                json p = base;
+                if (channels) p["channels"] = channels;
+                return json{{"name", name}, {"type", type}, {"inputs", {"In"}}, {"params", p}};
+            };
+            auto c = comp({{{"name", "FG"}, {"type", "HairScreen"}},
+                           {{"name", "Dim"}, {"type", "Grade"}, {"inputs", {"FG"}}, {"params", {{"multiply", 0.8}}}},
+                           {{"name", "In"}, {"type", "Shuffle"}, {"inputs", {"FG", "Dim"}},
+                            {"params", {{"mapping", {{"one.red", "in2:R"}, {"one.green", "in2:G"}, {"one.blue", "in2:B"}, {"one.alpha", "in2:A"},
+                                                     {"two.red", "R"}, {"two.green", "G"}, {"two.blue", "B"}, {"two.mask1", "white"}}}}}},
+                           node("Main", nullptr), node("Rgba", "rgba"), node("One", "one"), node("Two", "two"), node("All", "all")}, 320, 240);
+            ImagePtr in = render(*c, "In"), m = render(*c, "Main"), rgba = render(*c, "Rgba"), one = render(*c, "One"), two = render(*c, "Two"), all = render(*c, "All");
+            double off = 0, keyed = 0;
+            for (int y = 50; y < 170; y += 5)
+                for (int x = 0; x < 320; ++x) {
+                    auto diff = [&](const ImagePtr& a, const ImagePtr& b, std::initializer_list<const char*> ks) {
+                        double w = 0;
+                        for (const char* k : ks) w = std::max<double>(w, std::fabs(px(a, x, y, k) - px(b, x, y, k)));
+                        return w;
+                    };
+                    off = std::max(off, diff(all, m, {"R", "G", "B", "A"}));  // the main alpha has the main picture's matte
+                    off = std::max(off, diff(rgba, m, {"R", "G", "B", "A", "one.green", "two.green"}));
+                    off = std::max(off, diff(all, one, {"one.red", "one.green", "one.blue", "one.alpha"}));
+                    off = std::max(off, diff(all, two, {"two.red", "two.green", "two.blue", "two.mask1"}));
+                    off = std::max(off, diff(all, in, {"two.mask1"}));
+                    keyed = std::max(keyed, diff(all, in, {"one.red", "one.green", "one.alpha"}));
+                }
+            if (off > 1e-5 || keyed < 0.01) std::printf("  %s: off by %g, changed %g\n", type, off, keyed);
+            CHECK(off <= 1e-5);
+            CHECK(keyed >= 0.01);
+        }
+    });
+
+    test("The ML folder: picked in Preferences, WELDER_ML_HOME over it (#245)", [&tmp] {
+        namespace fs = std::filesystem;
+        const char* was = std::getenv("STRATA_ML_HOME");
+        const std::string keep = was ? was : "";
+        auto env = [](const std::string& v) {
+#ifdef _WIN32
+            _putenv_s("STRATA_ML_HOME", v.c_str());
+#else
+            v.empty() ? unsetenv("STRATA_ML_HOME") : setenv("STRATA_ML_HOME", v.c_str(), 1);
+#endif
+        };
+        auto same = [](const std::string& a, const fs::path& b) { return ml::fsPath(a).lexically_normal() == b.lexically_normal(); };
+        const fs::path a = tmp / "mlhome_a", b = tmp / "mlhome_b", c = tmp / "mlhome_c";
+        for (auto& d : {a, b, c}) fs::remove_all(d);
+        fs::create_directories(a / "models" / "dwpose");
+        env("");
+        ml::setHome("");
+        ml::setPreferredHome(a.string());
+        CHECK(!ml::homeFromEnv() && same(ml::home(), a));
+        ml::setHfToken("hf_test");
+        std::string err;
+        CHECK(ml::changeHome(b.string(), &err));
+        if (!err.empty()) std::printf("  %s\n", err.c_str());
+        CHECK(same(ml::home(), b) && ml::hfToken() == "hf_test");
+        const auto search = ml::modelPaths().search;  // the old folder's models are still found
+        CHECK(std::any_of(search.begin(), search.end(), [&](auto& s) { return same(s, a / "models"); }));
+        CHECK(!ml::changeHome("not/a/whole/path", &err) && !err.empty() && same(ml::home(), b));
+        env(c.string());
+        CHECK(ml::homeFromEnv() && same(ml::home(), c));
+        CHECK(!ml::changeHome(a.string(), &err));
+        env("");
+        CHECK(same(ml::home(), b));
+        ml::setPreferredHome("");
+        CHECK(ml::home() == ml::defaultHome());
+        env(keep);
+    });
+
+    test("Hide AI tools takes the AI nodes out of the menus and the suggestions (#245)", [] {
+        using namespace strata::ui;
+        auto offeredAI = [] {
+            int n = 0;
+            for (auto& c : categories()) n += c == "AI";
+            for (auto& d : nodeDefs()) n += usesAI(d.type) && nodeOffered(d.type);
+            return n;
+        };
+        CHECK(!aiHidden() && offeredAI() > 5);
+        CHECK(usesAI("ImageGen") && usesAI("CorridorKey") && !usesAI("Blur") && !usesAI("Tracker"));
+        hideAITools(true);
+        CHECK(aiHidden() && offeredAI() == 0 && nodeOffered("Blur"));
+        CHECK(nodeDef("ImageGen") != nullptr);  // a comp that has one still knows it
+        hideAITools(false);
+        CHECK(offeredAI() > 5);
     });
 
     test("What a dropped wire suggests: nodes that exist and fit (#245)", [] {

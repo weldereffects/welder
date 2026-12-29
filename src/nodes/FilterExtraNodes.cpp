@@ -201,9 +201,7 @@ public:
         auto F = flows_.get(key, [&] {
             const float wts[3] = {0.3f, 0.6f, 0.1f};
             auto lum = [&](double fr) {
-                Image t(D, rgbaChannels());
-                t.copyFrom(*e.renderRegion(input(0), fr, D));
-                return retime::luminance(t, wts);
+                return retime::luminance(*e.renderRegion(input(0), fr, D, rgbaChannels()), wts);
             };
             retime::FlowOptions fo;
             fo.detail = params.num("vector_detail", f, 0.3);

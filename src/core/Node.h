@@ -56,6 +56,7 @@ inline Format scaledFormat(Format f, double s) {
 struct FetchView {
     virtual ~FetchView() = default;
     virtual ImagePtr see(Node* in, ImagePtr img) const = 0;
+    virtual uint64_t id() const = 0;  // which view: goes into the key of anything a node keeps of its input
 };
 
 struct RenderArgs {
@@ -65,6 +66,7 @@ struct RenderArgs {
     const FetchView* view = nullptr;
     // What fetch would give for a picture the node got from the engine itself (renderRegion).
     ImagePtr seen(Node* in, ImagePtr img) const { return view ? view->see(in, std::move(img)) : img; }
+    uint64_t viewId() const { return view ? view->id() : 0; }
 
     // Pull `box` of `input` at `frame` (defaults to this frame).
     ImagePtr fetch(Node* input, const Box& box) const;
@@ -111,6 +113,10 @@ public:
     virtual void paramsChanged() {}
     // Drop images the node keeps for itself between renders (Clear Buffers / F12).
     virtual void clearCaches() {}
+    // The node's whole picture at `frame`, when it has it in memory anyway (a Read's decoded file): a node
+    // that wants a few channels of it takes them from there, not by way of tiles of every channel. It has
+    // the channels in `only` the node has, and maybe more.
+    virtual ImagePtr heldFrame(Engine&, double /*frame*/, const ChannelSet& /*only*/) { return nullptr; }
 
     // A stand-in for a node type this build doesn't know (it passes input 0 through).
     virtual bool isPlaceholder() const { return false; }

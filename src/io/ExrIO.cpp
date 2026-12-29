@@ -2,6 +2,7 @@
 #include "../core/Parallel.h"
 #include "ExrIO.h"
 
+#include <set>
 #include <fstream>
 #include <filesystem>
 #include <Iex.h>
@@ -395,12 +396,22 @@ Layout layoutOf(Imf::MultiPartInputFile& in, const std::string& path) {
 }
 }  // namespace
 
-ExrFile readExr(const std::string& path) {
+ExrFile readExr(const std::string& path, const ChannelSet& only) {
     initThreads();
     try {
         MemoryStream stream(path, slurp(path));
         Imf::MultiPartInputFile in(stream, Imf::globalThreadCount());
         Layout L = layoutOf(in, path);
+        if (!only.empty() && L.added() == 0 && L.deepParts.empty()) {
+            // whole layers: a colour conversion needs all of a layer's red, green and blue
+            std::set<std::string> want;
+            for (auto& c : only) want.insert(layers::layerOf(c));
+            std::vector<int> order;
+            ChannelSet cs;
+            for (size_t k = 0; k < L.order.size(); ++k)
+                if (want.count(layers::layerOf(L.finalCs[k]))) order.push_back(L.order[k]), cs.push_back(L.finalCs[k]);
+            if (!cs.empty()) L.order = std::move(order), L.finalCs = std::move(cs);
+        }
         const int nparts = in.parts();
         ExrFile out = L.out;
         auto& srcs = L.srcs;

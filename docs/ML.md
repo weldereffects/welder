@@ -110,8 +110,11 @@ models...** in a node's ML section opens it):
   folder, and the Welder folder's `models\checkpoints` and `models\loras`.
 
 The choice is saved in `<ml home>\model_paths.json`, so every Welder that shares the
-ML home uses it. The Python environments and small caches stay in the ML home
-(`WELDER_ML_HOME` moves that).
+ML home uses it. The Python environments and small caches stay in the ML home,
+which is **ML folder** at the top of the same page. Pick another folder there and
+run **Set up ML** in it (or copy the old folder over first); the models folder, the
+Hugging Face token and offline mode come along. `WELDER_ML_HOME` does the same for a
+whole machine, and wins: while it's set, the page shows its folder and can't change it.
 
 ### Installing models by hand
 
@@ -145,6 +148,33 @@ the other folders listed in Preferences, then any folders in `WELDER_ML_MODELS`
 (separated by `;`). When you update Welder, unzip the new version over the old
 folder so `models\` stays put, or keep the models in a models folder outside it.
 
+A few of TrackMask's edge refiners (ViTMatte, MEMatte) say **by hand** instead of
+**Download**: the terms their weights may be used under aren't clear, so Welder doesn't
+fetch them itself. **page** opens where they are published. They're optional.
+
+### Rendering AI nodes on other machines
+
+An AI node renders the result of the last job it ran; rendering a comp (the
+`welder render` command, a farm) never starts a job. The results are in the cache
+folder, under `ml-jobs`, and a saved comp remembers which one each node uses. For
+other machines to find them:
+
+1. Set the environment variable `WELDER_CACHE_DIR` to the same shared folder on the
+   workstation and on every render machine. (The command line doesn't read the cache
+   folder set in Preferences.)
+2. Run the AI nodes on the workstation, then save the comp.
+3. Render as usual: `welder render shot.weld -f 1-100`.
+
+CorridorKey can save its key to a **key folder** instead, and TrackMask can bake to a
+folder: those need no shared cache. Or put a Write after the AI node and read its
+files back in.
+
+### Hiding the AI tools
+
+**Preferences > Node Graph > Hide AI tools** takes the AI nodes and RIFE out of the
+menus, the toolbar, the node search and the suggestions, turns off their Run buttons
+and stops the MCP server. Comps that already have such nodes open and render as before.
+
 ### Machines without internet access
 
 Welder's AI nodes run without a network connection once the Python
@@ -157,7 +187,8 @@ access, then copy what it made to the others:
    tokenizer for single-file FLUX checkpoints). Those land in the ML home too.
 2. Copy the ML home (`%LOCALAPPDATA%\Welder\ml`, or the folder set with
    `WELDER_ML_HOME`) to each offline machine, to the same place or another
-   (set `WELDER_ML_HOME` there). Welder points the copied environments at the
+   (pick it as the **ML folder** in Preferences > ML models, or set
+   `WELDER_ML_HOME` there). Welder points the copied environments at the
    copy's own Python when it starts. The job cache isn't in the ML home, so it
    isn't copied. Leave out `hf_token` if you don't want your Hugging Face token
    on the other machines.
@@ -277,7 +308,8 @@ start the worker yourself, for example on another machine sharing the folder:
 <ml home>\venv\Scripts\python.exe <strata>\bin\ml\strata_ml_worker.py --home <ml home>
 ```
 
-Set `WELDER_ML_HOME` to use another folder. `WELDER_ML_PYTHON` and
+Set `WELDER_ML_HOME` to use another folder, whatever **ML folder** in Preferences
+says. `WELDER_ML_PYTHON` and
 `WELDER_ML_SPLAT_PYTHON` point Welder at other Python environments.
 `WELDER_ML_MODELS` adds folders with models. `WELDER_ML_OFFLINE=1` turns on
 offline mode and `WELDER_ML_VRAM_GB` limits the GPU memory the worker uses. A

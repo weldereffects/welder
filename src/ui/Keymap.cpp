@@ -496,7 +496,7 @@ bool exportSettings(App& app, const std::string& path, std::string* err) {
             // this machine's own: not carried to another one
             // (and the MCP server stays off unless turned on here: a settings file from someone else never opens a port)
             for (const char* k : {"recent_files", "cache_dir", "python_interpreter", "update_last_check", "update_skip", "update_found",
-                                  "use_gpu", "mcp_enabled", "mcp_port", "mcp_allow_remote", "disk_cache_gb", "playback_cache_gb"})
+                                  "ml_home", "use_gpu", "mcp_enabled", "mcp_port", "mcp_allow_remote", "disk_cache_gb", "playback_cache_gb"})
                 s.erase(k);
             out["settings"] = s;
         }
@@ -539,7 +539,7 @@ bool importSettings(App& app, const std::string& path, std::string* err) {
         } catch (...) {
         }
         for (auto& [k, v] : j["settings"].items())
-            if (k.rfind("mcp_", 0) != 0 && k != "cache_dir" && k != "python_interpreter" && k != "recent_files") s[k] = v;
+            if (k.rfind("mcp_", 0) != 0 && k != "cache_dir" && k != "ml_home" && k != "python_interpreter" && k != "recent_files") s[k] = v;
         std::error_code ec;
         fs::create_directories(cfg, ec);
         if (!writeFileAtomic((cfg / "settings.json").string(), s.dump(2), err)) return false;
@@ -794,6 +794,7 @@ void drawShortcutsEditor(App& app, UiState& ui) {
     bool open = false;
     const ImVec4 warn(1.0f, 0.62f, 0.25f, 1);
     for (auto& sc : shortcuts()) {
+        if (aiHidden() && !std::strcmp(sc.context, "AITracker")) continue;
         const bool action = sc.id && keymap::known(sc.id);
         const std::string keysNow = action ? keymap::keysText(keymap::keys(sc.id)) : std::string(sc.keys);
         if (gK.onlyChanged && (!action || keymap::isDefault(sc.id))) continue;

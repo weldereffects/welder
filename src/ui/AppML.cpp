@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <thread>
 
+#include "core/Schema.h"
 #include "App.h"
 #include "color/Color.h"
 #include "gpu/Gpu.h"
@@ -42,6 +43,10 @@ MLExportStatus App::mlExportStatus() {
 }
 
 void App::startMLJob(const std::string& name, const std::string& slot) {
+    if (aiHidden()) {
+        message(kAIHiddenNote);
+        return;
+    }
     if (mlExportStatus().running) {
         message("another ML job is still being written");
         return;
