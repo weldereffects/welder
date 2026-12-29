@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <set>
 
+#include "LayerMenu.h"
 #include "PanelKit.h"
 #include "Panels.h"
 #include "nodes/LayerRoute.h"
@@ -33,11 +34,16 @@ std::string sourceText(const std::string& s) {
 }
 
 // What a row reads: "2: diffuse" when it's all one layer, else "mixed".
-std::string rowText(const Layer& l) {
+std::string rowText(const Layer& l, const std::vector<Input>& ins) {
+    auto name = [&](const layerroute::Source& s) {  // (short: the row is narrow)
+        for (auto& in : ins)
+            if (in.index == s.input) return layers::label(shuffle::layerOf(s.channel), layers::layersIn(in.channels));
+        return shuffle::layerOf(s.channel);
+    };
     std::string r;
     for (auto& [c, s] : l.channels) {
         const layerroute::Source src = layerroute::parseSource(s);
-        const std::string t = src.input < 0 ? sourceText(s) : std::to_string(src.input + 1) + ": " + shuffle::layerOf(src.channel);
+        const std::string t = src.input < 0 ? sourceText(s) : std::to_string(src.input + 1) + ": " + name(src);
         if (!r.empty() && t != r) return "mixed";
         r = t;
     }
@@ -119,16 +125,15 @@ void drawLayerRouterPanel(App& app, Node* n) {
         ImGui::TextDisabled("from");
         ImGui::SameLine(0, gap);
         ImGui::SetNextItemWidth(std::max(60.0f, rest * 0.55f));
-        if (kit::beginComboFlat("##from", rowText(l).c_str(), ImGuiComboFlags_HeightLarge)) {
+        if (kit::beginComboFlat("##from", rowText(l, ins).c_str(), ImGuiComboFlags_HeightLargest)) {
             for (auto& in : ins) {
                 ImGui::PushID(in.index);
                 ImGui::SeparatorText(inputText(in).c_str());
-                for (auto& src : layerroute::layersIn(in.channels))
-                    if (ImGui::Selectable(src.c_str())) {
-                        Table to = t;
-                        layerroute::setSource(to.layers[i], in.index, src, in.channels);
-                        save(to);
-                    }
+                if (std::string src; layerItems(layerroute::layersIn(in.channels), "", src)) {
+                    Table to = t;
+                    layerroute::setSource(to.layers[i], in.index, src, in.channels);
+                    save(to);
+                }
                 ImGui::PopID();
             }
             if (ins.empty()) ImGui::TextDisabled("connect an input first");
@@ -162,14 +167,17 @@ void drawLayerRouterPanel(App& app, Node* n) {
                 ImGui::TextDisabled("from");
                 ImGui::SameLine(0, gap);
                 ImGui::SetNextItemWidth(std::max(70.0f, cr * 0.65f));
-                if (kit::beginComboFlat("##src", sourceText(src).c_str(), ImGuiComboFlags_HeightLarge)) {
+                if (kit::beginComboFlat("##src", sourceText(src).c_str(), ImGuiComboFlags_HeightLargest)) {
                     std::string pick;
                     for (auto& in : ins) {
                         ImGui::PushID(in.index);
                         ImGui::SeparatorText(inputText(in).c_str());
-                        for (auto& ln : layerroute::layersIn(in.channels))
-                            for (auto& [c2, s2] : layerroute::channelsFrom(in.index, ln, in.channels))
-                                if (ImGui::Selectable((ln + "." + c2).c_str(), s2 == src)) pick = s2;
+                        const layerroute::Source now = layerroute::parseSource(src);
+                        if (std::string c2; channelItems(in.channels, now.input == in.index ? now.channel : "", c2, [](const std::string& c) {
+                                static const char* names[] = {"rgba.red", "rgba.green", "rgba.blue", "rgba.alpha"};
+                                return layerroute::rank(c) < 4 ? std::string(names[layerroute::rank(c)]) : c;
+                            }))
+                            pick = layerroute::sourceOf(in.index, c2);
                         ImGui::PopID();
                     }
                     ImGui::Separator();
@@ -231,12 +239,11 @@ void drawLayerRouterPanel(App& app, Node* n) {
                     }
                     ImGui::Separator();
                 }
-                for (auto& l : ls)
-                    if (ImGui::MenuItem(l.c_str())) {
-                        Table to = t;
-                        addFrom(to, in, l);
-                        save(to);
-                    }
+                if (std::string l; layerItems(ls, "", l)) {
+                    Table to = t;
+                    addFrom(to, in, l);
+                    save(to);
+                }
                 ImGui::EndMenu();
             }
             ImGui::PopID();
@@ -267,12 +274,12 @@ void drawLayerRouterPanel(App& app, Node* n) {
     for (auto& l : ls) {
         ImGui::PushID(l.c_str());
         ImGui::Indent(button);
-        const bool replaced = t.find(l) != nullptr;
+        const bool replaced = t.replaces(l);
         bool pass = !replaced && !t.dropped(l);
         ImGui::BeginDisabled(replaced);
         if (kit::checkbox(l.c_str(), &pass)) {
             Table to = t;
-            if (pass) to.drop.erase(std::remove(to.drop.begin(), to.drop.end(), l), to.drop.end());
+            if (pass) to.undrop(l, ls);
             else to.drop.push_back(l);
             save(to);
         }
@@ -285,7 +292,7 @@ void drawLayerRouterPanel(App& app, Node* n) {
             if (ImGui::Button("edit")) {
                 Table to = t;
                 to.layers.push_back({l, layerroute::channelsFrom(0, l, first->channels)});
-                to.drop.erase(std::remove(to.drop.begin(), to.drop.end(), l), to.drop.end());
+                to.undrop(l, ls);
                 save(to);
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Put %s on the list above, to rename or rewire it", l.c_str());

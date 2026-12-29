@@ -1,3 +1,4 @@
+#include "../nodes/BlenderPasses.h"
 #include "ScriptApi.h"
 #include "Deep.h"
 #include "SafeWrite.h"
@@ -377,6 +378,15 @@ json ScriptApi::call(const std::string& method, const json& p) {
                 if (!src) fail("KeyError", "no node named " + i.get<std::string>());
                 ins.push_back(src);
             }
+        if (type == "BlenderRead") {  // a group, built from the file
+            const std::string level = str(p, "group", false);
+            std::string err;
+            if (str(prm, "file", false).empty()) fail("ValueError", "BlenderRead needs a file");
+            Node* g = cgpasses::build(c, prm, want, ui, level, &err);
+            if (!g) fail("ValueError", "cannot create BlenderRead: " + err);
+            host_.changed(nullptr);
+            return nodeInfo(g);
+        }
         Node* n = nullptr;
         try {
             n = c.addNode(type, want, prm, ui);

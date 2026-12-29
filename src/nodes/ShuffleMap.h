@@ -6,16 +6,13 @@
 #include <utility>
 #include <vector>
 
-#include "core/Image.h"
+#include "core/Layers.h"
 
 namespace strata::shuffle {
 
 using Mapping = std::vector<std::pair<std::string, std::string>>;
 
-inline std::string layerOf(const std::string& ch) {
-    const auto dot = ch.find('.');
-    return dot == std::string::npos ? "rgba" : ch.substr(0, dot);
-}
+using layers::layerOf;
 
 inline bool shows(const std::string out[2], const std::string& layer) { return out[0] == layer || out[1] == layer; }
 

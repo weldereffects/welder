@@ -118,6 +118,7 @@ add_library(strata_core STATIC
   src/nodes/CreativeNodes.cpp
   src/nodes/CGNodes.cpp
   src/nodes/GroupNodes.cpp
+  src/nodes/BlenderPasses.cpp
   src/nodes/Cryptomatte.cpp
   src/nodes/NodeUtils.cpp
   src/nodes/IONodes.cpp

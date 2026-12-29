@@ -1,5 +1,6 @@
 #include "NodeUtils.h"
 #include "../core/Comp.h"
+#include "../core/Layers.h"
 #include "../core/NetPath.h"
 #include "../core/Parallel.h"
 #include "../gpu/Gpu.h"
@@ -27,6 +28,11 @@ static void addSel(const std::string& s, const ChannelSet& avail, ChannelSet& ou
     if (s == "alpha" || s == "a") { add("A"); return; }
     if (s == "all") { for (auto& c : avail) add(c); return; }
     if (s == "none" || s.empty()) return;
+    if (s.find('.') != std::string::npos && channelIndex(avail, s) < 0) {  // a layer with a dot in its name (ViewLayer.Depth)?
+        const ChannelSet in = layers::channelsIn(avail, s);
+        for (auto& c : in) add(c);
+        if (!in.empty()) return;
+    }
     if (s.find('.') != std::string::npos || s.size() == 1) { add(s); return; }
     // A layer name: every available channel in that layer.
     bool any = false;

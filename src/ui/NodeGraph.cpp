@@ -20,8 +20,10 @@
 #include "core/Audio.h"
 #include "GL.h"
 #include "Keymap.h"
+#include "core/Layers.h"
 #include "Panels.h"
 #include "core/NetPath.h"
+#include "nodes/BlenderPasses.h"
 #include "nodes/NodeUtils.h"
 #include "nodes/PrecompNode.h"
 #include "io/MovieIO.h"
@@ -120,6 +122,11 @@ std::string subtitleOnly(const Node* n) {
     if (n->type == "FrameHold") return "(frame " + std::to_string((long)std::lround(n->params.num("first_frame", 0, 1))) + ")";
     if (n->type == "Group") {
         std::string gz = n->params.str("gizmo", "");
+        if (cgpasses::isBlenderRead(n)) {
+            const Node* r = cgpasses::readOf(n);
+            const std::string f = r ? std::filesystem::path(r->params.str("file")).filename().string() : "";
+            return f.empty() ? "(group)" : f;
+        }
         return gz.empty() ? "(group)" : "(" + std::filesystem::path(gz).stem().string() + ")";
     }
     if (n->type == "Input") return "(input " + std::to_string((int)n->params.num("number", 0, 0)) + ")";
@@ -174,8 +181,7 @@ std::string channelSummary(const std::vector<std::string>& chans) {
         else if (c == "B") b = true;
         else if (c == "A") a = true;
         else {
-            const size_t dot = c.find('.');
-            const std::string l = dot == std::string::npos ? c : c.substr(0, dot);
+            const std::string l = c.find('.') == std::string::npos ? c : strata::layers::shortName(strata::layers::layerOf(c));
             if (std::find(layers.begin(), layers.end(), l) == layers.end()) layers.push_back(l);
         }
     }
@@ -188,7 +194,11 @@ std::string channelSummary(const std::vector<std::string>& chans) {
 bool hexagonal(const Node* n) { return n->type == "FrameHold" || n->type == "TimeOffset"; }
 
 // the classic postage stamp: Reads show a thumbnail above their name (Node tab: postage stamp).
-bool hasStamp(const Node* n) { return n->type == "Read" && n->ui.value("postage_stamp", true); }
+// A BlenderRead always has one, of whatever its Output is wired to, and so has that Output inside.
+bool alwaysStamp(const Node* n) {
+    return cgpasses::isBlenderRead(n) || (n->type == "Output" && n->comp && !n->group.empty() && cgpasses::isBlenderRead(n->comp->find(n->group)));
+}
+bool hasStamp(const Node* n) { return n->type == "Read" ? n->ui.value("postage_stamp", true) : alwaysStamp(n); }
 constexpr float kStampW = 88;  // 16:9 inside, about the usual stamp height
 float stampHeight(const Node* n) { return hasStamp(n) ? std::round(kStampW * 9.0f / 16.0f) : 0.0f; }
 
@@ -364,7 +374,8 @@ constexpr float kSideDeadzone = 24;  // graph px either side of the node's centr
 std::map<std::pair<const Node*, int>, bool> gPortLeft;  // the side each port was last on
 const std::set<const Node*>* gAligning = nullptr;       // auto-align: pipes from these come in on their usual side
 
-bool bInputNode(const Node* n) { return n->maxInputs() > 1 && n->inputLabel(0) == "B"; }
+// (a LayerRouter's first input counts as its B, the others as its A's)
+bool bInputNode(const Node* n) { return n->type == "LayerRouter" || (n->maxInputs() > 1 && n->inputLabel(0) == "B"); }
 bool isALabel(const std::string& l) {
     if (l.empty() || l[0] != 'A') return false;
     for (size_t k = 1; k < l.size(); ++k)
@@ -375,7 +386,7 @@ bool isALabel(const std::string& l) {
 bool sidePort(const Node* n, int i) {
     if (!gSidePorts || Node::isKnobIndex(i)) return false;
     const std::string l = n->inputLabel(i);
-    return l == "mask" || (isALabel(l) && bInputNode(n));
+    return l == "mask" || (n->type == "LayerRouter" ? i > 0 : isALabel(l) && bInputNode(n));
 }
 // The side a side port is on: towards its source, with the deadzone.
 bool portLeft(const Node* n, int i) {
@@ -474,7 +485,7 @@ ImVec2 inputPoint(const Node* n, int i, ImVec2* dir) {
     if (tops <= 1) return ImVec2(p.x + s.x / 2, p.y);
     // B (input 0) a third of the way in, A two thirds; any more (A2, A3...) out by the right edge,
     // so B and A stay put as extra inputs come and go
-    if (tops > 3 && !bInputNode(n))  // several inputs of their own (EdgeKey): evenly, so each can be grabbed (#235)
+    if (tops > 3 && (n->type == "LayerRouter" || !bInputNode(n)))  // several inputs of their own (EdgeKey): evenly, so each can be grabbed (#235)
         return ImVec2(std::round(p.x + s.x * (topIdx + 0.5f) / tops), p.y);
     float t = topIdx == 0 ? 1.0f / 3 : topIdx == 1 ? 2.0f / 3 : 0.88f + 0.04f * (topIdx - 2);
     return ImVec2(std::round(p.x + s.x * std::min(t, 0.96f)), p.y);
@@ -532,6 +543,17 @@ ImVec2 outputPoint(const Node* n) {
 }
 
 void autoLayout(Comp& c) {
+    // Laid out by the middle, where the font wasn't known (BlenderRead's inside): the exact place, unless moved since.
+    for (auto& n : c.nodes) {
+        const auto it = n->ui.find("centre");
+        if (it == n->ui.end()) continue;
+        const json m = *it;
+        n->ui.erase("centre");
+        if (!m.is_array() || m.size() != 4 || !std::all_of(m.begin(), m.end(), [](const json& v) { return v.is_number(); })) continue;
+        const ImVec2 p = pos(n.get()), s = size(n.get());
+        if (std::fabs(p.x - m[2].get<float>()) < 0.5f && std::fabs(p.y - m[3].get<float>()) < 0.5f)
+            setPos(n.get(), ImVec2(m[0].get<float>() - s.x / 2, m[1].get<float>() - s.y / 2));
+    }
     // Place nodes without a position under their first input (or in a new column).
     float maxX = 0;
     bool any = false;
@@ -722,6 +744,36 @@ void createNode(App& app, UiState& ui, const std::string& type, const json& para
                        app.compPath.empty() ? "" : std::filesystem::path(app.compPath).parent_path().string());
         ui.fileDialog.allowNext = true;
         ui.graph.readsCreated = 0;
+        return;
+    }
+    if (type == "BlenderRead") {  // the browser, then a group made from the file's passes
+        const ImVec2 at = ui.graph.createAtValid ? ui.graph.createAt
+                                                 : ImVec2(ui.graph.pan.x + 200 / ui.graph.zoom, ui.graph.pan.y + 150 / ui.graph.zoom);
+        const std::string level = ui.graph.level, to = ui.graph.wirePending ? ui.graph.wireTo : "";
+        const int toInput = ui.graph.wireToInput;
+        ui.graph.wirePending = ui.graph.createAtValid = false;
+        auto make = [&app, at, level, to, toInput](const std::string& file) {
+            app.countNode("BlenderRead");
+            app.checkpoint();
+            app.edit([&app, at, level, to, toInput, file](Comp& c) {
+                std::string err;
+                Node* n = cgpasses::build(c, {{"file", file}}, "", {{"x", std::round(at.x)}, {"y", std::round(at.y)}}, level, &err);
+                if (!n) {
+                    app.message("BlenderRead: " + err);
+                    return;
+                }
+                if (Node* t = c.find(to)) c.setInput(t, toInput, n);
+                app.selection = {n->name};
+                app.openPanel(n->name);
+                app.message("created " + n->name + " (Ctrl+Enter opens it)");
+                app.viewed = n->name;
+            });
+        };
+        if (params.contains("file")) make(params.value("file", ""));
+        else
+            openFileDialog(ui, "Read a Blender render", false, {".exr"},
+                           [make, &ui](const std::string& path) { make(ui.fileDialog.sequences ? sequencePatternFor(path) : path); },
+                           app.compPath.empty() ? "" : std::filesystem::path(app.compPath).parent_path().string());
         return;
     }
     if (type == "Precomp") {  // around the selected nodes (or an empty one)
@@ -2558,7 +2610,8 @@ void drawNodeGraph(App& app, UiState& ui) {
                 float lfs = fs * std::clamp((float)n->params.num("note_font_size", 0, 20) / 16.0f, 0.8f, 3.0f);
                 if (collapsed) lfs = std::min(lfs, fs);
                 dl->PushClipRect(p0, ImVec2(p1.x - 22 * g.zoom, p1.y), true);
-                dl->AddText(font, lfs, ImVec2(p0.x + 6 * g.zoom, p0.y + 3 * g.zoom), IM_COL32(15, 15, 15, 255), label.c_str());
+                const bool dark = c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11 < 0.45;  // light words on a dark frame
+                dl->AddText(font, lfs, ImVec2(p0.x + 6 * g.zoom, p0.y + 3 * g.zoom), dark ? IM_COL32(235, 235, 235, 255) : IM_COL32(15, 15, 15, 255), label.c_str());
                 dl->PopClipRect();
             }
             {  // the minimise / open button in the title's corner
@@ -2734,7 +2787,8 @@ void drawNodeGraph(App& app, UiState& ui) {
                     } else
                         dl->AddText(font, fs * 0.85f, ImVec2(grab.x + 4, grab.y - fs), IM_COL32(200, 200, 200, 220), label.c_str());
                 }
-            } else if (i < n->maxInputs() && isMask) {  // the classic side tab: drag from it to connect a mask
+            } else if (i < n->maxInputs() && (isMask || (n->type == "LayerRouter" && dir.x != 0 && n->input(0)))) {
+                // the classic side tab: drag from it to connect a mask (or a LayerRouter's next input)
                 const float t = 6 * std::max(0.6f, g.zoom);
                 ImVec2 b = S(ip);
                 const float sd = dir.x < 0 ? -1.0f : 1.0f;  // (a mask on the left side, too)
@@ -3061,7 +3115,7 @@ void drawNodeGraph(App& app, UiState& ui) {
         }
         // postage stamp: the image, letterboxed in a dark inset at the top
         const float stampH = stampHeight(n) * g.zoom;
-        const Stamp* stamp = stampH > 0 && g.zoom > 0.25f ? stampFor(app, n) : nullptr;
+        const Stamp* stamp = stampH > 0 && (g.zoom > 0.25f || alwaysStamp(n)) ? stampFor(app, n) : nullptr;
         if (stampH > 0) {
             const float in = 3 * g.zoom;
             ImVec2 a0(p0.x + in, p0.y + in), a1(p1.x - in, p0.y + stampH - in * 0.3f);
