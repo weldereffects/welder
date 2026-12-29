@@ -19,8 +19,10 @@
 #include "core/Audio.h"
 #include "GL.h"
 #include "Keymap.h"
+#include "core/Layers.h"
 #include "Panels.h"
 #include "core/NetPath.h"
+#include "nodes/BlenderPasses.h"
 #include "nodes/NodeUtils.h"
 #include "nodes/PrecompNode.h"
 #include "io/MovieIO.h"
@@ -119,6 +121,11 @@ std::string subtitleOnly(const Node* n) {
     if (n->type == "FrameHold") return "(frame " + std::to_string((long)std::lround(n->params.num("first_frame", 0, 1))) + ")";
     if (n->type == "Group") {
         std::string gz = n->params.str("gizmo", "");
+        if (cgpasses::isBlenderRead(n)) {
+            const Node* r = cgpasses::readOf(n);
+            const std::string f = r ? std::filesystem::path(r->params.str("file")).filename().string() : "";
+            return f.empty() ? "(group)" : f;
+        }
         return gz.empty() ? "(group)" : "(" + std::filesystem::path(gz).stem().string() + ")";
     }
     if (n->type == "Input") return "(input " + std::to_string((int)n->params.num("number", 0, 0)) + ")";
@@ -173,8 +180,7 @@ std::string channelSummary(const std::vector<std::string>& chans) {
         else if (c == "B") b = true;
         else if (c == "A") a = true;
         else {
-            const size_t dot = c.find('.');
-            const std::string l = dot == std::string::npos ? c : c.substr(0, dot);
+            const std::string l = c.find('.') == std::string::npos ? c : strata::layers::shortName(strata::layers::layerOf(c));
             if (std::find(layers.begin(), layers.end(), l) == layers.end()) layers.push_back(l);
         }
     }
@@ -187,7 +193,11 @@ std::string channelSummary(const std::vector<std::string>& chans) {
 bool hexagonal(const Node* n) { return n->type == "FrameHold" || n->type == "TimeOffset"; }
 
 // the classic postage stamp: Reads show a thumbnail above their name (Node tab: postage stamp).
-bool hasStamp(const Node* n) { return n->type == "Read" && n->ui.value("postage_stamp", true); }
+// A BlenderRead always has one, of whatever its Output is wired to, and so has that Output inside.
+bool alwaysStamp(const Node* n) {
+    return cgpasses::isBlenderRead(n) || (n->type == "Output" && n->comp && !n->group.empty() && cgpasses::isBlenderRead(n->comp->find(n->group)));
+}
+bool hasStamp(const Node* n) { return n->type == "Read" ? n->ui.value("postage_stamp", true) : alwaysStamp(n); }
 constexpr float kStampW = 88;  // 16:9 inside, about the usual stamp height
 float stampHeight(const Node* n) { return hasStamp(n) ? std::round(kStampW * 9.0f / 16.0f) : 0.0f; }
 
@@ -711,6 +721,36 @@ void createNode(App& app, UiState& ui, const std::string& type, const json& para
                        app.compPath.empty() ? "" : std::filesystem::path(app.compPath).parent_path().string());
         ui.fileDialog.allowNext = true;
         ui.graph.readsCreated = 0;
+        return;
+    }
+    if (type == "BlenderRead") {  // the browser, then a group made from the file's passes
+        const ImVec2 at = ui.graph.createAtValid ? ui.graph.createAt
+                                                 : ImVec2(ui.graph.pan.x + 200 / ui.graph.zoom, ui.graph.pan.y + 150 / ui.graph.zoom);
+        const std::string level = ui.graph.level, to = ui.graph.wirePending ? ui.graph.wireTo : "";
+        const int toInput = ui.graph.wireToInput;
+        ui.graph.wirePending = ui.graph.createAtValid = false;
+        auto make = [&app, at, level, to, toInput](const std::string& file) {
+            app.countNode("BlenderRead");
+            app.checkpoint();
+            app.edit([&app, at, level, to, toInput, file](Comp& c) {
+                std::string err;
+                Node* n = cgpasses::build(c, {{"file", file}}, "", {{"x", std::round(at.x)}, {"y", std::round(at.y)}}, level, &err);
+                if (!n) {
+                    app.message("BlenderRead: " + err);
+                    return;
+                }
+                if (Node* t = c.find(to)) c.setInput(t, toInput, n);
+                app.selection = {n->name};
+                app.openPanel(n->name);
+                app.message("created " + n->name + " (Ctrl+Enter opens it)");
+                app.viewed = n->name;
+            });
+        };
+        if (params.contains("file")) make(params.value("file", ""));
+        else
+            openFileDialog(ui, "Read a Blender render", false, {".exr"},
+                           [make, &ui](const std::string& path) { make(ui.fileDialog.sequences ? sequencePatternFor(path) : path); },
+                           app.compPath.empty() ? "" : std::filesystem::path(app.compPath).parent_path().string());
         return;
     }
     if (type == "Precomp") {  // around the selected nodes (or an empty one)
@@ -2785,7 +2825,7 @@ void drawNodeGraph(App& app, UiState& ui) {
         }
         // postage stamp: the image, letterboxed in a dark inset at the top
         const float stampH = stampHeight(n) * g.zoom;
-        const Stamp* stamp = stampH > 0 && g.zoom > 0.25f ? stampFor(app, n) : nullptr;
+        const Stamp* stamp = stampH > 0 && (g.zoom > 0.25f || alwaysStamp(n)) ? stampFor(app, n) : nullptr;
         if (stampH > 0) {
             const float in = 3 * g.zoom;
             ImVec2 a0(p0.x + in, p0.y + in), a1(p1.x - in, p0.y + stampH - in * 0.3f);

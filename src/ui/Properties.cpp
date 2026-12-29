@@ -5,6 +5,7 @@
 #include <cstring>
 #include <fstream>
 
+#include "LayerMenu.h"
 #include "Panels.h"
 #include "nodes/ai_tracker/TrackerOverlay.h"
 #include "core/NetPath.h"
@@ -13,6 +14,7 @@
 #include "core/Expr.h"
 #include "color/Color.h"
 #include "nodes/BlenderNode.h"
+#include "nodes/BlenderPasses.h"
 #include "nodes/Cryptomatte.h"
 #include "nodes/Geo.h"
 #include "nodes/Scene3D.h"
@@ -1587,18 +1589,13 @@ void channelsKnob(Ctx& c, const KnobDef& k, float avail) {
     if (c.node->type == "Copy" && k.name == "layer_copy") from = 1;
     ChannelSet avail_ch;
     if (Node* in = c.node->input(from)) avail_ch = c.app.nodeInfo(in->name).channels;
-    std::vector<std::string> layers;
-    for (auto& ch : avail_ch) {
-        auto dot = ch.find('.');
-        if (dot == std::string::npos) continue;
-        std::string l = ch.substr(0, dot);
-        if (std::find(layers.begin(), layers.end(), l) == layers.end()) layers.push_back(l);
-    }
+    const std::vector<std::string> layers = strata::layers::layersIn(avail_ch);
     auto layerChannels = [&](const std::string& l) {  // short names of a layer's channels
         std::vector<std::string> r;
         if (l == "rgba" || l == "rgb" || l == "alpha") return std::vector<std::string>{"R", "G", "B", "A"};
-        for (auto& ch : avail_ch)
-            if (ch.rfind(l + ".", 0) == 0) r.push_back(ch.substr(l.size() + 1));
+        ChannelSet part = strata::layers::channelsIn(avail_ch, l);
+        strata::layers::sortChannels(part);
+        for (auto& ch : part) r.push_back(ch.substr(l.size() + 1));
         return r;
     };
     // the stored value -> layer + the channels on
@@ -1620,7 +1617,7 @@ void channelsKnob(Ctx& c, const KnobDef& k, float avail) {
         for (auto& e : v) {
             if (!e.is_string()) continue;
             std::string ch = e.get<std::string>();
-            auto dot = ch.find('.');
+            auto dot = ch.rfind('.');
             if (dot == std::string::npos) {
                 on.insert(ch);
                 layer = "rgba";
@@ -1698,22 +1695,21 @@ void channelsKnob(Ctx& c, const KnobDef& k, float avail) {
         if (on == std::set<std::string>{"R", "G", "B"}) shown = "rgb";
         else if (on == std::set<std::string>{"A"}) shown = "alpha";
     }
-    if (kit::beginCombo("##layer", shown.c_str(), menuW)) {
+    if (kit::beginCombo("##layer", strata::layers::label(shown, layers).c_str(), menuW, ImGuiComboFlags_HeightLargest)) {
         std::vector<std::string> opts =
             abRow ? std::vector<std::string>{"rgba"} : std::vector<std::string>{"none", "all", "rgba", "rgb", "alpha"};
         for (auto& l : layers)
             if (std::find(opts.begin(), opts.end(), l) == opts.end()) opts.push_back(l);
         if (std::find(opts.begin(), opts.end(), layer) == opts.end()) opts.push_back(layer);
-        for (auto& o : opts)
-            if (ImGui::Selectable(o.c_str(), o == shown)) {
-                if (o == "rgb") store("rgba", {"R", "G", "B"});
-                else if (o == "alpha") store("rgba", {"A"});
-                else {
-                    std::set<std::string> all;
-                    for (auto& ch : layerChannels(o)) all.insert(ch);
-                    store(o, all);
-                }
+        if (std::string o; layerItems(opts, shown, o)) {
+            if (o == "rgb") store("rgba", {"R", "G", "B"});
+            else if (o == "alpha") store("rgba", {"A"});
+            else {
+                std::set<std::string> all;
+                for (auto& ch : layerChannels(o)) all.insert(ch);
+                store(o, all);
             }
+        }
         ImGui::EndCombo();
     }
     if (ImGui::IsItemHovered() && layers.empty() && !c.node->input(from))
@@ -1822,7 +1818,7 @@ void matteChannelKnob(Ctx& c, const KnobDef& k, float avail) {
     } else if ((stream ? main : mk) && !res.luma && res.ch < 0) preview += " (missing)";
     if (stream) preview = "in: " + preview;
     const float w = k.width > 0 ? k.width * theme().uiScale : std::min(avail, 220.0f * theme().uiScale);
-    if (kit::beginCombo("##maskch", preview.c_str(), w)) {
+    if (kit::beginCombo("##maskch", preview.c_str(), w, ImGuiComboFlags_HeightLargest)) {
         auto entry = [&](const std::string& text, const std::string& value) {
             const bool sel = value == "auto" ? isAuto : value == cur;
             ImGui::PushID(value.c_str());
@@ -1834,9 +1830,16 @@ void matteChannelKnob(Ctx& c, const KnobDef& k, float avail) {
         };
         std::vector<std::string> opts = {"A", "luminance", "R", "G", "B"};
         if (def == "auto") opts.insert(opts.begin(), "auto");
+        ChannelSet more;  // the input's others
         for (auto& ch : chans)
-            if (std::find(opts.begin(), opts.end(), ch) == opts.end()) opts.push_back(ch);
-        if (!isAuto && !stream && std::find(opts.begin(), opts.end(), cur) == opts.end()) opts.push_back(cur);
+            if (std::find(opts.begin(), opts.end(), ch) == opts.end()) more.push_back(ch);
+        if (!isAuto && !stream && std::find(opts.begin(), opts.end(), cur) == opts.end() && channelIndex(more, cur) < 0) more.push_back(cur);
+        auto store = [&](const std::string& value) {
+            c.app.checkpoint();
+            change(c, k.name, [value](json& j) { j = value; });
+        };
+        auto same = [](const std::string& ch) { return ch; };
+        std::string got;
         ImGui::TextDisabled("%s input", label.c_str());
         for (auto& o : opts) {
             entry(o, o);
@@ -1844,10 +1847,13 @@ void matteChannelKnob(Ctx& c, const KnobDef& k, float avail) {
                 ImGui::SetTooltip(isMask ? "The mask's alpha; with no alpha, its luminance (Rec.709 of R G B);\nwith neither, its red (or first) channel"
                                          : "The matte's alpha; with no alpha, its red channel");
         }
+        if (channelItems(more, stream ? "" : cur, got, same)) store(got);
         ImGui::Separator();
         ImGui::TextDisabled("in the picture");
         if (own.empty()) ImGui::TextDisabled("(nothing connected)");
-        for (auto& ch : own) entry(ch, "in:" + ch);
+        ImGui::PushID("in");
+        if (channelItems(own, stream ? pick : "", got, same)) store("in:" + got);
+        ImGui::PopID();
         if (stream && channelIndex(own, pick) < 0 && !pick.empty()) entry(pick, cur);
         ImGui::EndCombo();
     }
@@ -2344,11 +2350,74 @@ void retimeInfo(Ctx& c) {
     ImGui::PopID();
 }
 
+// A BlenderRead's: the render it reads, the view layer, and whether the tree inside still fits the file.
+void blenderReadRows(Ctx& c) {
+    Node* n = c.node;
+    Node* read = cgpasses::readOf(n);
+    if (!read) return;
+    App* app = &c.app;
+    const std::string name = n->name, rname = read->name, vl = n->ui.value("blender_read", "");
+    auto setFile = [app, rname](const std::string& f) {
+        app->checkpoint();
+        app->edit([rname, f](Comp& comp) {
+            if (Node* r = comp.find(rname)) {
+                r->params.data["file"] = f;
+                updateReadRange(r);
+                r->paramsChanged();
+            }
+        });
+    };
+    auto rebuild = [app, name](const std::string& layer) {
+        app->checkpoint();
+        app->edit([app, name, layer](Comp& comp) {
+            std::string err;
+            if (Node* g = comp.find(name); g && !cgpasses::rebuild(comp, g, layer, &err)) app->message(name + ": " + err);
+        });
+    };
+    kit::rowLabel("render");
+    const float button = ImGui::GetFrameHeight();
+    char buf[1024];
+    std::snprintf(buf, sizeof buf, "%s", read->params.str("file").c_str());
+    ImGui::SetNextItemWidth(std::max(80.0f, ImGui::GetContentRegionAvail().x - button * 1.6f - 6));
+    ImGui::InputText("##render", buf, sizeof buf);
+    if (ImGui::IsItemDeactivatedAfterEdit() && read->params.str("file") != buf) setFile(buf);
+    ImGui::SameLine(0, 6);
+    if (ImGui::Button("...", ImVec2(button * 1.6f, 0))) {
+        const std::string cur = n->comp->resolvePath(read->params.str("file"));
+        openFileDialog(c.ui, "Read a Blender render", false, {".exr"},
+                       [setFile, ui = &c.ui](const std::string& p) { setFile(ui->fileDialog.sequences ? sequencePatternFor(p) : p); },
+                       cur.empty() ? "" : std::filesystem::path(cur).parent_path().string());
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Another version of the render: what you changed inside stays");
+    bool ready = true;
+    const ChannelSet cs = c.app.channelsOf(rname, &ready);
+    const auto vls = cgpasses::viewLayers(cs);
+    if (vls.size() > 1) {
+        kit::rowLabel("view layer");
+        if (kit::beginCombo("##viewlayer", vl.c_str(), 200.0f * theme().uiScale)) {
+            for (auto& l : vls)
+                if (ImGui::Selectable(l.empty() ? "(none)" : l.c_str(), l == vl) && l != vl) rebuild(l);
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Puts the passes of another view layer together. This builds the inside again.");
+    }
+    const auto changed = ready ? cgpasses::changedPasses(n, cs) : std::vector<std::string>{};
+    if (!changed.empty()) {
+        std::string t;
+        for (auto& l : changed) t += (t.empty() ? "" : ", ") + l;
+        ImGui::TextWrapped("This render's passes differ from the ones inside: %s", t.c_str());
+    }
+    if (ImGui::Button("rebuild passes")) rebuild(vl);
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Makes the nodes inside again from the file's passes.\nChanges you made in there are lost (undo brings them back).");
+    ImGui::Spacing();
+}
+
 // A group's own knobs (params["knobs"]), and adding / removing them.
 void groupPanel(Ctx& c, std::set<std::string>& shown) {
     Node* n = c.node;
     shown.insert("knobs");
     shown.insert("gizmo");
+    if (cgpasses::isBlenderRead(n)) blenderReadRows(c);
     std::string gz = n->params.str("gizmo", "");
     if (!gz.empty()) {
         ImGui::TextDisabled("gizmo");
@@ -3274,13 +3343,17 @@ void infoKnob(Ctx& c, const KnobDef& k) {
             ImGui::SameLine(kit::labelWidth());
             auto combo = [&](const char* id, std::string cur, const ChannelSet& opts, bool isFrom) {
                 ImGui::SetNextItemWidth(130.0f * theme().uiScale);
-                if (kit::beginComboFlat(id, cur.empty() ? "none" : cur.c_str())) {
+                if (kit::beginComboFlat(id, cur.empty() ? "none" : cur.c_str(), ImGuiComboFlags_HeightLargest)) {
                     std::vector<std::string> all = {""};
                     for (auto& o : opts) all.push_back(o);
                     if (!isFrom)  // a new channel named after the source
                         if (!from[r].empty() && std::find(all.begin(), all.end(), from[r]) == all.end()) all.push_back(from[r]);
-                    for (auto& o : all)
-                        if (ImGui::Selectable(o.empty() ? "none" : o.c_str(), o == cur)) {
+                    std::string o;
+                    bool got = ImGui::Selectable("none", cur.empty());
+                    all.erase(all.begin());
+                    got = channelItems(all, cur, o, [](const std::string& ch) { return ch; }) || got;
+                    {
+                        if (got) {
                             auto f2 = from, t2 = to;
                             (isFrom ? f2 : t2)[r] = o;
                             if (isFrom && t2[r].empty()) t2[r] = o;
@@ -3294,6 +3367,7 @@ void infoKnob(Ctx& c, const KnobDef& k) {
                             change(c, "from", [jf](json& j) { j = jf; });
                             change(c, "to", [jt](json& j) { j = jt; });
                         }
+                    }
                     ImGui::EndCombo();
                 }
             };

@@ -242,6 +242,9 @@ std::vector<NodeDef> build() {
                   Same(B("auto_alpha", "Auto Alpha", false)),
                   OnTab(InfoRow("metadata", ""), "Metadata")},
                  ""});
+    d.push_back({"BlenderRead", "Image", {},
+                 "Reads a Blender multilayer EXR as a group: the render, and inside it every light pass put back together into the "
+                 "same picture, ready to be graded pass by pass."});
     d.push_back({"Write", "Image",
                  {Ch("channels", "channels", "all"), File("file", "file"),
                   Width(C("file_type", "file type", "exr", {"exr", "dpx", "tiff", "png", "jpeg", "targa", "bmp", "hdr", "mov", "mxf", "mkv", "avi", "mp4"}), 90),
@@ -1590,6 +1593,9 @@ std::vector<NodeDef> build() {
                     "[{\"name\": \"beauty\", \"channels\": [[\"red\", \"2:R\"], ...]}, ...]  source: <input>:<channel> (inputs from 1), black or white"),
                   C("others", "other layers of 1", "keep", {"keep", "drop"}), J("drop", "dropped", json::array(), "layers of input 1 that don't pass")},
                  "Rewires, renames and combines layers and channels from any number of inputs."});
+    d.push_back({"PassRemainder", "Channel", {S("view_layer", "view layer", "")},
+                 "What a CG render's light passes leave out of its Combined pass (what denoising changed, light that has no pass). "
+                 "BlenderRead adds it last, so the passes come to exactly the render."});
     d.push_back({"Copy", "Channel",
                  withMask({InfoRow("copy_rows", "Copy channel"), Ch("layer_copy", "channels", "none"),
                            Width(C("bbox", "set bbox to", "B", {"B", "A", "union", "intersection"}), 110)}),

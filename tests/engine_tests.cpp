@@ -35,6 +35,7 @@
 #include "core/DevMode.h"
 #include "core/Sha256.h"
 #include "core/Deep.h"
+#include "nodes/BlenderPasses.h"
 #include "nodes/LayerRoute.h"
 #include "nodes/ShuffleMap.h"
 #include "nodes/DeepNodes.h"
@@ -4809,6 +4810,156 @@ int main(int argc, char** argv) {
         CHECK_NEAR(px(only, 7, 3, "k.alpha"), 0.4, 1e-6);
         CHECK_NEAR(px(render(*c, "Bad"), 7, 3, "x.blue"), 0, 1e-6);
     });
+    test("Blender multilayer EXR: a layer a pass, the beauty as the main picture", [] {
+        const auto dir = std::filesystem::temp_directory_path();
+        const std::string file = (dir / "welder_viewlayer.exr").string();
+        const ChannelSet names = {"ViewLayer.Combined.R", "ViewLayer.Combined.G", "ViewLayer.Combined.B", "ViewLayer.Combined.A",
+                                  "ViewLayer.Depth.Z", "ViewLayer.Normal.X", "ViewLayer.Normal.Y", "ViewLayer.Normal.Z",
+                                  "ViewLayer.Vector.W", "ViewLayer.Vector.X", "ViewLayer.Vector.Y", "ViewLayer.Vector.Z",
+                                  "ViewLayer.Diffuse Direct.B", "ViewLayer.Diffuse Direct.G", "ViewLayer.Diffuse Direct.R",
+                                  "ViewLayer.CryptoObject00.r", "ViewLayer.CryptoObject00.g"};
+        Image im(Box(0, 0, 4, 3), names);
+        for (int y = 0; y < 3; ++y)
+            for (int x = 0; x < 4; ++x)
+                for (int c = 0; c < im.nch(); ++c) im.px(x, y)[c] = (float)(c + 1) + 100 * x + 1000 * y;
+        ExrWriteOptions o;
+        o.type = ExrPixelType::Float;
+        writeExr(file, im, Format{4, 3}, o);
+        const ExrFile ex = readExr(file);
+        const Image& r = *ex.image;
+        CHECK(readExrHeader(file).channels == r.channels);
+        CHECK(r.nch() == im.nch() + 4 && ChannelSet(r.channels.begin(), r.channels.begin() + 4) == rgbaChannels());
+        bool same = true;
+        for (int y = 0; y < 3; ++y)
+            for (int x = 0; x < 4; ++x) {
+                for (auto& n : names) same &= r.px(x, y)[r.ch(n)] == im.px(x, y)[im.ch(n)];
+                for (int k = 0; k < 4; ++k) same &= r.px(x, y)[k] == im.px(x, y)[k];
+            }
+        CHECK(same);
+        // layers
+        const auto ls = layers::layersIn(r.channels);
+        CHECK(ls.size() == 6 && channelIndex(ls, "ViewLayer.Diffuse Direct") >= 0 && channelIndex(ls, "ViewLayer") < 0);
+        CHECK(layers::label("ViewLayer.Depth", ls) == "Depth");
+        CHECK(layers::label("ViewLayer.Depth", {"ViewLayer.Depth", "Fg.Depth"}) == "ViewLayer.Depth");
+        CHECK(layers::isCryptoLevel("ViewLayer.CryptoObject00") && !layers::isCryptoLevel("ViewLayer.Depth"));
+        ChannelSet v = layers::channelsIn(r.channels, "ViewLayer.Vector");
+        layers::sortChannels(v);
+        CHECK(v == (ChannelSet{"ViewLayer.Vector.X", "ViewLayer.Vector.Y", "ViewLayer.Vector.Z", "ViewLayer.Vector.W"}));
+        CHECK(layers::beautyLayer({"V.Combined.R", "V.Combined.G", "V.Combined.B", "Composite.Combined.R", "Composite.Combined.G",
+                                   "Composite.Combined.B"}) == "Composite.Combined");
+        CHECK(layers::beautyLayer({"V.Combined.R", "depth.Z"}).empty());
+        // a knob set to the layer, and to all of the view layer as older comps have it
+        Params p;
+        p.data = {{"a", "ViewLayer.Diffuse Direct"}, {"b", "ViewLayer"}, {"c", "ViewLayer.Depth.Z"}, {"d", "ViewLayer.Depth"}};
+        CHECK(parseChannels(p, "a", "rgb", r.channels).size() == 3);
+        CHECK(parseChannels(p, "b", "rgb", r.channels).size() == names.size());
+        CHECK(parseChannels(p, "c", "rgb", r.channels) == ChannelSet{"ViewLayer.Depth.Z"});
+        CHECK(parseChannels(p, "d", "rgb", r.channels) == ChannelSet{"ViewLayer.Depth.Z"});
+        // LayerRouter: one pass at a time, and what an old entry for the whole render meant
+        layerroute::Table t;
+        t.drop = {"ViewLayer.Depth"};
+        CHECK(layerroute::outputs(t, r.channels).size() == r.channels.size() - 1);
+        t.drop = {"ViewLayer"};
+        CHECK(layerroute::outputs(t, r.channels) == rgbaChannels());
+        t.undrop("ViewLayer.Depth", ls);
+        CHECK(layerroute::outputs(t, r.channels).size() == 5);
+        t.drop.clear();
+        t.layers = {{"ViewLayer", {{"Combined.R", "1:ViewLayer.Combined.R"}}}};
+        CHECK(layerroute::outputs(t, r.channels).size() == 5);
+        // a file with its own R G B keeps it
+        Image two(Box(0, 0, 1, 1), {"R", "G", "B", "ViewLayer.Combined.R", "ViewLayer.Combined.G", "ViewLayer.Combined.B"});
+        for (int c = 0; c < 6; ++c) two.px(0, 0)[c] = (float)c;
+        writeExr(file, two, Format{1, 1}, o);
+        const ExrFile e2 = readExr(file);
+        CHECK(e2.image->nch() == 6 && e2.image->px(0, 0)[e2.image->ch("G")] == 1);
+        std::filesystem::remove(file);
+    });
+
+    test("BlenderRead: the passes put together are the Combined pass, and a graded one shows", [] {
+        const auto dir = std::filesystem::temp_directory_path();
+        const std::string file = (dir / "welder_blenderread.exr").string();
+        // two view layers; the first with Blender 5's names, the second with the older ones. Combined isn't
+        // the plain sum: denoised, say.
+        auto write = [&](bool emission) {
+            ChannelSet names;
+            std::vector<std::string> ls = {"A.Combined", "A.Diffuse Direct", "A.Diffuse Indirect", "A.Diffuse Color", "A.Glossy Direct",
+                                           "A.Glossy Color", "A.Environment", "B.Combined", "B.DiffDir", "B.DiffCol", "B.Emit"};
+            if (emission) ls.push_back("A.Emission");
+            for (auto& l : ls)
+                for (const char* c : {"R", "G", "B"}) names.push_back(l + "." + c);
+            names.push_back("A.Combined.A");
+            names.push_back("B.Combined.A");
+            names.push_back("A.Depth.Z");
+            Image im(Box(0, 0, 32, 16), names);
+            for (int y = 0; y < 16; ++y)
+                for (int x = 0; x < 32; ++x)
+                    for (int c = 0; c < im.nch(); ++c) im.px(x, y)[c] = 0.05f + (float)((x * 7 + y * 13 + c * 29) % 31) / 31.0f;
+            ExrWriteOptions o;
+            o.type = ExrPixelType::Float;
+            writeExr(file, im, Format{32, 16}, o);
+        };
+        write(false);
+        auto c = comp({{{"name", "K"}, {"type", "Constant"}}}, 32, 16);
+        std::string err;
+        const size_t before = c->nodes.size();
+        CHECK(!cgpasses::build(*c, {{"file", (dir / "welder_none.exr").string()}}, "", json::object(), "", &err) && !err.empty());
+        CHECK(c->nodes.size() == before);
+        Node* g = cgpasses::build(*c, {{"file", file}}, "", json::object(), "", &err);
+        CHECK(g != nullptr);
+        if (!g) { std::printf("  %s\n", err.c_str()); return; }
+        CHECK(cgpasses::isBlenderRead(g) && g->ui["blender_read"] == "A");
+        Node* read = cgpasses::readOf(g);
+        CHECK(read != nullptr);
+        auto worst = [&](const std::string& layer) {
+            ImagePtr a = render(*c, g->name), b = render(*c, read->name);
+            CHECK(a->ch("A.Depth.Z") >= 0);  // the other layers come along
+            double w = 0;
+            for (int y = 0; y < 16; ++y)
+                for (int x = 0; x < 32; ++x)
+                    for (const char* k : {"R", "G", "B", "A"}) w = std::max<double>(w, std::fabs(px(a, x, y, k) - px(b, x, y, layer + ".Combined." + k)));
+            return w;
+        };
+        CHECK(worst("A") < 2e-6);
+        // graded inside, a pass changes the picture by just that much
+        Node* env = nullptr;
+        for (auto& n : c->nodes)
+            if (n->name.rfind("Environment", 0) == 0) env = n.get();
+        CHECK(env != nullptr);
+        if (!env) return;
+        Node* gr = c->addNode("Multiply", "Gain", {{"value", 3}});
+        gr->group = g->name;
+        for (Node* o : c->outputsOf(env))
+            for (size_t k = 0; k < o->inputs.size(); ++k)
+                if (o->inputs[k] == env) c->setInput(o, (int)k, gr);
+        c->setInput(gr, 0, env);
+        ImagePtr a = render(*c, g->name), b = render(*c, read->name);
+        CHECK_NEAR(px(a, 5, 5, "G"), px(b, 5, 5, "A.Combined.G") + 2 * px(b, 5, 5, "A.Environment.G"), 2e-6);
+        // the other view layer, by its older names; then a render with a pass more
+        CHECK(cgpasses::viewLayers(b->channels) == (std::vector<std::string>{"A", "B"}));
+        CHECK(cgpasses::rebuild(*c, g, "B", &err));
+        CHECK(g->ui["blender_read"] == "B" && cgpasses::changedPasses(g, b->channels).empty());
+        CHECK(worst("B") < 2e-6);
+        CHECK(cgpasses::rebuild(*c, g, "A", &err));
+        write(true);
+        const ChannelSet now = readExrHeader(file).channels;
+        CHECK(cgpasses::changedPasses(g, now) == std::vector<std::string>{"Emission"});
+        // plugged straight into the Output: what the group gives is that pass
+        Node *out = nullptr, *dc = nullptr;
+        for (auto& n : c->nodes) {
+            if (n->group == g->name && n->type == "Output") out = n.get();
+            if (n->name.rfind("DiffuseColor", 0) == 0) dc = n.get();
+        }
+        CHECK(out && dc);
+        if (!out || !dc) return;
+        Engine e;
+        const uint64_t was = e.hash(g, 1);
+        c->setInput(out, 0, dc);
+        Engine::graphChanged();
+        CHECK(e.hash(g, 1) != was);
+        CHECK_NEAR(px(render(*c, g->name), 5, 5, "G"), px(b, 5, 5, "A.Diffuse Color.G"), 1e-6);
+        std::filesystem::remove(file);
+    });
+
     test("LayerRouter: what its panel does to the table", [] {
         using namespace layerroute;
         const ChannelSet in = {"depth.Z", "diff.blue", "diff.green", "diff.red", "R", "G", "B", "A", "N.X", "N.Y", "N.Z"};
