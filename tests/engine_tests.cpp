@@ -20,6 +20,7 @@
 #include <unistd.h>
 #endif
 #include "core/Comp.h"
+#include "core/GraphLayout.h"
 #include "core/Schema.h"
 #include "core/FrameList.h"
 #include "core/SafeWrite.h"
@@ -14608,6 +14609,104 @@ Connections:  {
         double worst = 0;
         for (size_t k = 0; k < ref->data.size(); ++k) worst = std::max(worst, (double)std::fabs(ref->data[k] - again->data[k]));
         CHECK(worst == 0);
+    });
+
+    test("auto-align: straight pipes, nothing overlapping, no pipe over a node (random graphs)", [] {
+        using namespace layout;
+        auto bad = [](const std::vector<Item>& items, const Result& r) -> std::string {
+            const int n = (int)items.size();
+            auto close = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
+            for (int i = 0; i < n; ++i)
+                for (int j = i + 1; j < n; ++j)
+                    if (r.x[i] - items[i].l < r.x[j] + items[j].r && r.x[j] - items[j].l < r.x[i] + items[i].r &&
+                        r.y[i] - items[i].above < r.y[j] + items[j].below && r.y[j] - items[j].above < r.y[i] + items[i].below)
+                        return "nodes " + std::to_string(i) + " and " + std::to_string(j) + " overlap";
+            // a pipe from (ax, ay) to (bx, by), leaving item `from` and entering item `to` (-1: a Dot)
+            auto pipe = [&](float ax, float ay, float bx, float by, int from, int to) -> std::string {
+                if (!close(ax, bx) && !close(ay, by)) return "a slanted pipe";
+                if (to >= 0 && close(ax, bx) && by < ay) return "a pipe running up";
+                const float x0 = std::min(ax, bx), x1 = std::max(ax, bx), y0 = std::min(ay, by), y1 = std::max(ay, by);
+                for (int i = 0; i < n; ++i)
+                    if (i != from && i != to && x1 > r.x[i] - items[i].l && x0 < r.x[i] + items[i].r && y1 > r.y[i] - items[i].above &&
+                        y0 < r.y[i] + items[i].below)
+                        return "a pipe over node " + std::to_string(i);
+                return "";
+            };
+            for (auto& d : r.dots) {
+                const bool first = d.from < 0;
+                const std::string w = first ? pipe(r.x[d.src], r.y[d.src] + items[d.src].below, d.x, d.y, d.src, -1)
+                                            : pipe(r.dots[d.from].x, r.dots[d.from].y, d.x, d.y, -1, -1);
+                if (!w.empty()) return w + " (to a Dot)";
+                if (!first && r.dots[d.from].src != d.src) return "a Dot on another node's pipe";
+            }
+            std::map<std::pair<int, int>, int> dot;
+            for (auto& l : r.links) dot[{l.item, l.edge}] = l.dot;
+            for (int i = 0; i < n; ++i)
+                for (size_t e = 0; e < items[i].in.size(); ++e) {
+                    const Edge& ed = items[i].in[e];
+                    if (ed.soft || items[i].viewer) continue;
+                    const float bx = r.x[i] + ed.px, by = r.y[i] + ed.py;
+                    auto it = dot.find({i, (int)e});
+                    if (it != dot.end() && r.dots[it->second].src != ed.src) return "the wrong source";
+                    const std::string w = it != dot.end() ? pipe(r.dots[it->second].x, r.dots[it->second].y, bx, by, -1, i)
+                                                          : pipe(r.x[ed.src], r.y[ed.src] + items[ed.src].below, bx, by, ed.src, i);
+                    if (!w.empty()) return w + " (into node " + std::to_string(i) + ")";
+                    if (ed.side == Edge::Left && it != dot.end() && r.dots[it->second].x >= bx) return "a left input entered from the right";
+                    if (ed.side == Edge::Right && it != dot.end() && r.dots[it->second].x <= bx) return "a right input entered from the left";
+                }
+            return "";
+        };
+        std::mt19937 rng(7);
+        int fails = 0;
+        std::string firstFail;
+        double worst = 0;
+        for (int t = 0; t < 1500; ++t) {
+            const int n = t % 300 == 299 ? 300 : 2 + (int)(rng() % 40);
+            const int reach = 1 + (int)(rng() % 12);  // how far back inputs come from
+            std::vector<Item> items(n);
+            for (int i = 0; i < n; ++i) {
+                Item& it = items[i];
+                it.x = (float)(rng() % 1000);
+                it.l = it.r = 50 + (float)(rng() % 3) * 10;
+                it.below = rng() % 5 == 0 ? 72.0f : 22.0f + (rng() % 3) * 12;
+                it.above = rng() % 9 == 0 ? 40.0f : 0.0f;
+                auto from = [&] { return i - 1 - (int)(rng() % std::min(i, reach)); };
+                if (i == 0) continue;
+                const int kind = (int)(rng() % 10);
+                if (kind == 0) continue;                                                             // a source
+                if (kind != 1) it.in.push_back({from(), Edge::Top, 0, 0, false});                      // the main pipe
+                if (kind >= 7) it.in.push_back({from(), Edge::Left, -it.l, 10, false});                // A
+                if (kind == 9 && rng() % 3 == 0) it.in.push_back({from(), Edge::Left, -it.l, 20, false});  // A2
+                if (kind == 5) it.in.push_back({from(), Edge::Right, it.r, 11, false});                // a mask
+                if (kind == 6) it.in.push_back({from(), Edge::Top, 30, 0, false});                     // a second input on top
+                if (kind == 4 && rng() % 4 == 0) it.in.push_back({from(), Edge::Top, 42, 0, false});
+            }
+            const auto t0 = std::chrono::steady_clock::now();
+            const Result r = arrange(items);
+            worst = std::max(worst, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+            const std::string w = bad(items, r);
+            if (!w.empty()) {
+                if (!fails++) firstFail = "graph " + std::to_string(t) + " (" + std::to_string(n) + " nodes): " + w;
+            }
+        }
+        std::printf("  1500 graphs, slowest %.3f s, %d not clean%s%s\n", worst, fails, fails ? ", first: " : "", firstFail.c_str());
+        CHECK(fails == 0);
+
+        // a source fanned out to three branches that merge back one below another: one level row of Dots,
+        // each branch a column, the one that merges first the nearest
+        std::vector<Item> g(8);
+        auto top = [](int s) { return Edge{s, Edge::Top, 0, 0, false}; };
+        auto side = [](int s) { return Edge{s, Edge::Left, -50, 10, false}; };
+        g[1].in = {top(0)}, g[2].in = {top(0)}, g[3].in = {top(0)};
+        g[4].in = {top(0)};
+        g[5].in = {top(4), side(1)}, g[6].in = {top(5), side(2)}, g[7].in = {top(6), side(3)};
+        const Result r = arrange(g);
+        CHECK(bad(g, r).empty());
+        for (int i : {4, 5, 6, 7}) CHECK(r.x[i] == r.x[0]);
+        CHECK(r.x[1] < r.x[0] && r.x[2] < r.x[1] && r.x[3] < r.x[2]);
+        CHECK(r.x[0] - r.x[1] == r.x[1] - r.x[2] && r.x[1] - r.x[2] == r.x[2] - r.x[3]);
+        CHECK(r.y[1] == r.y[4] && r.y[2] == r.y[4] && r.y[3] == r.y[4]);
+        CHECK(r.dots.size() == 7);
     });
 
     test("freeze watchdog: a stalled UI thread leaves a report with every thread's stack; quiet time doesn't count", [] {

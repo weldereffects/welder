@@ -95,7 +95,7 @@ const std::vector<Shortcut>& shortcuts() {
         {"Node Graph", "Shift+I", "list the selected node's inputs to pick one to connect (two nodes selected: connect the first to the second there)", true, "graph.pick_input"},
         {"Node Graph", "\\", "snap all nodes to the grid", true, "graph.snap_all"},
         {"Node Graph", "Shift+\\", "snap the selected nodes to the grid", true, "graph.snap_selected"},
-        {"Node Graph", "Alt+Shift+A", "auto-align: lay out the selected nodes (or all) as a clean tree", true, "graph.auto_align"},
+        {"Node Graph", "Alt+Shift+A", "auto-align: straight pipes, side branches in columns, Dots on the corners (the selected nodes, or all)", true, "graph.auto_align"},
         {"Node Graph", "drag a pipe into empty space", "the node search: the node made there is wired to the pipe", true},
         {"Node Graph", "Middle-drag", "pan (Alt+drag too, when Preferences > Alt+drag cuts pipes is off)", true},
         {"Node Graph", "Alt+drag across pipes", "cut every pipe the stroke crosses (Preferences > Node Graph); Alt+drag a node: copies of the selection", true},

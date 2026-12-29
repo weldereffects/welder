@@ -81,11 +81,14 @@ THE EDITOR
     instead, or in empty space to disconnect.
     Alt+drag a node: drags off a copy of the selection (the originals stay).
     Alt+Shift+A (or right-click > Auto-align): lays the selected nodes out
-    tidily - everything when nothing is selected. Each node's main input
-    goes straight above it, A inputs to the left, masks and extra inputs to
-    the right, exposed-knob drivers to the left on the node's own row; the
-    gaps are even and nothing overlaps (it moves right of other nodes in the
-    way). Inputs that aren't selected stay where they are.
+    tidily - everything when nothing is selected. The main (B) pipe runs
+    straight down, A branches get columns on the left, masks and extra inputs
+    on the right, and one node feeding several fans out from a level row.
+    Pipes only run straight down or across, turning on Dots: Dots without a
+    label are moved, added and removed as the corners need them. Nothing
+    overlaps and no pipe crosses a node. Backdrops and sticky notes go with
+    their nodes; inputs that aren't selected stay where they are. One undo
+    takes it all back.
     Backdrops carry the nodes on them when dragged by their title. The "-"
     in a backdrop's corner minimises it to one node's size, its label and
     how many nodes it holds; the nodes inside hide and move with it, and
