@@ -1597,7 +1597,12 @@ int main(int argc, char** argv) {
                         std::sscanf(arg.c_str(), "%f,%f", &x, &y);
                         tio.AddMousePosEvent(x, y);
                     } else if (what == "sel") {
-                        app.selection = {arg};
+                        app.selection.clear();  // sel=A or sel=A,B,C
+                        for (size_t q = 0; q <= arg.size();) {
+                            const size_t e = std::min(arg.find(',', q), arg.size());
+                            app.selection.insert(arg.substr(q, e - q));
+                            q = e + 1;
+                        }
                     } else if (what == "split") {
                         ui.splitViewers = std::atoi(arg.c_str());
                     } else if (what == "mode") {

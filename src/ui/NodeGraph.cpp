@@ -15,6 +15,7 @@
 
 #include "core/Brand.h"
 #include "core/Crash.h"
+#include "core/GraphLayout.h"
 #include "App.h"
 #include "core/Audio.h"
 #include "GL.h"
@@ -361,6 +362,7 @@ ImVec2 precompInnerPort(const Node* n) { return ImVec2(pos(n).x + size(n).x / 2,
 bool gSidePorts = true;
 constexpr float kSideDeadzone = 24;  // graph px either side of the node's centre
 std::map<std::pair<const Node*, int>, bool> gPortLeft;  // the side each port was last on
+const std::set<const Node*>* gAligning = nullptr;       // auto-align: pipes from these come in on their usual side
 
 bool bInputNode(const Node* n) { return n->maxInputs() > 1 && n->inputLabel(0) == "B"; }
 bool isALabel(const std::string& l) {
@@ -384,6 +386,7 @@ bool portLeft(const Node* n, int i) {
         gPortLeft.erase(key);
         return !mask;
     }
+    if (gAligning && gAligning->count(src)) return !mask;
     const float cx = pos(n).x + size(n).x / 2, sx = pos(src).x + size(src).x / 2;
     bool left;
     if (sx < cx - kSideDeadzone) left = true;
@@ -407,6 +410,8 @@ ImVec2 inputPoint(const Node* n, int i, ImVec2* dir) {
     std::string label = Node::isKnobIndex(i) ? std::string() : n->inputLabel(i);
     if (n->type == "Viewer") {  // ten pipes across the top, 1 on the left ... 0 on the right
         *dir = ImVec2(0, -1);
+        if (n->input(i) && std::count_if(n->inputs.begin(), n->inputs.end(), [](const Node* in) { return in != nullptr; }) == 1)
+            return ImVec2(p.x + s.x / 2, p.y);  // the only pipe comes in at the middle, so it can run straight down
         return ImVec2(p.x + s.x * (i + 0.5f) / 10, p.y);
     }
     if (n->type == "Dot") {  // pipes run through a Dot's centre, so a corner made with Dots is square
@@ -443,6 +448,12 @@ ImVec2 inputPoint(const Node* n, int i, ImVec2* dir) {
                 if (!sidePort(n, k)) ++j;
             return ImVec2(std::round(p.x + s.x * std::min(0.78f + 0.08f * j, 0.96f)), p.y);
         }
+        // Two or three of its own along the top (STMap): the main one in the middle too, so its pipe
+        // runs straight on through the node, the others out to the right.
+        int tops = 0, at = 0;
+        for (int k = 0; k < n->maxInputs(); ++k)
+            if (!sidePort(n, k)) at += k < i, ++tops;
+        if (tops == 2 || tops == 3) return ImVec2(std::round(p.x + s.x * (at == 0 ? 0.5f : tops == 2 ? 0.8f : at == 1 ? 0.72f : 0.92f)), p.y);
     }
     if (Node::isKnobIndex(i)) {  // exposed knobs: down the left side, one under the other
         *dir = ImVec2(-1, 0);
@@ -1356,123 +1367,6 @@ void graphDuplicate(App& app, bool branch, GraphState* dragCopies) {
     });
 }
 
-// ---- Alt+Shift+A: auto-align. Each node's main input goes straight above it; other inputs
-// branch off to the side they enter from (the left: B / A inputs, exposed knobs; the right: masks
-// and extra inputs), every branch beside the whole of what's already placed, so nothing overlaps.
-// Even gaps everywhere. Inputs outside the selection stay where they are.
-namespace {
-constexpr float kAlignGapX = 40, kAlignGapY = 36;
-struct Laid {
-    std::map<Node*, ImVec2> at;  // top-left, relative to the root's top-centre
-    float l = 0, t = 0, r = 0, b = 0;
-    void add(const Laid& o, float dx, float dy) {
-        for (auto& [n, p] : o.at) at[n] = ImVec2(p.x + dx, p.y + dy);
-        l = std::min(l, o.l + dx), r = std::max(r, o.r + dx), t = std::min(t, o.t + dy), b = std::max(b, o.b + dy);
-    }
-};
-Laid layTree(Node* n, const std::set<Node*>& sel, std::set<Node*>& done) {
-    Laid L;
-    const ImVec2 s = size(n);
-    L.at[n] = ImVec2(-s.x / 2, 0);
-    L.l = -s.x / 2, L.r = s.x / 2, L.t = 0, L.b = s.y;
-    done.insert(n);
-    auto take = [&](Node* in) { return in && sel.count(in) && !done.count(in) && !isAnnotation(in); };
-    if (Node* m = n->input(0); take(m)) {  // straight above its port (B sits a third of the way in on a Merge)
-        Laid M = layTree(m, sel, done);
-        ImVec2 dir;
-        const ImVec2 ip = inputPoint(n, 0, &dir);
-        const float dx = ip.x - (pos(n).x + s.x / 2);
-        L.add(M, dx, -kAlignGapY - size(m).y);
-    }
-    // A (and A2...) and masks: up to the right, where their ports are; with side ports on, A
-    // up to the left (its port's side when nothing pulls it over) and masks to the right
-    std::vector<Node*> left, right, knobs;
-    const int nin = std::max(n->maxInputs(), (int)n->inputs.size());
-    for (int i = 1; i < nin; ++i) {
-        Node* in = n->input(i);
-        if (!take(in)) continue;
-        const bool toLeft = gSidePorts && sidePort(n, i) && n->inputLabel(i) != "mask";
-        (toLeft ? left : right).push_back(in);
-    }
-    for (auto& [k, in] : n->knobInputs)
-        if (take(in)) knobs.push_back(in);
-    for (Node* in : left) {
-        if (done.count(in)) continue;
-        Laid B = layTree(in, sel, done);
-        L.add(B, L.l - kAlignGapX - B.r, -kAlignGapY - size(in).y);
-    }
-    for (Node* in : right) {
-        if (done.count(in)) continue;
-        Laid B = layTree(in, sel, done);
-        L.add(B, L.r + kAlignGapX - B.l, -kAlignGapY - size(in).y);
-    }
-    // exposed knobs come in on the left side, level with the node
-    for (Node* in : knobs) {
-        if (done.count(in)) continue;
-        Laid B = layTree(in, sel, done);
-        L.add(B, L.l - kAlignGapX - B.r, 0);
-    }
-    return L;
-}
-}  // namespace
-
-void graphAutoAlign(App& app, UiState& ui) {
-    Comp& comp = *app.comp;
-    gSidePorts = app.sidePorts;
-    const std::string level = ui.graph.level;
-    std::set<Node*> sel;
-    for (auto& up : comp.nodes) {
-        Node* n = up.get();
-        if (n->group != level || isAnnotation(n)) continue;
-        if (app.selection.empty() || app.selection.count(n->name)) sel.insert(n);
-    }
-    if (sel.size() < 1) return;
-    // the roots: selected nodes nothing selected takes from, left to right
-    std::vector<Node*> roots;
-    for (Node* n : sel) {
-        bool feeds = false;
-        for (Node* o : comp.outputsOf(n)) feeds = feeds || sel.count(o);
-        if (!feeds) roots.push_back(n);
-    }
-    std::sort(roots.begin(), roots.end(), [](Node* a, Node* b) { return pos(a).x < pos(b).x; });
-    if (roots.empty()) roots.push_back(*sel.begin());  // (a loop can't happen, but be safe)
-    std::set<Node*> done;
-    Laid all;
-    bool first = true;
-    for (Node* r : roots) {
-        if (done.count(r)) continue;
-        Laid T = layTree(r, sel, done);
-        if (first) all.add(T, 0, 0), first = false;
-        else all.add(T, all.r + kAlignGapX * 2 - T.l, 0);
-    }
-    for (Node* n : sel)  // anything not reached (a node whose only links are outside): a row below
-        if (!done.count(n)) {
-            Laid T = layTree(n, sel, done);
-            all.add(T, all.r + kAlignGapX * 2 - T.l, 0);
-        }
-    // anchored on the first root: its top-centre stays put
-    const ImVec2 rp = pos(roots[0]), rs = size(roots[0]);
-    ImVec2 o(rp.x + rs.x / 2, rp.y);
-    // never on top of the nodes that aren't being aligned: move right until clear
-    auto clashes = [&](ImVec2 off) {
-        for (auto& up : comp.nodes) {
-            Node* m = up.get();
-            if (m->group != level || isAnnotation(m) || sel.count(m)) continue;
-            const ImVec2 mp = pos(m), ms = size(m);
-            for (auto& [n, p] : all.at) {
-                const ImVec2 ns = size(n);
-                const float x = p.x + off.x, y = p.y + off.y;
-                if (x < mp.x + ms.x + 8 && x + ns.x + 8 > mp.x && y < mp.y + ms.y + 8 && y + ns.y + 8 > mp.y) return true;
-            }
-        }
-        return false;
-    };
-    for (int i = 0; i < 400 && clashes(o); ++i) o.x += 20;
-    app.checkpoint();
-    for (auto& [n, p] : all.at) setPos(n, ImVec2(std::round(p.x + o.x), std::round(p.y + o.y)));
-    app.message("aligned " + std::to_string(all.at.size()) + " node(s)");
-}
-
 // ---- backdrops: collapse to a node's size (the nodes on it hidden, moving with it) and back
 void graphToggleBackdrop(App& app, Node* b) {
     if (!b || !isBackdrop(b)) return;
@@ -1532,6 +1426,388 @@ void setPrecompSource(Comp& c, Node* pc, Node* src) {
     for (Node* m : precompMembers(c, pc))
         for (int k = 0; k < (int)m->inputs.size(); ++k)
             if (m->inputs[k] == old) c.setInput(m, k, src, &err);
+}
+
+// ---- Alt+Shift+A: auto-align (the layout itself is core/GraphLayout). The main pipe runs straight
+// down, side branches get columns of their own, and every turn is a Dot. Dots with nothing written
+// on them are the layout's to use: they're moved, added and taken away as the corners need them, and
+// aligning twice changes nothing. A collapsed backdrop or a Precomp moves as one node with what's in
+// it, notes stay with the node they're next to, and backdrops are fitted around their nodes again.
+// Inputs outside the selection stay where they are.
+namespace {
+struct Box {
+    ImVec2 a{1e9f, 1e9f}, b{-1e9f, -1e9f};
+    void add(ImVec2 p, ImVec2 q) {
+        a = ImVec2(std::min(a.x, p.x), std::min(a.y, p.y));
+        b = ImVec2(std::max(b.x, q.x), std::max(b.y, q.y));
+    }
+    void add(const Box& o) { add(o.a, o.b); }
+    bool holds(const Box& o) const { return o.a.x >= a.x && o.a.y >= a.y && o.b.x <= b.x && o.b.y <= b.y; }
+    bool meets(const Box& o, float gap = 0) const {
+        return a.x < o.b.x + gap && b.x + gap > o.a.x && a.y < o.b.y + gap && b.y + gap > o.a.y;
+    }
+    float gapTo(const Box& o) const {  // 0 when they touch
+        return std::hypot(std::max({0.0f, o.a.x - b.x, a.x - o.b.x}), std::max({0.0f, o.a.y - b.y, a.y - o.b.y}));
+    }
+};
+Box boxOf(const Node* n) {
+    Box r;
+    const ImVec2 p = pos(n), s = size(n);
+    r.add(p, ImVec2(p.x + s.x, p.y + s.y));
+    if (precompOpen(n)) r.a.y -= kTabH, r.b.y += kTabH;
+    return r;
+}
+}  // namespace
+
+void graphAutoAlign(App& app, UiState& ui) {
+    Comp& comp = *app.comp;
+    gSidePorts = app.sidePorts;
+    const std::string level = ui.graph.level;
+
+    // ---- what moves as one: a node, or a collapsed backdrop / a Precomp with what it holds
+    struct Unit {
+        Node* lead = nullptr;
+        std::vector<Node*> with;  // moves along
+        Box at;                   // the lead's own box
+        std::vector<std::pair<Node*, int>> ports;  // the input each of its layout edges is
+        bool picked = false;
+    };
+    std::vector<Unit> units;
+    std::map<const Node*, int> unitOf;
+    auto picked = [&](const Node* n) { return app.selection.empty() || app.selection.count(n->name) > 0; };
+    for (auto& up : comp.nodes) {
+        Node* b = up.get();
+        if (b->group != level || !isBackdrop(b) || unitOf.count(b)) continue;
+        if (!isPrecomp(b) && !b->ui.value("collapsed", false)) continue;
+        Unit u;
+        u.lead = b;
+        u.picked = picked(b);
+        for (Node* m : precompMembers(comp, b))
+            if (m != b && !unitOf.count(m)) {
+                u.with.push_back(m);
+                u.picked = u.picked || (!app.selection.empty() && picked(m));
+                unitOf[m] = (int)units.size();
+            }
+        unitOf[b] = (int)units.size();
+        units.push_back(std::move(u));
+    }
+    // Dots that only pass a pipe on: the layout makes the corners again
+    auto plainDot = [&](const Node* n) {
+        return n->type == "Dot" && n->group == level && !unitOf.count(n) && n->input(0) && !n->ui.value("hide_input", false) &&
+               n->ui.value("label", "").empty() && !n->ui.contains("tile_color") && !n->params.has("tile_color");
+    };
+    std::map<const Node*, std::vector<Node*>> users;
+    for (auto& up : comp.nodes) {
+        for (Node* in : up->inputs)
+            if (in) users[in].push_back(up.get());
+        for (auto& [k, in] : up->knobInputs)
+            if (in) users[in].push_back(up.get());
+    }
+    std::set<const Node*> corners, moving;
+    for (auto& up : comp.nodes)
+        if (plainDot(up.get()) && !users[up.get()].empty()) corners.insert(up.get());
+    auto sourceOf = [&](Node* n) {
+        while (n && corners.count(n)) n = n->input(0);
+        return n;
+    };
+    auto isPicked = [&](const Node* n) {
+        auto it = unitOf.find(n);
+        return it != unitOf.end() ? units[it->second].picked : picked(n) && n->group == level && !isAnnotation(n);
+    };
+    // ... those between the nodes being aligned (a Dot left out of the selection too), the rest are nodes like any other
+    for (bool again = true; again;) {
+        again = false;
+        for (auto it = corners.begin(); it != corners.end();) {
+            bool mine = isPicked(sourceOf((*it)->input(0)));
+            for (Node* u : users[*it]) mine = mine && (corners.count(u) || isPicked(u));
+            if (mine) ++it;
+            else it = corners.erase(it), again = true;
+        }
+    }
+    for (auto& up : comp.nodes) {
+        Node* n = up.get();
+        if (n->group != level || isAnnotation(n) || unitOf.count(n) || corners.count(n) || !picked(n)) continue;
+        Unit u;
+        u.lead = n;
+        u.picked = true;
+        unitOf[n] = (int)units.size();
+        units.push_back(std::move(u));
+    }
+    {  // only the units being aligned from here on
+        std::vector<Unit> keep;
+        for (auto& u : units)
+            if (u.picked) keep.push_back(std::move(u));
+        units = std::move(keep);
+        unitOf.clear();
+        for (size_t k = 0; k < units.size(); ++k) {
+            unitOf[units[k].lead] = (int)k;
+            for (Node* m : units[k].with) unitOf[m] = (int)k;
+        }
+    }
+    if (units.empty()) return;
+    for (auto& [n, k] : unitOf) moving.insert(n);
+    for (const Node* d : corners) moving.insert(d);
+
+    std::vector<layout::Item> items(units.size());
+    std::vector<Box> was(units.size());  // with its notes
+    for (size_t k = 0; k < units.size(); ++k) was[k] = units[k].at = boxOf(units[k].lead);
+    // ---- open backdrops, smallest first, and what's on each
+    struct Frame {
+        Node* b;
+        std::vector<Node*> on;      // nodes and notes
+        std::vector<size_t> inner;  // smaller backdrops on it
+    };
+    std::vector<Frame> frames;
+    for (auto& up : comp.nodes)
+        if (up->type == "Backdrop" && up->group == level && !up->ui.value("collapsed", false) && !unitOf.count(up.get())) frames.push_back({up.get(), {}, {}});
+    std::stable_sort(frames.begin(), frames.end(), [](const Frame& a, const Frame& b) { return size(a.b).x * size(a.b).y < size(b.b).x * size(b.b).y; });
+    for (size_t f = 0; f < frames.size(); ++f) {
+        const Box fb = boxOf(frames[f].b);
+        for (auto& up : comp.nodes) {
+            Node* n = up.get();
+            if (n->group != level || n->type == "Backdrop" || corners.count(n)) continue;
+            if (auto it = unitOf.find(n); it != unitOf.end() && units[it->second].lead != n) continue;
+            if (!fb.holds(boxOf(n))) continue;
+            frames[f].on.push_back(n);
+            if (auto it = unitOf.find(n); it != unitOf.end() && items[it->second].box < 0) items[it->second].box = (int)f;
+        }
+        for (size_t s = 0; s < f; ++s)
+            if (fb.holds(boxOf(frames[s].b))) frames[f].inner.push_back(s);
+    }
+    // ---- notes go with the node they're next to
+    for (auto& up : comp.nodes) {
+        Node* note = up.get();
+        if (!isNote(note) || note->group != level || unitOf.count(note)) continue;
+        const Box nb = boxOf(note);
+        int best = -1;
+        float bd = 32;
+        for (size_t k = 0; k < units.size(); ++k)
+            if (const float d = units[k].at.gapTo(nb); d < bd) bd = d, best = (int)k;
+        if (best < 0) continue;
+        units[best].with.push_back(note);
+        was[best].add(nb);
+    }
+
+    // ---- the graph as the layout sees it
+    gAligning = &moving;
+    for (size_t k = 0; k < units.size(); ++k) {
+        Unit& u = units[k];
+        layout::Item& it = items[k];
+        const ImVec2 p(u.at.a), q(u.at.b);
+        const float cx = (p.x + q.x) / 2;
+        it.l = cx - was[k].a.x, it.r = was[k].b.x - cx;
+        it.above = p.y - was[k].a.y, it.below = was[k].b.y - p.y;
+        it.viewer = u.lead->type == "Viewer";
+        it.x = cx;
+        auto edge = [&](Node* n, int i, bool soft) {
+            Node* src = sourceOf(n->input(i));
+            auto s = src ? unitOf.find(src) : unitOf.end();
+            if (s == unitOf.end() || s->second == (int)k) return false;
+            layout::Edge e;
+            e.src = s->second;
+            e.soft = soft;
+            ImVec2 dir, ip = inputPoint(n, i, &dir);
+            e.side = dir.x < 0 ? layout::Edge::Left : dir.x > 0 ? layout::Edge::Right : layout::Edge::Top;
+            e.px = ip.x - cx, e.py = ip.y - p.y;
+            it.in.push_back(e);
+            u.ports.push_back({n, i});
+            return true;
+        };
+        Node* n = u.lead;
+        if (isBackdrop(n)) {
+            bool main = isPrecomp(n) && edge(n, 1, false);
+            Node* top = isPrecomp(n) ? n->input(1) : nullptr;
+            for (Node* m : u.with)
+                for (int i = 0; i < (int)m->inputs.size(); ++i)
+                    if (m->inputs[i] && m->inputs[i] != top) {
+                        const bool first = !main;
+                        if (edge(m, i, !first) && first) main = true, it.in.back().side = layout::Edge::Top, it.in.back().px = it.in.back().py = 0;
+                    }
+            continue;
+        }
+        bool one = false;
+        for (int i = 0; i < std::max(n->maxInputs(), (int)n->inputs.size()); ++i) {
+            if (i == 0 && n->ui.value("hide_input", false)) continue;
+            if (edge(n, i, it.viewer && one)) one = true;
+        }
+        for (int i = 0; i < (int)n->knobInputs.size(); ++i) edge(n, Node::kKnobBase + i, false);
+        // an input waiting on top (a Roto's bg): room for its arrow and name
+        if (n->type != "Viewer" && n->type != "Dot" &&
+            std::none_of(it.in.begin(), it.in.end(), [](const layout::Edge& e) { return e.side == layout::Edge::Top; }))
+            for (int i = 0; i < n->maxInputs(); ++i) {
+                ImVec2 dir;
+                inputPoint(n, i, &dir);
+                if (dir.y < 0) it.above = std::max(it.above, kStub + 12);
+            }
+    }
+    gAligning = nullptr;
+    const layout::Result res = layout::arrange(items);
+
+    // the first tree's last node stays put; never on top of what isn't being aligned: right until clear
+    const Unit& root = units[res.anchor];
+    ImVec2 o((root.at.a.x + root.at.b.x) / 2 - res.x[res.anchor], root.at.a.y - res.y[res.anchor]);
+    std::vector<Box> still;
+    for (auto& up : comp.nodes)
+        if (up->group == level && !isAnnotation(up.get()) && !moving.count(up.get())) still.push_back(boxOf(up.get()));
+    auto clashes = [&] {
+        for (size_t k = 0; k < units.size(); ++k) {
+            Box b;
+            b.add(ImVec2(o.x + res.x[k] - items[k].l, o.y + res.y[k] - items[k].above), ImVec2(o.x + res.x[k] + items[k].r, o.y + res.y[k] + items[k].below));
+            for (auto& s : still)
+                if (b.meets(s, 8)) return true;
+        }
+        return false;
+    };
+    for (int i = 0; i < 1000 && clashes(); ++i) o.x += 20;
+
+    app.checkpoint();
+    for (size_t k = 0; k < units.size(); ++k) {
+        const float dx = std::round(o.x + res.x[k] - (units[k].at.a.x + units[k].at.b.x) / 2), dy = std::round(o.y + res.y[k] - units[k].at.a.y);
+        setPos(units[k].lead, ImVec2(pos(units[k].lead).x + dx, pos(units[k].lead).y + dy));
+        for (Node* m : units[k].with) setPos(m, ImVec2(pos(m).x + dx, pos(m).y + dy));
+    }
+
+    // ---- backdrops around their nodes again
+    for (auto& f : frames) {
+        std::vector<Box> in;
+        bool moved = false;
+        for (Node* n : f.on) in.push_back(boxOf(n)), moved = moved || moving.count(n);
+        for (size_t s : f.inner) in.push_back(boxOf(frames[s].b));
+        if (!moved || in.empty()) continue;
+        std::vector<Box> strangers;
+        for (auto& up : comp.nodes)
+            if (up->group == level && !isBackdrop(up.get()) && !corners.count(up.get()) && std::find(f.on.begin(), f.on.end(), up.get()) == f.on.end()) {
+                auto it = unitOf.find(up.get());
+                if (it == unitOf.end() || units[it->second].lead == up.get()) strangers.push_back(boxOf(up.get()));
+            }
+        auto padded = [](Box b) {
+            b.a.x -= 18, b.a.y -= 40, b.b.x += 18, b.b.y += 18;
+            return b;
+        };
+        // from the top one down, as long as nothing that wasn't on it ends up on it
+        std::sort(in.begin(), in.end(), [](const Box& a, const Box& b) { return a.a.y != b.a.y ? a.a.y < b.a.y : a.a.x < b.a.x; });
+        Box best;
+        size_t most = 0;
+        for (size_t s = 0; s < std::min<size_t>(in.size(), 64); ++s) {
+            Box b = in[s];
+            size_t held = 1;
+            for (size_t i = 0; i < in.size(); ++i) {
+                if (i == s) continue;
+                Box t = b;
+                t.add(in[i]);
+                const Box tp = padded(t);
+                if (std::none_of(strangers.begin(), strangers.end(), [&](const Box& x) { return tp.meets(x); })) b = t, ++held;
+            }
+            if (held > most) most = held, best = b;
+            if (held == in.size()) break;
+        }
+        best = padded(best);
+        setPos(f.b, best.a);
+        f.b->ui["w"] = std::round(best.b.x - best.a.x);
+        f.b->ui["h"] = std::round(best.b.y - best.a.y);
+    }
+
+    // ---- the Dots: the ones there are first (those already on the same source's pipe), then new ones
+    struct Corner {
+        std::string dot, src;  // dot "": a new one
+        int from;
+        ImVec2 at;
+    };
+    struct Plug {
+        std::string node, src;
+        int input, dot;  // -1: straight from the source
+    };
+    std::vector<Corner> make;
+    std::vector<Plug> plugs;
+    std::vector<const Node*> spare(corners.begin(), corners.end());
+    std::sort(spare.begin(), spare.end(), [](const Node* a, const Node* b) { return a->name.size() != b->name.size() ? a->name.size() < b->name.size() : a->name < b->name; });
+    std::map<std::pair<int, int>, int> dotFor;
+    for (auto& l : res.links) dotFor[{l.item, l.edge}] = l.dot;
+    std::map<int, Node*> carries;  // the Dot's source node
+    for (size_t k = 0; k < units.size(); ++k)
+        for (size_t e = 0; e < units[k].ports.size(); ++e) {
+            auto [n, i] = units[k].ports[e];
+            Node* src = sourceOf(n->input(i));
+            int d = -1;
+            if (auto it = dotFor.find({(int)k, (int)e}); it != dotFor.end()) {
+                bool same = true;  // two nodes on one collapsed backdrop don't share Dots
+                for (int q = it->second; q >= 0; q = res.dots[q].from) same = same && (!carries.count(q) || carries[q] == src);
+                if (same) {
+                    d = it->second;
+                    for (int q = d; q >= 0; q = res.dots[q].from) carries[q] = src;
+                }
+            }
+            plugs.push_back({n->name, src->name, i, d});
+        }
+    std::vector<int> slot(res.dots.size(), -1);
+    std::map<int, const Node*> reuse;
+    for (int pass = 0; pass < 3; ++pass)  // where it already is, then the same pipe, then any
+        for (size_t d = 0; d < res.dots.size(); ++d) {
+            if (!carries.count((int)d) || reuse.count((int)d)) continue;
+            const ImVec2 at(std::round(o.x + res.dots[d].x - kDot / 2), std::round(o.y + res.dots[d].y - kDot / 2));
+            for (auto it = spare.begin(); it != spare.end(); ++it) {
+                Node* s = comp.find((*it)->name);
+                if (pass < 2 && sourceOf(s) != carries[(int)d]) continue;
+                if (pass == 0 && (pos(s).x != at.x || pos(s).y != at.y)) continue;
+                reuse[(int)d] = s;
+                spare.erase(it);
+                break;
+            }
+        }
+    for (size_t d = 0; d < res.dots.size(); ++d) {
+        if (!carries.count((int)d)) continue;
+        const int from = res.dots[d].from;
+        const ImVec2 at(std::round(o.x + res.dots[d].x - kDot / 2), std::round(o.y + res.dots[d].y - kDot / 2));
+        slot[d] = (int)make.size();
+        make.push_back({reuse.count((int)d) ? reuse[(int)d]->name : "", carries[(int)d]->name, from >= 0 ? slot[from] : -1, at});
+        if (reuse.count((int)d)) setPos(comp.find(make.back().dot), at);
+    }
+    for (auto& p : plugs)
+        if (p.dot >= 0) p.dot = slot[p.dot];
+    std::vector<std::string> drop;
+    for (const Node* s : spare) drop.push_back(s->name);
+    bool rewire = !drop.empty();
+    for (auto& c : make) {
+        Node* d = c.dot.empty() ? nullptr : comp.find(c.dot);
+        rewire = rewire || !d || !d->input(0) || d->input(0)->name != (c.from >= 0 ? make[c.from].dot : c.src);
+    }
+    for (auto& p : plugs) {
+        Node* in = comp.find(p.node)->input(p.input);
+        rewire = rewire || !in || in->name != (p.dot >= 0 ? make[p.dot].dot : p.src);
+    }
+    app.message("aligned " + std::to_string(units.size()) + " node" + (units.size() == 1 ? "" : "s"));
+    if (!rewire) return;
+    const bool select = !app.selection.empty();
+    app.edit([&app, make, plugs, drop, level, select](Comp& c) mutable {
+        auto plug = [&](const std::string& name, int input, Node* src) {
+            Node* n = c.find(name);
+            if (!n || !src) return;
+            if (isPrecomp(n) && input == 1) setPrecompSource(c, n, src);
+            else c.setInput(n, input, src);
+        };
+        // straight from the sources first, so no Dot is in use while they're re-strung
+        for (auto& p : plugs) plug(p.node, p.input, c.find(p.src));
+        for (auto& m : make)
+            if (Node* d = m.dot.empty() ? nullptr : c.find(m.dot)) c.setInput(d, 0, nullptr);
+        for (auto& m : make) {
+            Node* d = m.dot.empty() ? nullptr : c.find(m.dot);
+            if (!d) {
+                d = c.addNode("Dot", "Dot1", json::object(), {{"x", m.at.x}, {"y", m.at.y}});
+                d->group = level;
+                m.dot = d->name;
+            }
+            c.setInput(d, 0, m.from >= 0 ? c.find(make[m.from].dot) : c.find(m.src));
+            if (select) app.selection.insert(d->name);
+        }
+        for (auto& p : plugs)
+            if (p.dot >= 0) plug(p.node, p.input, c.find(make[p.dot].dot));
+        for (auto& name : drop)
+            if (Node* d = c.find(name)) {
+                app.closePanel(name);
+                app.selection.erase(name);
+                c.removeNode(d);
+            }
+    });
 }
 
 // Wire a new precomp around the nodes on it: OUT takes the node whose result leaves the box (else the
