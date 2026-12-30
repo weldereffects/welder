@@ -332,6 +332,7 @@ namespace {
 // what denoising changed, and anything lit by a pass that wasn't saved, otherwise.
 class PassRemainderNode : public Node {
 public:
+    bool readsAnyLayer() const override { return true; }
     ChannelSet channels(Engine&, double) override { return rgbaChannels(); }
     void render(RenderArgs& a, Image& out) override {
         std::fill(out.data.begin(), out.data.end(), 0.0f);

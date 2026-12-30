@@ -256,6 +256,12 @@ void App::texLoop() {
                 Format fm = n->format(e, f);
                 t->w = fm.width;
                 t->h = fm.height;
+                if (thumb) {  // a postage stamp shows the main picture: a render's other layers aren't needed
+                    e.focus({}, "", f);
+                    t->channels = e.channels(n, f);
+                    e.focus({n}, "rgba", f);
+                } else
+                    e.focus({}, "", f);
                 t->image = e.renderRegion(n, f, fm.box());
             } catch (const std::exception& ex) {
                 if (std::getenv("STRATA_DEBUG_TEX")) std::fprintf(stderr, "tex %s failed: %s\n", name.c_str(), ex.what());
@@ -361,15 +367,16 @@ void App::infoLoop() {
 
 ImagePtr App::renderCached(Engine& e, Node* n, double f, const Box& show, bool* fromDisk) {
     if (fromDisk) *fromDisk = false;
+    const ChannelSet only = e.lean(n, f) ? e.shownChannels(n, f) : ChannelSet{};
     // proxy / preview passes and RAM hits don't need the disk
-    if (!disk_ || e.isCached(n, f, show)) return e.renderRegion(n, f, show);
+    if (!disk_ || e.isCached(n, f, show)) return e.renderRegion(n, f, show, only);
     const uint64_t key = DiskCache::key(e.hash(n, f), show);
     if (ImagePtr img = disk_->load(key)) {
         if (fromDisk) *fromDisk = true;
         return img;
     }
     auto t0 = std::chrono::steady_clock::now();
-    ImagePtr img = e.renderRegion(n, f, show);
+    ImagePtr img = e.renderRegion(n, f, show, only);
     double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     if (ms >= diskCacheMinMs) disk_->store(key, img);
     return img;
@@ -694,9 +701,18 @@ bool App::shouldCancelPass() const {
     return passIsRefine_ || nowMs() - passStartMs_ > 120;
 }
 
-uint64_t App::viewStamp(Engine& eng, Node* n, Node* b, double f, double sc) {
+// What the viewer looks at, for the engine: nothing given up when no layer is named (Engine::focus).
+static void focusOn(Engine& e, Node* n, Node* b, const std::string& layer, double f) {
+    std::vector<Node*> roots;
+    if (!layer.empty()) roots.push_back(n);
+    if (!layer.empty() && b) roots.push_back(b);
+    e.focus(roots, layer, f);
+}
+
+uint64_t App::viewStamp(Engine& eng, Node* n, Node* b, double f, double sc, const std::string& layer) {
     if (!n || !comp) return 0;
     eng.setScale(sc);
+    focusOn(eng, n, b, layer, f);
     uint64_t h = hashCombine(eng.hash(n, f), b ? eng.hash(b, f) : 0x51ab);
     const Comp& c = *comp;
     char buf[160];
@@ -744,7 +760,7 @@ bool App::revalStep(Engine& eng, double budgetMs) {
         Node* b = cf.compare.empty() || !comp ? nullptr : comp->find(cf.compare);
         if (!n || (!cf.compare.empty() && !b)) continue;
         try {
-            if (viewStamp(eng, n, b, key.second, cf.scale) == cf.content) {
+            if (viewStamp(eng, n, b, key.second, cf.scale, cf.r.layer) == cf.content) {
                 cf.gen = eg;
                 ++kept;
             }
@@ -996,9 +1012,9 @@ void App::syncViewer() {
 }
 
 void App::requestAuxView(const std::string& viewer, const std::string& node, const std::string& compare, double f, const Box& region,
-                         double scale) {
+                         double scale, const std::string& layer) {
     AuxReq r;
-    r.node = node, r.compare = compare, r.frame = f, r.region = region, r.scale = scale, r.gen = editGen_;
+    r.node = node, r.compare = compare, r.frame = f, r.region = region, r.scale = scale, r.layer = layer, r.gen = editGen_;
     {
         std::lock_guard<std::mutex> l(auxM_);
         auto it = auxWant_.find(viewer);
@@ -1039,7 +1055,7 @@ void App::auxLoop() {
             continue;
         }
         try {
-            ViewResult res = r.node.empty() ? ViewResult() : renderView(*auxEngine_, r.node, r.compare, r.frame, r.scale, r.region);
+            ViewResult res = r.node.empty() ? ViewResult() : renderView(*auxEngine_, r.node, r.compare, r.frame, r.scale, r.region, r.layer);
             res.serial = ++resultSerial_;
             {
                 std::lock_guard<std::mutex> l(auxM_);
@@ -1106,6 +1122,24 @@ void App::setGesture(bool on) {
     if (shownScale_ < target) requestView();
 }
 
+void App::setViewLayer(const std::string& layer) {
+    bool underWay;
+    {
+        std::lock_guard<std::mutex> l(reqM_);
+        if (viewLayer_ == layer) return;
+        viewLayer_ = layer;
+        underWay = reqGen_ != doneGen_;
+    }
+    // the picture on screen holds every layer (the usual comp): nothing to render
+    if (const ViewResult r = result(); !underWay && r.image && r.shows(layer)) return;
+    requestView(true);  // (a paused viewer too: it can't show the layer without)
+}
+
+std::string App::viewLayer() {
+    std::lock_guard<std::mutex> l(reqM_);
+    return viewLayer_;
+}
+
 ViewResult App::result() {
     std::lock_guard<std::mutex> l(resM_);
     return result_;
@@ -1122,13 +1156,14 @@ Box App::viewBox(const Format& fmt, const Box& d, double sc, const Box& region) 
     return show;
 }
 
-bool App::diskHasView(const std::string& nodeName, double f, double sc, const Box& region) {
+bool App::diskHasView(const std::string& nodeName, double f, double sc, const Box& region, const std::string& layer) {
     if (!disk_) return false;
     auto cl = readComp("disk check");
     Node* n = comp ? comp->find(nodeName) : nullptr;
     if (!n) return false;
     try {
         engine_->setScale(sc);
+        focusOn(*engine_, n, nullptr, layer, f);
         Format fmt = n->format(*engine_, f);
         Box show = viewBox(fmt, engine_->dod(n, f), sc, region);
         return !show.empty() && disk_->has(DiskCache::key(engine_->hash(n, f), show));
@@ -1138,31 +1173,35 @@ bool App::diskHasView(const std::string& nodeName, double f, double sc, const Bo
 }
 
 ViewResult App::renderView(Engine& eng, const std::string& nodeName, const std::string& compare, double f, double sc,
-                           const Box& region) {
+                           const Box& region, const std::string& layer) {
     ViewResult r;
     r.node = nodeName;
     r.frame = f;
     r.scale = sc;
+    r.layer = layer;
     auto cl = readComp(&eng == engine_.get() ? "viewer" : "read-ahead / other viewer");
     eng.resetCancel();
     Node* n = comp ? comp->find(nodeName) : nullptr;
     if (!n) return r;
+    Node* b = !compare.empty() && compare != nodeName ? comp->find(compare) : nullptr;
     try {
         auto t0 = std::chrono::steady_clock::now();
         eng.setScale(1.0);
+        focusOn(eng, n, b, layer, f);
         r.format = n->format(eng, f);
         eng.setScale(sc);
         Format fmt = n->format(eng, f);
         Box d = eng.dod(n, f);
         Box show = viewBox(fmt, d, sc, region);
         r.whole = !show.empty() && show == viewBox(fmt, d, sc, Box());
+        r.lean = eng.lean(n, f) || (b && eng.lean(b, f));
         if (!show.empty()) r.image = renderCached(eng, n, f, show, &r.fromDisk);
         // A/B: the other node over the same pixels
-        if (Node* b = !compare.empty() && compare != nodeName && comp ? comp->find(compare) : nullptr) {
+        if (b) {
             r.nodeB = compare;
             if (!show.empty()) r.imageB = renderCached(eng, b, f, show, nullptr);
         }
-        r.content = viewStamp(eng, n, !r.nodeB.empty() ? comp->find(r.nodeB) : nullptr, f, sc);
+        r.content = viewStamp(eng, n, b, f, sc, layer);
         r.bbox = d.empty() ? d
                            : Box((int)std::floor(d.x1 / sc), (int)std::floor(d.y1 / sc), (int)std::ceil(d.x2 / sc),
                                  (int)std::ceil(d.y2 / sc));
@@ -1178,7 +1217,7 @@ ViewResult App::renderView(Engine& eng, const std::string& nodeName, const std::
 void App::workerLoop() {
     for (;;) {
         uint64_t gen;
-        std::string nodeName, compare;
+        std::string nodeName, compare, layer;
         double f, target;
         Box region;
         bool coarseAllowed;
@@ -1195,6 +1234,7 @@ void App::workerLoop() {
             target = viewScale_;
             region = viewRegion_;
             compare = compareNode_;
+            layer = viewLayer_;
             coarseAllowed = !playing && autoProxy && !editsPreviewed;  // playback wants finished frames, not previews
         }
         if (revalPending_) {
@@ -1221,7 +1261,7 @@ void App::workerLoop() {
                 std::lock_guard<std::mutex> l(resM_);
                 for (int fr = (int)std::lround(a); fr <= (int)std::lround(b); ++fr) {
                     auto it = frameCache_.find({nodeName, fr});
-                    if (!aheadFresh(nodeName, fr, target, region, compare)) {
+                    if (!aheadFresh(nodeName, fr, target, region, compare, layer)) {
                         next = fr;
                         break;
                     }
@@ -1235,7 +1275,7 @@ void App::workerLoop() {
             uint64_t eg = editGen_;
             busy_ = true;
             try {
-                ViewResult r = renderView(*engine_, nodeName, compare, next, target, region);
+                ViewResult r = renderView(*engine_, nodeName, compare, next, target, region, layer);
                 if (r.error.empty() && r.image) storeFrame(r, eg, target, region, compare);
             } catch (const RenderCancelled&) {
             }
@@ -1275,7 +1315,7 @@ void App::workerLoop() {
         if (coarseAllowed && gesture_ && slow) {
             passes.push_back(gestureScale(target, known->second));
         } else {
-            if (coarseAllowed && target > 1.0 / 16 && slow && !diskHasView(nodeName, f, target, region))  // on disk: no preview needed
+            if (coarseAllowed && target > 1.0 / 16 && slow && !diskHasView(nodeName, f, target, region, layer))  // on disk: no preview needed
                 passes.push_back(std::max(target / 4, 1.0 / 16));
             passes.push_back(target);
         }
@@ -1329,7 +1369,7 @@ void App::workerLoop() {
             const bool prof = profiling_;
             if (prof) engine_->resetProfile();
             try {
-                r = renderView(*engine_, nodeName, compare, f, sc, region);
+                r = renderView(*engine_, nodeName, compare, f, sc, region, layer);
                 r.edits = eg;
                 passMs_[{nodeName, sc}] = r.ms;
                 if (sc == target) lastMs_ = r.ms;
@@ -1500,19 +1540,20 @@ bool App::takeCached(const std::string& node, double f, uint64_t forGen) {
     if (node.empty() || std::fabs(f - std::round(f)) > 1e-9) return false;
     Box region;
     double scale;
-    std::string compare;
+    std::string compare, layer;
     {
         std::lock_guard<std::mutex> l(reqM_);
         if (forGen && reqGen_ != forGen) return false;
         region = viewRegion_;
         scale = viewScale_;
         compare = compareNode_;
+        layer = viewLayer_;
     }
     std::lock_guard<std::mutex> l(resM_);
     auto it = frameCache_.find({node, (int)std::lround(f)});
     if (it == frameCache_.end()) return false;
     const CachedFrame& c = it->second;
-    if (!servesView(c, scale, region, compare)) return false;
+    if (!servesView(c, scale, region, compare, layer)) return false;
     if (forGen) {  // (see above: re-checked here, with the result about to change)
         std::lock_guard<std::mutex> rl(reqM_);
         if (reqGen_ != forGen) return false;
@@ -1552,32 +1593,34 @@ bool App::cacheFrame(double f) const {
     auto self = const_cast<App*>(this);
     Box region;
     double scale;
-    std::string compare;
+    std::string compare, layer;
     {
         std::lock_guard<std::mutex> l(self->reqM_);
         region = viewRegion_;
         scale = viewScale_;
         compare = compareNode_;
+        layer = viewLayer_;
     }
     std::lock_guard<std::mutex> l(self->resM_);
     auto it = frameCache_.find({viewed, (int)std::lround(f)});
-    return it != frameCache_.end() && servesView(it->second, scale, region, compare);
+    return it != frameCache_.end() && servesView(it->second, scale, region, compare, layer);
 }
 
 std::vector<int> App::cachedFrames() {
     Box region;
     double scale;
-    std::string compare;
+    std::string compare, layer;
     {
         std::lock_guard<std::mutex> l(reqM_);
         region = viewRegion_;
         scale = viewScale_;
         compare = compareNode_;
+        layer = viewLayer_;
     }
     std::vector<int> v;
     std::lock_guard<std::mutex> l(resM_);
     for (auto& [k, c] : frameCache_)
-        if (k.first == viewed && servesView(c, scale, region, compare)) v.push_back(k.second);
+        if (k.first == viewed && servesView(c, scale, region, compare, layer)) v.push_back(k.second);
     return v;
 }
 
@@ -1588,12 +1631,13 @@ std::vector<int> App::diskCachedFrames(int first, int last) {
         std::lock_guard<std::mutex> l(reqM_);
         w.region = viewRegion_;
         w.scale = viewScale_;
+        w.layer = viewLayer_;
     }
     w.node = viewed, w.first = first, w.last = std::min(last, first + 5000);
     char k[256];
     std::snprintf(k, sizeof k, "%s|%llu|%g|%d %d %d %d|%d-%d", viewed.c_str(), (unsigned long long)editGen_.load(), w.scale, w.region.x1,
                   w.region.y1, w.region.x2, w.region.y2, w.first, w.last);
-    w.key = k;
+    w.key = k + ("|" + w.layer);
     std::lock_guard<std::mutex> l(diskM_);
     if (diskWant_.key != w.key) {  // something else to scan: ask the scanner (it never blocks the UI)
         diskWant_ = w;
@@ -1638,6 +1682,7 @@ void App::diskScanLoop() {
             if (!n) { stale = true; break; }
             try {
                 diskEngine_->setScale(w.scale);
+                focusOn(*diskEngine_, n, nullptr, w.layer, f);
                 const uint64_t h = diskEngine_->hash(n, f);
                 const auto mk = std::make_tuple(h, w.scale, w.region.x1, w.region.y1, w.region.x2, w.region.y2);
                 auto it = shown.find(mk);
@@ -1678,18 +1723,21 @@ static bool regionServes(bool whole, const Box& have, const Box& want) {
     return !want.empty() && !have.empty() && have.intersect(want) == want;
 }
 
-bool App::servesView(const CachedFrame& c, double scale, const Box& region, const std::string& compare) const {
+bool App::servesView(const CachedFrame& c, double scale, const Box& region, const std::string& compare,
+                     const std::string& layer) const {
     // (a frame rendered with an A/B compare still holds A: it serves the plain view as well)
     if (c.gen != editGen_ || (c.compare != compare && !compare.empty())) return false;
+    if (!c.r.shows(layer)) return false;
     if (c.scale == scale) return regionServes(c.r.whole, c.region, region);
     return c.scale > scale && regionServes(c.r.whole, c.region, region);
 }
 
-bool App::aheadFresh(const std::string& node, int f, double scale, const Box& region, const std::string& compare) {
+bool App::aheadFresh(const std::string& node, int f, double scale, const Box& region, const std::string& compare,
+                     const std::string& layer) {
     auto it = frameCache_.find({node, f});
     if (it == frameCache_.end()) return false;
     const CachedFrame& c = it->second;
-    if (!(c.gen == editGen_ && c.scale == scale && (c.compare == compare || compare.empty()) &&
+    if (!(c.gen == editGen_ && c.scale == scale && c.r.shows(layer) && (c.compare == compare || compare.empty()) &&
           regionServes(c.r.whole, c.region, region)))
         return false;
     // a region of interest: a frame holding far more (the whole image, cached before ROI went on) still
@@ -1704,7 +1752,7 @@ bool App::aheadFresh(const std::string& node, int f, double scale, const Box& re
 void App::aheadLoop(int idx) {
     Engine& E = *aheadEngines_[idx];
     for (;;) {
-        std::string node, compare;
+        std::string node, compare, layer;
         double f0, sc;
         Box region;
         int dir;
@@ -1720,6 +1768,7 @@ void App::aheadLoop(int idx) {
             sc = viewScale_;
             region = viewRegion_;
             compare = compareNode_;
+            layer = viewLayer_;
             dir = playDirSnap_ < 0 ? -1 : 1;
             play = playing;
         }
@@ -1771,14 +1820,14 @@ void App::aheadLoop(int idx) {
             for (int i = 0; i < window; ++i) {
                 int fr = start + step * i;
                 fr = A + (((fr - A) % len) + len) % len;  // around the play range, like playback
-                if (aheadFresh(node, fr, sc, region, compare) || inflight_.count({node, fr})) continue;
+                if (aheadFresh(node, fr, sc, region, compare, layer) || inflight_.count({node, fr})) continue;
                 pick = fr;
                 inflight_.insert({node, fr});
                 break;
             }
             if (pick == INT_MIN && precache_ && !play) {
                 bool all = true;
-                for (int fr = A; fr <= B && all; ++fr) all = aheadFresh(node, fr, sc, region, compare);
+                for (int fr = A; fr <= B && all; ++fr) all = aheadFresh(node, fr, sc, region, compare, layer);
                 if (all) precache_ = false;  // the range is in: precaching is done
             }
         }
@@ -1790,7 +1839,7 @@ void App::aheadLoop(int idx) {
         const uint64_t eg = editGen_;
         try {
             E.resetCancel();
-            ViewResult r = renderView(E, node, compare, pick, sc, region);
+            ViewResult r = renderView(E, node, compare, pick, sc, region, layer);
             if (r.error.empty() && r.image && eg == editGen_) storeFrame(r, eg, sc, region, compare);
             if (std::getenv("STRATA_DEBUG_AHEAD"))
                 std::fprintf(stderr, "ahead%d %d %.0fms %s gen %llu/%llu\n", idx, pick, r.ms, r.error.c_str(),

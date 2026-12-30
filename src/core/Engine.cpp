@@ -8,6 +8,8 @@
 #include "Expr.h"
 
 #include "Comp.h"
+#include "Layers.h"
+#include "Schema.h"
 
 #include <algorithm>
 #include <chrono>
@@ -83,21 +85,31 @@ void Image::dropResident() {
     resident.reset();
 }
 
-ImagePtr RenderArgs::fetch(Node* in, const Box& box) const { return seen(in, engine.request(in, frame, box)); }
+// A picture without the layers nobody wants of the node that fetched it (LayerDrop::Through).
+static ImagePtr onlyNeeded(const LayerNeed* need, ImagePtr img) {
+    if (!need || !img) return img;
+    ChannelSet c = need->keep(img->channels);
+    if (c.size() == img->channels.size()) return img;
+    auto out = std::make_shared<Image>(img->bounds, std::move(c));
+    out->copyFrom(*img);
+    return out;
+}
+
+ImagePtr RenderArgs::fetch(Node* in, const Box& box) const { return fetch(in, box, frame); }
 ImagePtr RenderArgs::fetchResident(Node* in, const Box& box) const {
     if (view) return fetch(in, box);
     t_allowResident = true;
     try {
         ImagePtr r = engine.request(in, frame, box);
         t_allowResident = false;
-        return r;
+        return onlyNeeded(need, r);
     } catch (...) {
         t_allowResident = false;
         throw;
     }
 }
 ImagePtr RenderArgs::fetch(Node* in, const Box& box, double atFrame) const {
-    return seen(in, engine.request(in, atFrame, box));
+    return seen(in, onlyNeeded(need, engine.request(in, atFrame, box)));
 }
 
 DeepPtr RenderArgs::fetchDeep(Node* in, const Box& box) const { return engine.requestDeep(in, frame, box); }
@@ -282,6 +294,7 @@ void Engine::checkMemoGen() {
     dodMemo_.clear();
     chanMemo_.clear();
     hashMemo_.clear();
+    leanMemo_.clear();
     memoGen_ = g;
 }
 
@@ -290,6 +303,182 @@ void Engine::clearMemo() {
     dodMemo_.clear();
     chanMemo_.clear();
     hashMemo_.clear();
+    leanMemo_.clear();
+    focusGen_ = 0;  // (focus() looks at the graph again)
+}
+
+// ---------------------------------------------------------------- one layer looked at
+
+namespace {
+std::string lowered(std::string s) {
+    for (auto& c : s) c = (char)std::tolower((unsigned char)c);
+    return s;
+}
+// Every text in a node's knobs.
+void textsIn(const json& v, LayerNeed& n) {
+    if (v.is_string()) n.add(v.get_ref<const std::string&>());
+    else if (v.is_object())
+        for (auto& [k, x] : v.items()) textsIn(x, n);
+    else if (v.is_array())
+        for (auto& x : v)
+            if (!x.is_number()) textsIn(x, n);
+}
+// ... and in the defaults of the ones that aren't in the comp's file.
+const LayerNeed& defaultTexts(const std::string& type) {
+    static std::mutex m;
+    static std::map<std::string, LayerNeed> known;
+    std::lock_guard<std::mutex> l(m);
+    auto it = known.find(type);
+    if (it == known.end()) {
+        LayerNeed n;
+        if (const ui::NodeDef* d = ui::nodeDef(type))
+            for (auto& k : d->knobs) textsIn(k.def, n);
+        it = known.emplace(type, std::move(n)).first;
+    }
+    return it->second;
+}
+}  // namespace
+
+void LayerNeed::add(const std::string& text) {
+    // words the channel knobs use for things that aren't layers, and one letter (R, A, Z)
+    static const std::set<std::string> plain = {"rgb", "rgba", "alpha", "all", "none", "auto", "luminance", "red", "green", "blue"};
+    if (text.size() < 2) return;
+    std::string t = lowered(text);
+    if (!plain.count(t)) names.insert(std::move(t));
+}
+
+bool LayerNeed::wants(const std::string& layer) const {
+    if (all || layer == "rgba") return true;
+    // the ones nodes look for by a fixed name
+    static const std::set<std::string> fixed = {"depth", "forward", "backward", "motion", "mask", "stmap", "stabilise"};
+    const std::string l = lowered(layer), s = lowered(layers::shortName(layer));
+    if (fixed.count(l)) return true;
+    if (crypto && l.size() > 2 && std::isdigit((unsigned char)l[l.size() - 1]) && std::isdigit((unsigned char)l[l.size() - 2])) return true;
+    // named in full, by its own name without the view layer's, or by what it sits in ("ViewLayer")
+    for (auto& t : names)
+        if (t.find(s) != std::string::npos || (t.size() < l.size() && l[t.size()] == '.' && l.compare(0, t.size(), t) == 0)) return true;
+    return false;
+}
+
+ChannelSet LayerNeed::keep(const ChannelSet& cs) const {
+    if (all) return cs;
+    ChannelSet r;
+    std::map<std::string, bool> known;
+    bool plain = false;
+    for (auto& c : cs) {
+        const std::string l = layers::layerOf(c);
+        auto it = known.find(l);
+        if (it == known.end()) it = known.emplace(l, wants(l)).first;
+        if (it->second) r.push_back(c);
+        plain = plain || l == "rgba";
+    }
+    return plain ? r : cs;  // (no main picture: some nodes then take the first channel there is)
+}
+
+LayerNeed Node::layersNeeded(const LayerNeed& out) const {
+    LayerNeed n = out;
+    if (readsAnyLayer()) n.all = true;
+    if (n.all) return n;
+    n.add(defaultTexts(type));
+    textsIn(params.data, n);
+    return n;
+}
+
+void Engine::focus(const std::vector<Node*>& roots, const std::string& layer, double frame) {
+    static const bool off = std::getenv("WELDER_ALL_LAYERS") != nullptr;  // (for comparisons)
+    const uint64_t g = gGraphGen.load();
+    if (roots == focusRoots_ && layer == focusLayer_ && g == focusGen_) return;
+    std::map<const Node*, Needs> needs;
+    if (!roots.empty() && !off) {
+        // every node on the way to the roots, each after all the ones that read it
+        std::vector<Node*> order;
+        std::map<Node*, std::vector<Node*>> ups;
+        std::vector<std::pair<Node*, size_t>> stack;
+        bool many = false;
+        auto open = [&](Node* n) {
+            if (!n || ups.count(n)) return;
+            std::vector<Node*> u = n->upstream();
+            Node* to = nullptr;
+            if (n->redirect(*this, frame, to) && to) u.push_back(to);  // (a Precomp's own nodes)
+            if (u.empty() && !many) {
+                try {
+                    many = (int)n->channels(*this, frame).size() > kFewChannels;
+                } catch (...) {  // (a missing file: the render reports it)
+                }
+            }
+            ups[n] = std::move(u);
+            stack.emplace_back(n, 0);
+        };
+        for (Node* r : roots) {
+            open(r);
+            while (!stack.empty()) {
+                auto& [n, i] = stack.back();
+                const auto& u = ups[n];
+                if (i < u.size()) open(u[i++]);
+                else order.push_back(n), stack.pop_back();
+            }
+        }
+        if (many) {
+            LayerNeed shown;
+            shown.add(layer);
+            for (Node* r : roots) needs[r].out.add(shown);
+            for (auto it = order.rbegin(); it != order.rend(); ++it) {
+                Needs& n = needs[*it];
+                n.in = (*it)->layersNeeded(n.out);
+                const LayerNeed in = n.in;
+                for (Node* u : ups[*it])
+                    if (u) needs[u].out.add(in);
+            }
+        }
+    }
+    focusRoots_ = roots;
+    focusLayer_ = layer;
+    focusGen_ = g;
+    if (needs == needs_) return;
+    needs_ = std::move(needs);
+    std::lock_guard<std::mutex> l(memoM_);
+    chanMemo_.clear();
+    hashMemo_.clear();
+    leanMemo_.clear();
+}
+
+const LayerNeed* Engine::needOf(const Node* n) const {
+    if (needs_.empty()) return nullptr;
+    const Node::LayerDrop d = n->layerDrop();
+    if (d == Node::LayerDrop::No) return nullptr;
+    auto it = needs_.find(n);
+    if (it == needs_.end()) return nullptr;
+    return d == Node::LayerDrop::Through ? &it->second.in : &it->second.out;
+}
+
+bool Engine::lean(Node* n, double frame) {
+    if (!n || needs_.empty()) return false;
+    Node* to = nullptr;
+    if (n->redirect(*this, frame, to)) return lean(n->bypassed(frame) ? n->input(0) : to, frame);
+    {
+        std::lock_guard<std::mutex> l(memoM_);
+        checkMemoGen();
+        auto it = leanMemo_.find({n, frame, scale_});
+        if (it != leanMemo_.end()) return it->second;
+    }
+    bool r = false;
+    if (const LayerNeed* need = needOf(n)) {
+        const ChannelSet c = n->channels(*this, frame);
+        r = need->keep(c).size() != c.size();
+    }
+    for (size_t i = 0; i < n->inputs.size() && !r; ++i) r = lean(n->inputs[i], n->inputTime((int)i, frame));
+    std::lock_guard<std::mutex> l(memoM_);
+    leanMemo_[{n, frame, scale_}] = r;
+    return r;
+}
+
+ChannelSet Engine::shownChannels(Node* n, double frame) {
+    const ChannelSet c = channels(n, frame);
+    if (!lean(n, frame)) return c;
+    ChannelSet r;  // (another layer that's still there may be missing what a node before would have put in it)
+    for (auto& ch : c)
+        if (const std::string l = layers::layerOf(ch); l == "rgba" || l == focusLayer_ || ch.rfind(focusLayer_ + ".", 0) == 0) r.push_back(ch);
+    return r;
 }
 
 Box Engine::dod(Node* n, double frame) {
@@ -326,6 +515,7 @@ ChannelSet Engine::channels(Node* n, double frame) {
         if (it != chanMemo_.end()) return it->second;
     }
     ChannelSet c = n->channels(*this, frame);
+    if (const LayerNeed* need = needOf(n)) c = need->keep(c);
     std::lock_guard<std::mutex> l(memoM_);
     if (memoGen_ == g0 && g0 == gGraphGen.load()) chanMemo_[{n, frame, scale_}] = c;  // not if the graph changed meanwhile
     return c;
@@ -381,6 +571,11 @@ uint64_t Engine::hash(Node* n, double frame) {
     for (auto& [key, in] : n->knobInputs)  // exposed knobs: what drives them
         if (in) h = hashCombine(hashString(key, h), hash(in, frame));
     if (uint64_t ph = n->pastHash(*this, frame)) h = hashCombine(h, ph);
+    if (const LayerNeed* need = needOf(n)) {  // which layers it leaves out
+        const ChannelSet all = n->channels(*this, frame), kept = need->keep(all);
+        if (kept.size() != all.size())
+            for (auto& c : kept) h = hashString(c, h ^ 0x1a7e25ULL);
+    }
     std::lock_guard<std::mutex> l(memoM_);
     if (memoGen_ == g0 && g0 == gGraphGen.load()) hashMemo_[{n, frame, scale_}] = h;  // not if the graph changed meanwhile
     return h;
@@ -559,6 +754,7 @@ ImagePtr Engine::tile(Node* n, double frame, uint64_t h, int tx, int ty, const B
         if (bigTile) prefetchInputs(n, frame, r);
         auto img = std::make_shared<Image>(r, channels(n, frame));
         RenderArgs args{*this, frame, r};
+        if (n->layerDrop() == Node::LayerDrop::Through) args.need = needOf(n);
         // what the router says about this tile's jobs (Node::gpuTileCandidate); a tile rendered
         // inside this one (an input's) keeps its own
         struct Verdict {
@@ -663,8 +859,10 @@ ImagePtr Engine::request(Node* n, double frame, const Box& box) {
     if (id >= 0) {
         Node* in = n->input(id);
         if (!in) return std::make_shared<Image>(box, rgbaChannels());
-        t_allowResident = allowResident;
-        return request(in, n->inputTime(id, frame), box);
+        const LayerNeed* need = needOf(n);
+        t_allowResident = allowResident && !need;
+        // (what comes out has the channels channels() says, here too)
+        return onlyNeeded(need, request(in, n->inputTime(id, frame), box));
     }
 
     Box d = dod(n, frame);

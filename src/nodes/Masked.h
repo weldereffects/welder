@@ -102,6 +102,7 @@ class Masked : public T {
 public:
     explicit Masked(const std::string& type) : flags_(maskedFlags(type)) {}
 
+    typename T::LayerDrop layerDrop() const override { return T::LayerDrop::No; }  // (it puts the input's channels back itself)
     int maxInputs() const override { return T::maxInputs() + (hasMask() ? 1 : 0); }
     std::string inputLabel(int i) const override { return isMask(i) ? "mask" : T::inputLabel(i); }
     double inputTime(int i, double f) override { return isMask(i) ? f : T::inputTime(i, f); }

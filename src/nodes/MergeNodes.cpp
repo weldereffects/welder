@@ -114,6 +114,7 @@ void mergeDispatch(int op, Image& out, const Image& A, const std::vector<std::pa
 
 class MergeNode : public Node {
 public:
+    LayerDrop layerDrop() const override { return LayerDrop::Named; }
     bool gpuTileCandidate() const override { return true; }  // big tiles while the GPU takes its work
     // B, A, mask, then one free A-n slot after the last connected A.
     int maxInputs() const override {
@@ -448,6 +449,7 @@ public:
 // params: from [..], to [..] (same length; "to" defaults to "from").
 class CopyNode : public Node {
 public:
+    LayerDrop layerDrop() const override { return LayerDrop::Named; }
     int maxInputs() const override { return 3; }
     std::string inputLabel(int i) const override { return i == 0 ? "B" : i == 1 ? "A" : "mask"; }
     // the classic channels row: whole layers copied from A (e.g. "depth", "rgba")

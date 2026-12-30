@@ -9,6 +9,7 @@
 
 #include "../core/Expr.h"
 #include "Masked.h"
+#include "../core/Layers.h"
 #include "NodeUtils.h"
 #include "NoiseLib.h"
 #include "TextRender.h"
@@ -612,10 +613,13 @@ public:
         auto sel = parseChannels(params, "channels", "rgb", out.channels);
         for (auto& cn : sel) {
             const int c = out.ch(cn);
+            // a pattern for each channel by its name, so it's the same whichever others are there
+            const int rank = cn.size() == 1 ? layers::colourRank(cn) : 4;
+            const uint32_t who = rank < 4 ? (uint32_t)rank : (uint32_t)hashString(cn);
             if (c < 0) continue;
             for (int y = out.bounds.y1; y < out.bounds.y2; ++y)
                 for (int x = out.bounds.x1; x < out.bounds.x2; ++x) {
-                    uint32_t h = (uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u ^ seed ^ (uint32_t)c * 83492791u;
+                    uint32_t h = (uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u ^ seed ^ who * 83492791u;
                     h ^= h >> 13;
                     h *= 0x5bd1e995u;
                     h ^= h >> 15;

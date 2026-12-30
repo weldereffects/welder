@@ -15213,6 +15213,120 @@ Connections:  {
         std::filesystem::remove(file);
     });
 
+    // ---- one layer looked at in a pipe with many (Engine::focus, #245)
+    auto manyLayers = [](const std::string& file, int W, int H) {
+        ChannelSet cs = rgbaChannels();
+        for (const char* l : {"diffuse", "spec", "V1.Emit", "V1.Glossy Direct", "V2.Emit"})
+            for (const char* c : {".R", ".G", ".B", ".A"}) cs.push_back(std::string(l) + c);
+        for (const char* c : {"depth.Z", "forward.u", "forward.v", "mask.a", "V1.Normal.X", "V1.Normal.Y", "V1.Normal.Z", "V1.CryptoObject00.R", "V1.CryptoObject00.G"}) cs.push_back(c);
+        Image im(Box(0, 0, W, H), cs);
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x)
+                for (int k = 0; k < im.nch(); ++k) im.px(x, y)[k] = 0.05f + 0.9f * (float)((x * (3 + k) + y * (7 + 2 * k) + k * k * 5) % 97) / 97.0f;
+        ExrWriteOptions o;
+        o.type = ExrPixelType::Float;
+        writeExr(file, im, Format{W, H}, o);
+    };
+
+    test("one layer looked at: the others are left out, and every node's picture stays the same", [&] {
+        const std::string file = (std::filesystem::temp_directory_path() / "welder_focus.exr").string();
+        manyLayers(file, 48, 32);
+        const Box box(0, 0, 48, 32);
+        // the layer's pixels, or the error
+        auto look = [&](Comp& c, const std::string& node, const std::string& layer, bool focus, const std::string& also) {
+            Engine e;
+            std::vector<Node*> roots = {c.find(node)};
+            if (!also.empty()) roots.push_back(c.find(also));
+            std::pair<std::vector<float>, std::string> r;
+            try {
+                if (focus) e.focus(roots, layer, 11);
+                ImagePtr im = e.renderRegion(roots[0], 11, box);
+                ChannelSet cs = layers::channelsIn(im->channels, layer);
+                std::sort(cs.begin(), cs.end());
+                for (auto& ch : cs) {
+                    r.second += ch + " ";
+                    for (int y = 0; y < 32; ++y)
+                        for (int x = 0; x < 48; ++x) r.first.push_back(im->at(x, y, im->ch(ch)));
+                }
+            } catch (const std::exception& ex) {
+                r.second = ex.what();
+            }
+            return r;
+        };
+        auto same = [](const auto& a, const auto& b) {
+            if (a.second != b.second || a.first.size() != b.first.size()) return false;
+            for (size_t i = 0; i < a.first.size(); ++i)  // (the last bit can go either way: four channels at a time or one)
+                if (!(std::fabs(a.first[i] - b.first[i]) <= 1e-5f * std::max(1.0f, std::fabs(a.first[i]))) && !(std::isnan(a.first[i]) && std::isnan(b.first[i]))) return false;
+            return true;
+        };
+        int compared = 0, skipped = 0;
+        for (const std::string& type : NodeRegistry::instance().types()) {
+            if (ui::usesAI(type) || type == "BlenderRender" || type == "BlenderRead") continue;
+            // on its own, and set to a layer or to all of them, and with its mask from the pipe
+            std::vector<json> knobs = {json::object()};
+            if (const ui::NodeDef* d = ui::nodeDef(type)) {
+                auto has = [&](const char* k) { return std::any_of(d->knobs.begin(), d->knobs.end(), [&](auto& x) { return x.name == k; }); };
+                if (has("size") && type.find("Blur") != std::string::npos) knobs[0]["size"] = 3;
+                if (has("channels")) knobs.push_back({{"channels", "all"}}), knobs.push_back({{"channels", "diffuse"}});
+                if (has("mask_channel")) knobs.push_back({{"mask_channel", "in:spec.G"}, {"mix", 0.7}});
+                if (has("Achannels")) knobs.push_back({{"Achannels", "spec"}, {"also_merge", "diffuse"}});
+            }
+            for (const json& k : knobs) {
+                json ins = json::array();
+                auto probe = NodeRegistry::instance().create(type);
+                for (int i = 0; i < std::min(3, probe->maxInputs()); ++i) ins.push_back(i == 0 ? "G" : i == 1 ? "Sh" : "R");
+                auto c = comp(json::array({
+                    {{"name", "R"}, {"type", "Read"}, {"params", {{"file", file}}}},
+                    {{"name", "G"}, {"type", "Grade"}, {"inputs", {"R"}}, {"params", {{"gain", 0.8}, {"channels", "all"}}}},
+                    {{"name", "Sh"}, {"type", "Shuffle"}, {"inputs", {"R"}}, {"params", {{"mapping", {{"R", "V1.Emit.R"}, {"G", "V1.Emit.B"}}}}}},
+                    {{"name", "X"}, {"type", type}, {"inputs", ins}, {"params", k}},
+                    {{"name", "M"}, {"type", "Merge"}, {"inputs", {"X"}}},  // (nothing on A: it passes X through)
+                    {{"name", "T"}, {"type", "Transform"}, {"inputs", {"M"}}, {"params", {{"translate", {2.5, 1.25}}, {"rotate", 7}}}},
+                    {{"name", "D"}, {"type", "Defocus"}, {"inputs", {"T"}}, {"params", {{"defocus", 2}}}},
+                    {{"name", "Wide"}, {"type", "Shuffle"}, {"inputs", {"G", "R"}}, {"params", {{"mapping", {{"R", "diffuse.R"}, {"G", "spec.G"}, {"B", "in2:V2.Emit.B"}, {"A", "V1.Glossy Direct.A"}}}}}},
+                }));
+                for (const char* layer : {"rgba", "diffuse", "V1.Emit"}) {
+                    const auto full = look(*c, "D", layer, false, "");
+                    if (!same(full, look(*c, "D", layer, false, ""))) {
+                        ++skipped;
+                        continue;
+                    }
+                    ++compared;
+                    const bool alone = same(full, look(*c, "D", layer, true, "")), beside = same(full, look(*c, "D", layer, true, "Wide"));
+                    if (!alone || !beside) std::printf("  %s %s, layer %s: differs%s%s\n", type.c_str(), k.dump().c_str(), layer, alone ? "" : " alone", beside ? "" : " beside a node that reads more");
+                    CHECK(alone && beside);
+                }
+            }
+        }
+        std::printf("  %d pictures compared, %d not repeatable\n", compared, skipped);
+        CHECK(compared > 1000);
+
+        // what is left out, and that it's told apart in the caches
+        auto c = comp(json::array({
+            {{"name", "R"}, {"type", "Read"}, {"params", {{"file", file}}}},
+            {{"name", "G"}, {"type", "Grade"}, {"inputs", {"R"}}, {"params", {{"gain", 2}}}},
+            {{"name", "S"}, {"type", "Shuffle"}, {"inputs", {"R"}}, {"params", {{"mapping", {{"R", "diffuse.R"}}}}}},
+            {{"name", "M"}, {"type", "Merge"}, {"inputs", {"G", "S"}}},
+        }));
+        Engine e;
+        Node *R = c->find("R"), *G = c->find("G"), *M = c->find("M"), *S = c->find("S");
+        const uint64_t all = e.hash(G, 1);
+        const ChannelSet every = e.channels(G, 1);
+        e.focus({G}, "rgba", 1);
+        const uint64_t main = e.hash(G, 1);
+        CHECK(main != all && e.lean(G, 1));
+        CHECK(layers::layersIn(e.channels(R, 1)) == (std::vector<std::string>{"depth", "forward", "mask"}));
+        e.focus({G}, "V1.Emit", 1);
+        CHECK(e.hash(G, 1) != main && channelIndex(e.channels(R, 1), "V1.Emit.G") >= 0 && channelIndex(e.channels(R, 1), "V2.Emit.G") >= 0);
+        CHECK(layers::layersIn(e.shownChannels(G, 1)) == (std::vector<std::string>{"V1.Emit"}));
+        e.focus({M}, "rgba", 1);  // the Shuffle reads diffuse: the Read has it, and it goes no further
+        CHECK(channelIndex(e.channels(R, 1), "diffuse.R") >= 0 && channelIndex(e.channels(R, 1), "spec.R") < 0);
+        CHECK(channelIndex(e.channels(S, 1), "diffuse.R") < 0 && channelIndex(e.channels(G, 1), "diffuse.R") < 0);
+        e.focus({}, "", 1);
+        CHECK(e.hash(G, 1) == all && e.channels(G, 1) == every && !e.lean(G, 1));
+        std::filesystem::remove(file);
+    });
+
     std::printf("\n%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

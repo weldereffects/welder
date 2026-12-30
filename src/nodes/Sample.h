@@ -167,9 +167,13 @@ inline void sample(const Image& src, double x, double y, const Filter& f, float*
 
     const bool inside = x0 >= sb.x1 && y0 >= sb.y1 && x1 < sb.x2 && y1 < sb.y2;
     const bool doClamp = so.clamp && f.negativeLobes();
-    float lo[16], hi[16];
+    float loFew[16], hiFew[16];
+    std::vector<float> many;  // images with more channels than that
+    if (doClamp && n > 16) many.resize(n * 2);
+    float* lo = many.empty() ? loFew : many.data();
+    float* hi = many.empty() ? hiFew : many.data() + n;
     if (doClamp)
-        for (size_t c = 0; c < n && c < 16; ++c) {
+        for (size_t c = 0; c < n; ++c) {
             lo[c] = 1e30f;
             hi[c] = -1e30f;
         }
@@ -242,7 +246,7 @@ inline void sample(const Image& src, double x, double y, const Filter& f, float*
             for (size_t c = 0; c < n; ++c)
                 if (map[c] >= 0) {
                     out[c] += w * s[map[c]];
-                    if (doClamp && c < 16 && std::fabs(w) > 1e-6f) {  // a tap with no weight (exactly 0 in theory) doesn't count
+                    if (doClamp && std::fabs(w) > 1e-6f) {  // a tap with no weight (exactly 0 in theory) doesn't count
                         lo[c] = std::min(lo[c], s[map[c]]);
                         hi[c] = std::max(hi[c], s[map[c]]);
                     }
@@ -250,7 +254,7 @@ inline void sample(const Image& src, double x, double y, const Filter& f, float*
         }
     }
     if (doClamp)
-        for (size_t c = 0; c < n && c < 16; ++c)
+        for (size_t c = 0; c < n; ++c)
             if (lo[c] <= hi[c]) out[c] = std::clamp(out[c], lo[c], hi[c]);
 }
 

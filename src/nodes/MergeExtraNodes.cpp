@@ -669,6 +669,7 @@ std::vector<LayerInfo> layersOf(const ChannelSet& cs) {
 
 class LayerContactSheetNode : public Node {
 public:
+    bool readsAnyLayer() const override { return true; }
     Format format(Engine& e, double f) override {
         Format fm = input(0) ? input(0)->format(e, f) : Format();
         if (params.has("size")) {
