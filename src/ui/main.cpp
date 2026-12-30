@@ -31,6 +31,7 @@
 #include "Panels.h"
 #include "McpService.h"
 #include "ScriptRunner.h"
+#include "nodes/MLNodes.h"
 #include "nodes/Scene3D.h"
 #include "nodes/VanishCam.h"
 #include "nodes/ai_tracker/AITrackerNode.h"
@@ -1347,6 +1348,19 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "\n");
             }
             if (pcDone > 0 && frameCount == pcDone + 5 && std::getenv("STRATA_TEST_PRECOMP_COLLAPSE")) graphToggleBackdrop(app, app.node(bd));
+        }
+        // STRATA_TEST_RUNNODE=<AI node>: press Run; print the result once it's attached
+        static bool runDone = false;
+        const bool runTest = std::getenv("STRATA_TEST_RUNNODE") && !opt.screenshot.empty() && !runDone;
+        if (runTest) {
+            const char* rn = std::getenv("STRATA_TEST_RUNNODE");
+            if (frameCount == 15) app.startMLJob(rn, "main");
+            auto* n = dynamic_cast<mlnodes::MLNode*>(app.node(rn));
+            const MLExportStatus es = app.mlExportStatus();
+            if (n && (!n->result("main").empty() || es.failed)) {
+                runDone = true;
+                std::fprintf(stderr, "RUNNODE result=%s %s\n", n->result("main").c_str(), es.label.c_str());
+            }
         }
         // STRATA_TEST_ROTOEXPORT=<roto node>: its points -> a Tracker; print the tracks
         const bool reTest = std::getenv("STRATA_TEST_ROTOEXPORT") && !opt.screenshot.empty() && frameCount < 50;
@@ -2821,7 +2835,7 @@ int main(int argc, char** argv) {
                     scanResult = conflicts.empty() ? 0 : 3;
                     break;
                 }
-            } else if (frameCount > 8 && (settled > 4 || forceShot) && !pipeTest && !playTest && !altTest && !vclickTest && !deepHoverTest && !vdragTest && !sc3Test && !stabTest && !benchTest && !flowTest && !penTest && !markupTest && !vanishTest && !aiTest && !matchTest && !dragTest && !camTest && !swapTest && !exposeTest && !shakeTest && !alignTest && !altDragTest && !messTest && !panelDragTest && !actionsTest && !layersTest && !keysTest && !menuTest && !tmTest && !reTest && !pcTest && !trackTest) {
+            } else if (frameCount > 8 && (settled > 4 || forceShot) && !pipeTest && !playTest && !altTest && !vclickTest && !deepHoverTest && !vdragTest && !sc3Test && !stabTest && !benchTest && !flowTest && !penTest && !markupTest && !vanishTest && !aiTest && !matchTest && !dragTest && !camTest && !swapTest && !exposeTest && !shakeTest && !alignTest && !altDragTest && !messTest && !panelDragTest && !actionsTest && !layersTest && !keysTest && !menuTest && !tmTest && !reTest && !pcTest && !runTest && !trackTest) {
                 if (std::getenv("STRATA_TEST_OPEN")) std::fprintf(stderr, "OPENTEST viewed '%s'\n", app.viewed.c_str());
                 bool ok = savePng(opt.screenshot, fbw, fbh);
                 std::printf("%s %s (%dx%d)\n", ok ? "wrote" : "failed to write", opt.screenshot.c_str(), fbw, fbh);

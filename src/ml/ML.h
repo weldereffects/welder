@@ -19,6 +19,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -26,6 +27,7 @@
 #include <vector>
 
 #include "../core/Params.h"
+#include "../core/Process.h"
 
 namespace strata::ml {
 
@@ -99,7 +101,8 @@ MoveState moveState();
 std::string installDir();
 std::vector<std::string> modelDirs();
 std::string modelLocation(const std::string& id);  // the ready model's folder ("" = not installed)
-void writeModelDirs();                              // <ml home>/model_dirs.json, for the worker
+// <ml home>/model_dirs.json, for the worker. keepJobs: leave the jobs folder an open Welder's worker was told.
+void writeModelDirs(bool keepJobs = false);
 // Where "install by hand" puts a model: its own folder, the models folder when one is set, else <installDir>/<id>.
 std::string handInstallTarget(const std::string& id);
 // Makes that folder with a PUT_FILES_HERE.txt naming the files; returns it.
@@ -185,6 +188,29 @@ std::string submitSimple(const std::string& task, const json& params, const std:
 // Removes a job directory (and its queue entry).
 void removeJob(const std::string& key);
 std::string logTail(const std::string& key, int lines);
+
+// ---- one job in a worker of its own (`welder run`, on a render farm): no queue, no waiting worker
+// Start a worker for just this job; it ends with it, and stops by itself if this process goes away (a farm
+// killing the job). Exit code 0: done, 2: cancelled, else the reason is in the status or the end of `log`.
+std::unique_ptr<Process> startJobProcess(const std::string& key, const std::string& log, std::string* err);
+// Is a machine working on this job right now? A worker renews <job>/beat every 5 seconds, and `welder run` its
+// claim: true as soon as one changes, false after 25 seconds without (it takes that long to say no).
+bool jobBeating(const std::string& key);
+// Only one `welder run` works on a job at a time, over every machine that shares the cache folder.
+class JobClaim {
+public:
+    // Waits while another machine is on the job (`say` gets a line about it, once per state); a claim left by a
+    // machine that died is taken over. The job may be done by the time this returns. Throws if the jobs folder can't be written.
+    static std::unique_ptr<JobClaim> take(const std::string& key, const std::function<void(const std::string&)>& say);
+    ~JobClaim();
+    JobClaim(const JobClaim&) = delete;
+    JobClaim& operator=(const JobClaim&) = delete;
+
+private:
+    JobClaim() = default;
+    struct Impl;
+    std::unique_ptr<Impl> d_;
+};
 
 // ------------------------------------------------------------ frames
 struct NpyImage {

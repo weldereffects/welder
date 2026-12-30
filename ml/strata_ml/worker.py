@@ -12,11 +12,15 @@ worker can be started by Welder or by hand:
                    status.json  {"state": queued|running|done|error|cancelled, "progress": 0-1, "message"}
                    result.json  what the task produced (read by the node)
                    cancel    created by Welder to stop the job
+                   beat      renewed every few seconds while a worker is on the job
                    log.txt   the job's log
   <home>/models/<id>/        downloaded models (<id>/.complete when finished)
   <home>/stop                created by Welder to stop the worker
 
 Run:  python strata_ml_worker.py --home <ml home>
+
+With --job <folder> it runs that one job and exits, leaving the queue and the
+heartbeat alone (`welder run`, for render farms).
 """
 
 import argparse
@@ -59,6 +63,8 @@ def default_home():
 
 def jobs_dir(home):
     """Where Welder puts the jobs: its cache folder's ml-jobs (from <home>/model_dirs.json), else <home>/jobs."""
+    if os.environ.get("STRATA_ML_JOBS_DIR"):  # (--jobs-dir)
+        return os.environ["STRATA_ML_JOBS_DIR"]
     try:
         with open(os.path.join(home, "model_dirs.json"), encoding="utf-8") as f:
             d = json.load(f).get("jobs")
@@ -114,18 +120,55 @@ def probe_packages(home=None):
     return info
 
 
+class Beat:
+    """Renews <job>/beat while a job runs, so another machine sharing the cache folder can tell a job that is
+    being worked on (loading a model for minutes, say) from one whose machine died."""
+
+    SECONDS = 5.0
+
+    def __init__(self, jobdir):
+        self.path = os.path.join(jobdir, "beat")
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def _run(self):
+        n = 0
+        while True:
+            try:
+                atomic_write_json(self.path, {"host": platform.node(), "pid": os.getpid(), "n": n})
+            except OSError:
+                pass
+            n += 1
+            if self.done.wait(self.SECONDS):
+                return
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.done.set()
+        self.thread.join(timeout=5)
+        try:
+            os.remove(self.path)
+        except OSError:
+            pass
+
+
 class Worker:
-    def __init__(self, home, poll=0.5):
+    def __init__(self, home, poll=0.5, probe=True):
         self.home = os.path.abspath(home)
         self.poll = poll
-        for d in ("queue", "jobs", "models"):
-            os.makedirs(os.path.join(self.home, d), exist_ok=True)
+        if probe:  # (a single job needs none of them, and the ML home may be a read-only share)
+            for d in ("queue", "jobs", "models"):
+                os.makedirs(os.path.join(self.home, d), exist_ok=True)
         self.current = None
         self.started = time.time()
-        self.packages = probe_packages(self.home)
-        # the splat environment, tested in the background (starting its python takes a few seconds)
-        threading.Thread(target=self._probe_splat, daemon=True).start()
         self.lock = threading.Lock()
+        self.packages = probe_packages(self.home) if probe else {}
+        # the splat environment, tested in the background (starting its python takes a few seconds)
+        if probe:
+            threading.Thread(target=self._probe_splat, daemon=True).start()
         self.quit = False
         self.loop_time = time.time()  # the main loop's last pass: Welder restarts a worker whose loop hangs between jobs
         self.started_by_welder = False  # Welder launched it: the last Welder to quit stops it (one started by hand stays)
@@ -188,9 +231,15 @@ class Worker:
                 pass
         return None
 
-    def run_job(self, key):
-        jobdir = job_dir(self.home, key)
+    def run_job(self, key, jobdir=None):
+        """Run a job (jobdir: its folder, by default where the ML home says jobs are). Returns the state it ended in."""
+        jobdir = jobdir or job_dir(self.home, key)
+        with Beat(jobdir):
+            return self._run_job(key, jobdir)
+
+    def _run_job(self, key, jobdir):
         ctx = JobContext(self.home, jobdir)
+        state = "error"
         try:
             from .util import apply_hf_token
             apply_hf_token(self.home)
@@ -209,7 +258,12 @@ class Worker:
             atomic_write_json(os.path.join(jobdir, "result.json"), result)
             ctx.status("done", 1.0, result.get("message", "done"))
             ctx.log("done")
+            state = "done"
+        except KeyboardInterrupt:
+            ctx.status("cancelled", ctx.last_progress, "cancelled")
+            raise
         except Cancelled:
+            state = "cancelled"
             ctx.status("cancelled", ctx.last_progress, "cancelled")
             ctx.log("cancelled")
         except Exception as e:  # noqa: BLE001
@@ -228,6 +282,7 @@ class Worker:
             ctx.close()
             from .device import empty_cache
             empty_cache()
+        return state
 
     @staticmethod
     def idle_release_seconds():
@@ -373,6 +428,62 @@ def single_instance(home):
     return True
 
 
+def process_gone(pid):
+    """Whether the process with this id has ended."""
+    if os.name == "nt":
+        import ctypes
+        k = ctypes.windll.kernel32
+        k.OpenProcess.restype = ctypes.c_void_p
+        h = k.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if not h:
+            return k.GetLastError() != 5  # (access denied: it's there)
+        try:
+            return k.WaitForSingleObject(ctypes.c_void_p(h), 0) == 0
+        finally:
+            k.CloseHandle(ctypes.c_void_p(h))
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def stop_with_parent(pid, jobdir, grace=15.0, poll=1.0):
+    """Cancel the job when the `welder run` that started it goes away: farm managers end that process, not its
+    children, and the job would keep the GPU. A task that doesn't stop at its next check is ended after `grace`."""
+    parent = os.getppid()
+
+    def watch():
+        while not process_gone(pid) and (os.name == "nt" or os.getppid() == parent):  # (a killed parent may linger as a zombie)
+            time.sleep(poll)
+        print("the welder that started this job is gone: cancelling it", flush=True)
+        open(os.path.join(jobdir, "cancel"), "w").close()
+        time.sleep(grace)
+        try:
+            atomic_write_json(os.path.join(jobdir, "status.json"),
+                              {"state": "cancelled", "progress": 0.0, "message": "cancelled", "time": time.time()})
+        finally:
+            os._exit(2)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
+def run_one(home, jobdir, parent=None):
+    """--job: this job, now, in this process. Returns the exit code: 0 done, 2 cancelled, 1 failed."""
+    jobdir = os.path.abspath(jobdir)
+    if parent:
+        stop_with_parent(parent, jobdir)
+    from .winfix import fix_torch_openmp
+    fix_torch_openmp()
+    load_tasks()
+    from .util import apply_vram_limit
+    apply_vram_limit()
+    state = Worker(home, probe=False).run_job(os.path.basename(jobdir), jobdir)
+    return {"done": 0, "cancelled": 2}.get(state, 1)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Welder ML worker")
     ap.add_argument("--home", default=os.environ.get("STRATA_ML_HOME") or default_home())
@@ -380,8 +491,13 @@ def main(argv=None):
     ap.add_argument("--log", help="append stdout/stderr to this file")
     ap.add_argument("--started-by-welder", action="store_true",
                     help="(set by Welder) stop when the last Welder using this worker quits")
+    ap.add_argument("--job", help="run the job in this folder and exit (the queue is left alone)")
+    ap.add_argument("--jobs-dir", help="where the other jobs are (with --job)")
+    ap.add_argument("--parent", type=int, help="cancel the job when this process ends (with --job)")
     a = ap.parse_args(argv)
     os.makedirs(a.home, exist_ok=True)
+    if a.jobs_dir:
+        os.environ["STRATA_ML_JOBS_DIR"] = a.jobs_dir
     if a.log:
         f = open(a.log, "a", buffering=1, encoding="utf-8")
         sys.stdout = sys.stderr = f
@@ -389,6 +505,8 @@ def main(argv=None):
     # offline mode (airgapped machines) keeps everything off the network.
     from .util import apply_vram_limit, setup_environment
     off = setup_environment(a.home)
+    if a.job:
+        sys.exit(run_one(a.home, a.job, a.parent))
     if not a.once and not single_instance(a.home):
         print("another Welder ML worker is already running for this ML home: exiting", flush=True)
         return

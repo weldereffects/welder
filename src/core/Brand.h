@@ -24,4 +24,7 @@ std::string configDir();
 // code reads), unless that one is set too. Call first thing in main().
 void aliasEnv();
 
+// Sets WELDER_<x> for this process and what it starts, over one that's set already (a command line option).
+void setEnv(const std::string& x, const std::string& value);
+
 }  // namespace strata::brand

@@ -298,14 +298,17 @@ footer { margin-top: 20px; color: var(--muted); font-size: 13px; border-top: 1px
       <h3>From the command line</h3>
 <!--os:win--><pre>bin\welder.exe render examples\demo.weld -f 1-24 -v
 bin\welder.exe node   examples\demo.weld Look -o look.exr -f 12
+bin\welder.exe run    comp.weld CorridorKey1
 bin\welder.exe info   examples\demo.weld
 bin\welder.exe nk     comp.weld -o shot.nk</pre><!--/os--><!--os:linux--><pre>bin/welder render examples/demo.weld -f 1-24 -v
 bin/welder node   examples/demo.weld Look -o look.exr -f 12
+bin/welder run    comp.weld CorridorKey1
 bin/welder info   examples/demo.weld
 bin/welder nk     comp.weld -o shot.nk</pre><!--/os--><!--os:mac--><pre>Welder.app/Contents/MacOS/welder render examples/demo.weld -f 1-24 -v
+Welder.app/Contents/MacOS/welder run    comp.weld CorridorKey1
 Welder.app/Contents/MacOS/welder info   examples/demo.weld
 Welder.app/Contents/MacOS/welder nk     comp.weld -o shot.nk</pre><!--/os-->
-      <p class="muted" style="margin-top:10px">Add <code>--no-gpu</code> to render on the CPU only.</p>
+      <p class="muted" style="margin-top:10px">Add <code>--no-gpu</code> to render on the CPU only. <code>run</code> does an AI node's job without the editor, for a render farm; docs/ML.md has the details.</p>
     </section>
 
     <!-- ============================================================ -->

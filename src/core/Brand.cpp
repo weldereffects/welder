@@ -78,4 +78,21 @@ void aliasEnv() {
 #endif
 }
 
+void setEnv(const std::string& x, const std::string& value) {
+    for (const char* prefix : {"WELDER_", "STRATA_"}) {
+#if defined(_WIN32)
+        auto wide = [](const std::string& s) {
+            std::wstring w(MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0), 0);
+            MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), w.data(), (int)w.size());
+            return w;
+        };
+        const std::wstring n = wide(prefix + x), v = wide(value);
+        SetEnvironmentVariableW(n.c_str(), v.c_str());
+        _wputenv_s(n.c_str(), v.c_str());
+#else
+        setenv((prefix + x).c_str(), value.c_str(), 1);
+#endif
+    }
+}
+
 }  // namespace strata::brand

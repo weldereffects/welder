@@ -1787,13 +1787,15 @@ public:
         const auto sc = scene();
         json objs = json::array(), tags = json::object();
         int lo = INT_MAX, hi = INT_MIN;
+        bool already = false;  // some frames are refined and current
         auto span = [&](int f) { lo = std::min(lo, f), hi = std::max(hi, f); };
         if (direct()) {
             json fr = json::array(), t = json::object();
             for (int f = a; f <= b; ++f)
                 if (refinedFor(nullptr, 0, f).key.empty()) {
                     fr.push_back(f), t[std::to_string(f)] = refineTag(nullptr, f), span(f);
-                }
+                } else
+                    already = true;
             if (!fr.empty()) objs.push_back({{"id", 0}, {"direct", true}, {"frames", fr}});
             if (!fr.empty()) tags["0"] = t;
         } else {
@@ -1801,7 +1803,11 @@ public:
                 if (o.anchors.empty()) continue;
                 json coarse = json::object(), t = json::object();
                 for (int f = a; f <= b; ++f) {
-                    if (!o.visibleAt(f) || !refinedFor(&o, o.id, f).key.empty()) continue;
+                    if (!o.visibleAt(f)) continue;
+                    if (!refinedFor(&o, o.id, f).key.empty()) {
+                        already = true;
+                        continue;
+                    }
                     const Source src = sourceFor(o, f);
                     if (src.key.empty() || !src.current) continue;
                     coarse[std::to_string(f)] = {ml::jobDir(src.key), src.channel};
@@ -1830,6 +1836,7 @@ public:
         else if (!neural()) s.error = "set Mask Output to ViTMatte, MEMatte or SAM High-Res to refine";
         else if (direct() && !input(1)) s.error = "Direct Refiner refines the mask input: connect it";
         else if (objs.empty()) s.error = direct() ? "every frame is already refined" : "nothing to refine: Track first (or every tracked frame is refined)";
+        s.upToDate = input(0) && neural() && already && objs.empty();
         (void)e;
         return s;
     }
@@ -1951,6 +1958,7 @@ public:
         if (!input(0)) s.error = "connect the src input";
         else if (!n) s.error = "click on the object in the viewer first (click: the object, Shift+click: not it, drag: a box)";
         else if (needed.empty()) s.error = slot == "preview" ? "no anchors on this frame" : "every frame is already tracked from the current anchors";
+        s.upToDate = input(0) && n && needed.empty() && slot == "main";
         (void)anyText;
         return s;
     }
