@@ -784,7 +784,12 @@ void drawImageGenPanel(App& app, UiState& ui, Node* n, const std::function<void(
     rs.busy = rs.exporting || rs.st.state == "queued" || (rs.st.state == "running" && !rs.stale);
 
     // ---- run: Generate / Cancel, progress, what went wrong
-    generateBar(app, *g, s, rs);
+    if (aiHidden()) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextDisabled("%s. What this node already made still renders.", kAIHiddenNote);
+        ImGui::PopTextWrapPos();
+    } else
+        generateBar(app, *g, s, rs);
     statusBanner(*g, s, rs);
     sourceChip(app, *g);
     contactSheet(app, ui, *g, rs);
@@ -813,7 +818,7 @@ void drawImageGenPanel(App& app, UiState& ui, Node* n, const std::function<void(
             ImGui::PopTextWrapPos();
         }
         if (none) ImGui::SetNextItemOpen(true, ImGuiCond_Appearing);
-        if (ImGui::TreeNode("Download a model")) {
+        if (!aiHidden() && ImGui::TreeNode("Download a model")) {
             for (const char* id : {"flux2-klein-4b", "flux3-klein", "flux2-klein-9b", "flux2-dev"}) drawMLModelRow(app, id);
             ImGui::PushTextWrapPos(0);
             ImGui::TextDisabled("Gated models: accept the licence on Hugging Face first, and set your Hugging Face "
@@ -847,7 +852,7 @@ void drawImageGenPanel(App& app, UiState& ui, Node* n, const std::function<void(
 
     // ---- the worker and the job's log (as every ML node)
     if (kit::beginCard("##ig_worker", "ML worker")) {
-        drawMLWorker(app, "diffusers");
+        if (!aiHidden()) drawMLWorker(app, "diffusers");
         const std::string shown = !job.empty() ? job : res;
         if (!shown.empty() && ImGui::TreeNode("log")) {
             std::string t = ml::logTail(shown, 14);

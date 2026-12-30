@@ -456,7 +456,7 @@ public:
         auto m = means_.get(key, [&] {
             auto res = std::make_shared<std::array<double, 3>>(std::array<double, 3>{0, 0, 0});
             if (D.empty()) return std::shared_ptr<const std::array<double, 3>>(res);
-            ImagePtr im = a.engine.renderRegion(input(0), fr, D);
+            ImagePtr im = a.engine.renderRegion(input(0), fr, D, {"R", "G", "B"});
             const int ch[3] = {im->ch("R"), im->ch("G"), im->ch("B")};
             const int step = std::max(1, (int)std::sqrt((double)D.width() * D.height() / 300000.0));
             double n = 0;

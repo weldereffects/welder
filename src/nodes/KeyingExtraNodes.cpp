@@ -207,6 +207,7 @@ public:
         if (D.empty()) return;
         uint64_t key = hashCombine(a.engine.hash(this, f), ((uint64_t)(uint32_t)D.x1 << 32) ^ (uint32_t)D.y1);
         key = hashCombine(key, ((uint64_t)(uint32_t)D.x2 << 32) ^ (uint32_t)D.y2);
+        key = hashCombine(key, a.viewId());
         auto P = plates_.get(key, [&] { return build(a, D); });
         const std::string method = params.str("method", "subtract");
         const float amount = (float)std::clamp(params.num("amount", f, 1), 0.0, 2.0);

@@ -258,11 +258,10 @@ void workerSection(App& app, const std::string& needPkg) {
     }
     // Hugging Face token for gated models
     static char tok[256] = {0};
-    static bool loaded = false;
-    if (!loaded) {
-        std::string t = ml::hfToken();
-        std::strncpy(tok, t.c_str(), sizeof(tok) - 1);
-        loaded = true;
+    static std::string loadedFrom;  // the ML folder it was read from (Preferences can change that)
+    if (const std::string h = ml::home(); loadedFrom != h) {
+        std::snprintf(tok, sizeof tok, "%s", ml::hfToken().c_str());
+        loadedFrom = h;
     }
     label("HF token");
     ImGui::SetNextItemWidth(std::min(220.0f, ImGui::GetContentRegionAvail().x - 50));
@@ -329,7 +328,15 @@ void modelRow(App& app, const std::string& id, const ModelStatus* known = nullpt
         } else {
             // "manual": weights whose licence we haven't confirmed for redistribution: installed by hand only
             if (info.value("manual", false)) {
-                ImGui::TextColored(kBad, "missing  ");
+                ImGui::TextColored(kWarn, "by hand  ");
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Not installed. Welder doesn't download this one itself, because the terms its weights may be\n"
+                                      "used under aren't clear: %s.\n"
+                                      "It's optional. Its page has the files: read the terms there, then use install by hand.",
+                                      info.value("license", std::string()).c_str());
+                ImGui::SameLine();
+                if (ImGui::SmallButton("page")) ml::openFolder(info.value("license_url", std::string()));
+                if (ImGui::IsItemHovered()) ImGui::SetTooltip("Opens %s", info.value("license_url", std::string()).c_str());
                 ImGui::SameLine();
             } else {
                 char b[64];
@@ -482,6 +489,13 @@ void drawManageModelsButton(UiState& ui) {
 void drawAITrackerML(App& app, UiState& ui, Node* n) {
     ImGui::PushID("aitrackerml");
     ImGui::SeparatorText("ML");
+    if (aiHidden()) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextDisabled("%s. What this node already made still renders.", kAIHiddenNote);
+        ImGui::PopTextWrapPos();
+        ImGui::PopID();
+        return;
+    }
     if (ml::packageDir().empty()) {
         ImGui::TextColored(kBad, "The ml folder is missing next to Welder: the model downloads need it.");
         ImGui::PopID();
@@ -507,6 +521,13 @@ void drawMLPanel(App& app, UiState& ui, Node* n) {
     if (!m) return;
     ImGui::PushID("mlpanel");
     ImGui::SeparatorText("ML");
+    if (aiHidden()) {
+        ImGui::PushTextWrapPos(0);
+        ImGui::TextDisabled("%s. What this node already made still renders.", kAIHiddenNote);
+        ImGui::PopTextWrapPos();
+        ImGui::PopID();
+        return;
+    }
     if (ml::packageDir().empty()) {
         ImGui::TextColored(kBad, "The ml folder is missing next to Welder: these nodes need it.");
         ImGui::PopID();
@@ -745,6 +766,59 @@ void pickFolder(UiState& ui, const char* title, const std::string& start, std::f
     }, start);
 }
 
+// Preferences > ML models > ML folder: the Python environments, and the models folder's default place.
+void mlFolderBox(App& app, UiState& ui) {
+    prefsBox("ML folder");
+    ImGui::TextWrapped("Where Set up ML puts the Python environments the AI nodes run in, with their settings and small caches.");
+    const std::string dir = ml::home();
+    const bool env = ml::homeFromEnv();
+    const char* why = env                                          ? "WELDER_ML_HOME is set, so it decides. Unset it to pick the folder here."
+                      : ml::moveState().running                    ? "Models are being moved: wait until that's done."
+                      : ml::setupState().running                   ? "ML setup is running: wait until it's done."
+                      : worker().online && !worker().job.empty()   ? "The ML worker is running a job: wait until it's done."
+                                                                   : nullptr;
+    auto use = [&app](const std::string& d) {
+        if (app.setMlHome(d)) modelsPageState().dirty = true;
+    };
+    kit::rowLabel("folder");
+    static char buf[1024];
+    static std::string shown;
+    if (shown != dir) {
+        std::snprintf(buf, sizeof buf, "%s", dir.c_str());
+        shown = dir;
+    }
+    const float bw = ImGui::CalcTextSize("Browse...").x + ImGui::GetStyle().FramePadding.x * 2;
+    ImGui::BeginDisabled(why != nullptr);
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - bw * 3 - ImGui::GetStyle().ItemSpacing.x * 3 - 8);
+    ImGui::InputText("##mlhome", buf, sizeof buf);
+    if (ImGui::IsItemDeactivatedAfterEdit() && dir != buf) {
+        use(buf);
+        shown.clear();
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Browse...##mlhome", ImVec2(bw, 0))) pickFolder(ui, "ML folder", dir, use);
+    ImGui::SameLine();
+    ImGui::BeginDisabled(app.mlHomeSetting.empty());
+    if (ImGui::Button("Default##mlhome", ImVec2(bw, 0))) use("");
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", ml::defaultHome().c_str());
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Open##mlhome", ImVec2(bw, 0))) {
+        std::error_code ec;
+        std::filesystem::create_directories(ml::fsPath(dir), ec);
+        ml::openFolder(dir);
+    }
+    kit::skipLabel();
+    ImGui::PushTextWrapPos(0);
+    if (why) ImGui::TextColored(kWarn, "%s", why);
+    else if (ml::pythonPath().empty())
+        ImGui::TextDisabled("ML isn't set up in this folder yet: use Set up ML below, or copy a whole ML folder from another place here.");
+    else ImGui::TextColored(kGood, "ML is set up here");
+    ImGui::PopTextWrapPos();
+    prefsBoxEnd();
+}
+
 bool savePaths(App& app, const ml::ModelPaths& p) {
     modelsPageState().dirty = true;
     if (ml::setModelPaths(p)) return true;
@@ -902,6 +976,8 @@ void drawModelsPrefs(App& app, UiState& ui) {
     const ml::ModelPaths paths = ml::modelPaths();
     const ml::MoveState mv = ml::moveState();
     const bool finding = st.finding.valid();
+
+    mlFolderBox(app, ui);
 
     prefsBox("Models folder");
     ImGui::TextWrapped("Every AI node downloads its models here and looks for them here first. Changes on this page apply at once.");

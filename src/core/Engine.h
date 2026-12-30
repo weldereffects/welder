@@ -98,7 +98,9 @@ public:
     ImagePtr request(Node* n, double frame, const Box& box);
 
     // Render a region of a node using all worker threads (top-level entry point).
-    ImagePtr renderRegion(Node* n, double frame, const Box& box);
+    // `only`: just these channels are kept (0 where the node has none), which in a stream with many
+    // layers saves holding a whole frame of all of them for the three a node looks at.
+    ImagePtr renderRegion(Node* n, double frame, const Box& box, const ChannelSet& only = {});
 
     // Deep samples covering exactly `box` (none outside the node's dod). A flat node's pixels
     // come back as one sample each (deepFromFlat). Deep tiles have their own cache.

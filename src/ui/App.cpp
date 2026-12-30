@@ -1,5 +1,7 @@
 #include "core/Crash.h"
 #include "App.h"
+#include "McpService.h"
+#include "core/Schema.h"
 
 #include <cstring>
 #include "core/Brand.h"
@@ -442,6 +444,9 @@ void App::loadSettings() {
             if (update::compareVersions(updateFound.version, STRATA_VERSION) <= 0) updateFound = {};  // installed since
             cacheDirSetting = j.value("cache_dir", std::string());
             setCacheRoot(cacheDirSetting);
+            mlHomeSetting = j.value("ml_home", std::string());
+            ml::setPreferredHome(mlHomeSetting);
+            hideAITools(j.value("hide_ai", false));
         }
     } catch (...) {
     }
@@ -513,6 +518,9 @@ void App::saveSettings() {
                              {"notes", updateFound.notes}, {"published", updateFound.published}};
     if (cacheDirSetting.empty()) j.erase("cache_dir");
     else j["cache_dir"] = cacheDirSetting;
+    if (mlHomeSetting.empty()) j.erase("ml_home");
+    else j["ml_home"] = mlHomeSetting;
+    j["hide_ai"] = aiHidden();
     writeFileAtomic(settingsPath, j.dump(2), nullptr);
 }
 
@@ -524,6 +532,24 @@ void App::setCacheDir(const std::string& dir) {
     ml::writeModelDirs();  // the worker's job folder too
     saveSettings();
     message("caches now go to " + cacheRoot());
+}
+
+bool App::setMlHome(const std::string& dir) {
+    std::string err;
+    if (!ml::changeHome(dir, &err)) {
+        message("error: " + err);
+        return false;
+    }
+    mlHomeSetting = dir.empty() ? "" : ml::home();
+    saveSettings();
+    message("the ML folder is now " + ml::home());
+    return true;
+}
+
+void App::setHideAI(bool hide) {
+    hideAITools(hide);
+    saveSettings();
+    McpService::instance().apply(*this);  // (AI clients can't drive Welder either)
 }
 
 void App::setDiskCacheGB(double gb) {

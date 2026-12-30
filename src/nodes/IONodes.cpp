@@ -1,4 +1,5 @@
 // Read, Write, Constant, CheckerBoard.
+#include <set>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -9,6 +10,7 @@
 #include <mutex>
 #include <optional>
 
+#include "../core/Layers.h"
 #include "../color/Color.h"
 #include "../color/Hdr.h"
 #include "../core/Expr.h"
@@ -268,7 +270,8 @@ public:
 
     // Decoded files (and their proxy-scale copies) are kept for a few frames;
     // the tile cache does the rest.
-    std::shared_ptr<ExrFile> load(double frame, double scale = 1.0) {
+    // `only`: a file that isn't in the cache is decoded for these channels alone.
+    std::shared_ptr<ExrFile> load(double frame, double scale = 1.0, const ChannelSet& only = {}) {
         auto ffo = fileFrame(frame);
         if (!ffo) return nullptr;
         int ff = *ffo;
@@ -312,12 +315,20 @@ public:
         }
         std::string key = scale == 1.0 ? key0 : key0 + "@" + std::to_string(scale);
         if (auto hit = cached(key)) return hit;
+        if (!only.empty() && !cached(key0)) {
+            std::set<std::string> ls;  // (the reader takes whole layers)
+            for (auto& c : only) ls.insert(layers::layerOf(c));
+            std::string part = "|only";
+            for (auto& l : ls) part += ":" + l;
+            key0 += part, key += part;
+        }
         // Decoded outside the lock, so several frames (playback read-ahead) decode at once;
         // callers wanting the same file wait for the one decode.
         std::shared_ptr<ExrFile> full = once(key0, [&]() -> std::shared_ptr<ExrFile> {
             std::shared_ptr<ExrFile> full;
             ReadOptions o;
             o.raw = cs.empty() || premult;  // premultiplied: convert below, with the colour unpremultiplied
+            o.only = only;
             color::TransformPtr t;
             if (!cs.empty()) {
                 std::string err;
@@ -595,6 +606,16 @@ public:
         auto f = load(a.frame, a.engine.scale());
         if (f) out.copyFrom(*f->image);
     }
+    ImagePtr heldFrame(Engine& e, double frame, const ChannelSet& only) override {
+        // A big file with many layers: only the wanted ones are decoded, unless all of it is in the cache.
+        // (Smaller files are decoded whole: the frame's own render wants the rest soon, from the cache.)
+        ChannelSet some;
+        if (auto h = peek(frame, 1.0); h && h->channels.size() >= 3 * (only.size() + 1) &&
+                                       (size_t)std::max<long>(0, h->bounds.area()) * h->channels.size() * sizeof(float) * 8 > fileCacheBytes())
+            some = only;
+        auto f = load(frame, e.scale(), some);
+        return f ? f->image : nullptr;
+    }
 
 private:
     std::mutex m_;
@@ -635,6 +656,7 @@ private:
 class DeepReadNode : public ReadNode {
 public:
     bool isDeep() const override { return true; }
+    ImagePtr heldFrame(Engine&, double, const ChannelSet&) override { return nullptr; }
     void paramsChanged() override {
         ReadNode::paramsChanged();
         std::lock_guard<std::mutex> l(dm_);

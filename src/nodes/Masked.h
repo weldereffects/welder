@@ -5,7 +5,8 @@
 // untouched. With nothing chosen and no mask, T runs directly and nothing changes.
 //
 // - channels: "all" (the default), "rgb", "alpha", ..., or one layer. For a layer T is shown that layer
-//   as its RGBA (LayerView), so a node that works on RGB works on the layer.
+//   as its RGBA (LayerView), so a node that works on RGB works on the layer. The keyers (kMaskedEachLayer)
+//   do that for every colour layer in turn on "all"; without the knob in the file they work on rgba.
 // - mask: a mask input after T's own inputs, or a channel of the main input ("in:mask.a": nodeMatte).
 //
 // Which types have what is the table in maskedFlags(); the panels (core/Schema.cpp) read it too.
@@ -17,6 +18,7 @@
 #include <memory>
 #include <mutex>
 
+#include "../core/Layers.h"
 #include "NodeUtils.h"
 
 namespace strata {
@@ -27,6 +29,7 @@ enum MaskedFlags {
     kMaskedOwnMix = 4,    // the node has a mix of its own: no second one
     kMaskedAllCh = 8,     // it treats every channel alike already: a layer needs no showing as RGBA
     kMaskedKeyer = 16,    // it makes a matte: on a layer with no alpha of its own that goes to the main alpha
+    kMaskedEachLayer = 32,  // "all": the main picture, then every colour layer as a picture of its own
 };
 
 inline int maskedFlags(const std::string& type) {
@@ -35,15 +38,16 @@ inline int maskedFlags(const std::string& type) {
         auto put = [&](int f, std::initializer_list<const char*> types) {
             for (const char* n : types) m[n] = f;
         };
-        const int M = kMaskedMask, C = kMaskedChannels, X = kMaskedOwnMix, A = kMaskedAllCh, K = kMaskedKeyer;
-        put(M | C, {"Log2Lin", "LensFlare", "Rain", "DropShadow", "EdgeExtend", "ZSlice", "Despill", "PlateExtend",
+        const int M = kMaskedMask, C = kMaskedChannels, X = kMaskedOwnMix, A = kMaskedAllCh, K = kMaskedKeyer, E = kMaskedEachLayer;
+        put(M | C, {"Log2Lin", "LensFlare", "Rain", "DropShadow", "EdgeExtend", "ZSlice",
                     "Bars", "BoxGrid", "CodeRain", "FlowLines", "NoisePattern", "PatternGrid", "Radar", "Scatter", "Shape",
                     "Waveform", "Ramp", "ChromaSpiral", "Flux", "Folded", "Puddle", "LightLeak", "Plasma",
                     "Vignette", "Zap",                     "ChromaticAberration",                     });
         put(M | C | A, {"Stutter", "FrameBlend", "TemporalMedian", "TimeBlur", "TimeEcho", "CameraShake", "Displace", "FlowMap", "IDistort", "Kaleidoscope", "LensDistortion", "Mirror", "Polar", "STMap", "Tile", "Twirl", "InfiniteZoom", "Repeat"});
         put(M | C | A, {"Denoise"});  // (it goes through the chosen layers itself)
-        put(C | K, {"EdgeKey", "ScreenKeyer", "ChromaKeyer", "Keyer", "HueKeyer", "Difference", "MatteRefine"});  // (garbage and core are their masks)
-        put(C, {"ScreenClean"});
+        put(M | C | E, {"Despill", "PlateExtend"});
+        put(C | K | E, {"EdgeKey", "ScreenKeyer", "ChromaKeyer", "Keyer", "HueKeyer", "Difference", "MatteRefine"});  // (garbage and core are their masks)
+        put(C | E, {"ScreenClean"});
         put(C | A, {"GridWarp", "SplineWarp", "TransformMasked"});
         put(M | C | X, {"OCIOCDLTransform", "OCIOColorSpace", "OCIODisplay", "OCIOFileTransform", "OCIOLogConvert",
                         "OCIOLookTransform", "Noise", "ChromaWarp", "Distort", "DistortRGB", "EdgeDetect", "Emboss", "Glass",
@@ -67,12 +71,14 @@ int maskedInput(const std::string& type);
 class LayerView : public FetchView {
 public:
     LayerView(const Node* self, const std::string& layer, const ChannelSet& chans);
+    uint64_t id() const override { return id_; }
     ImagePtr see(Node* in, ImagePtr img) const override;
     ChannelSet swapped(ChannelSet cs) const;  // (twice: as it was)
     bool hasAlpha() const;                    // one of the layer's channels stands in for A
 
 private:
     const Node* self_;
+    uint64_t id_;
     std::vector<std::pair<std::string, std::string>> pairs_;  // layer channel <-> R / G / B / A
     // a big picture every tile asks for is renamed once
     mutable std::mutex m_;
@@ -82,9 +88,14 @@ private:
 // The layer a channel selection names on its own ("diffuse"), or "" (rgb, alpha, a list across layers).
 std::string soleLayer(const Params& p, const std::string& key, const ChannelSet& available);
 
+// The layers that are colour pictures (they have a red, a green and a blue).
+std::vector<std::string> colourLayers(const ChannelSet& chans);
+
 // `made` (the node's own picture, over its own bbox) into `out` in the channels `sel`, by the weights;
 // `src` (the main input over out's bounds, may be null: black) everywhere else.
 void composeMasked(Image& out, const Image* src, const Image& made, const ChannelSet& sel, const MaskMix& mm);
+// The same into an `out` that holds the rest already.
+void composeOver(Image& out, const Image& made, const ChannelSet& sel, const MaskMix& mm);
 
 template <class T>
 class Masked : public T {
@@ -143,14 +154,29 @@ public:
             const ImagePtr same = from ? a.fetch(from, a.region, T::inputTime(id, a.frame)) : std::make_shared<Image>(a.region, out.channels);
             return composeMasked(out, src.get(), *same, sel, mm);
         }
+        if (eachLayer()) {
+            part(a, out, src.get(), "", {"R", "G", "B", "A"}, mm, true);
+            for (const std::string& l : colourLayers(out.channels)) {
+                Engine::cancelPoint();
+                part(a, out, src.get(), l, layers::channelsIn(out.channels, l), mm, false);
+            }
+            return;
+        }
+        std::string layer;
+        if ((flags_ & kMaskedChannels) && !(flags_ & kMaskedAllCh)) layer = soleLayer(this->params, "channels", out.channels);
+        if (!layer.empty() && (flags_ & kMaskedKeyer) && !view(layer, out.channels, a)->hasAlpha()) sel.push_back("A");
+        part(a, out, src.get(), layer, sel, mm, true);
+    }
+
+private:
+    // T's picture of one layer ("": the main one) into out's channels `sel`. `first`: the rest of out comes from src.
+    void part(RenderArgs& a, Image& out, const Image* src, const std::string& layer, const ChannelSet& sel, const MaskMix& mm, bool first) {
+        const std::shared_ptr<LayerView> lv = layer.empty() ? nullptr : view(layer, out.channels, a);
+        if (!first && this->type == "MatteRefine" && !lv->hasAlpha()) return;  // (no matte there to refine)
         Image made;
         made.bounds = a.region.intersect(T::dod(a.engine, a.frame));
         made.channels = T::channels(a.engine, a.frame);
-        std::shared_ptr<LayerView> lv;
-        if ((flags_ & kMaskedChannels) && !(flags_ & kMaskedAllCh))
-            if (const std::string l = soleLayer(this->params, "channels", out.channels); !l.empty()) lv = view(l, out.channels, a);
         if (lv) made.channels = lv->swapped(made.channels);
-        if (lv && (flags_ & kMaskedKeyer) && !lv->hasAlpha()) sel.push_back("A");
         if (!made.bounds.empty() && !sel.empty()) {
             made.data.assign((size_t)made.bounds.area() * made.channels.size(), 0.0f);
             RenderArgs ta{a.engine, a.frame, made.bounds, lv.get()};
@@ -158,14 +184,17 @@ public:
             if (made.resident) imageToHost(made);
         }
         if (lv) made.channels = lv->swapped(made.channels);
-        composeMasked(out, src.get(), made, sel, mm);
+        if (first) composeMasked(out, src, made, sel, mm);
+        else composeOver(out, made, sel, mm);
     }
 
-private:
     const int flags_;
     std::mutex viewM_;
     uint64_t viewHash_ = 0;
-    std::shared_ptr<LayerView> view_;
+    std::map<std::string, std::shared_ptr<LayerView>> views_;
+
+    // "all" picked on a node that does the layers one by one. (Not written in the file: rgba, as before there was a choice.)
+    bool eachLayer() const { return (flags_ & kMaskedEachLayer) && this->params.has("channels") && this->params.data["channels"] == "all"; }
 
     bool hasMask() const { return flags_ & kMaskedMask; }
     bool isMask(int i) const { return hasMask() && i == T::maxInputs(); }
@@ -180,13 +209,14 @@ private:
     // Something is chosen.
     bool configured() const {
         const Params& p = this->params;
-        return maskOn() || ((flags_ & kMaskedChannels) && p.has("channels") && p.data["channels"] != "all");
+        return maskOn() || ((flags_ & kMaskedChannels) && p.has("channels") && (p.data["channels"] != "all" || eachLayer()));
     }
     // ... and it leaves something out: "rgba" on a pipe that carries nothing else is every channel, and T runs directly.
     bool configured(Engine& e, double f) {
         if (!configured()) return false;
         if (maskOn()) return true;
         Node* in = main();
+        if (eachLayer()) return in && !colourLayers(e.channels(in, f)).empty();
         const ChannelSet own = T::channels(e, f), all = in ? unionChannels(own, e.channels(in, f)) : own;
         const ChannelSet sel = parseChannels(this->params, "channels", "all", all);
         return std::any_of(all.begin(), all.end(), [&](const std::string& c) { return channelIndex(sel, c) < 0; });
@@ -195,8 +225,10 @@ private:
     std::shared_ptr<LayerView> view(const std::string& layer, const ChannelSet& chans, RenderArgs& a) {
         const uint64_t h = a.engine.hash(this, a.frame);
         std::lock_guard<std::mutex> l(viewM_);
-        if (!view_ || viewHash_ != h) view_ = std::make_shared<LayerView>(this, layer, chans), viewHash_ = h;
-        return view_;
+        if (viewHash_ != h) views_.clear(), viewHash_ = h;
+        auto& v = views_[layer];
+        if (!v) v = std::make_shared<LayerView>(this, layer, chans);
+        return v;
     }
 };
 

@@ -1555,7 +1555,8 @@ static void drawLookPrefs(App& app, UiState& ui) {
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthFixed, fs * 5.2f);
         ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch);
         std::vector<std::pair<std::string, bool>> rows;  // name, is a category
-        for (auto& c : nodeCategories()) rows.push_back({c, true});
+        for (auto& c : nodeCategories())
+            if (c != "AI" || !aiHidden()) rows.push_back({c, true});
         for (auto& [k, v] : l.nodeColors)
             if (std::find(nodeCategories().begin(), nodeCategories().end(), k) == nodeCategories().end()) rows.push_back({k, false});
         std::string erase;
@@ -1591,7 +1592,7 @@ static void drawLookPrefs(App& app, UiState& ui) {
             std::string ex;
             int count = 0;
             for (auto& d : nodeDefs())
-                if (isCat && d.category == name) {
+                if (isCat && d.category == name && nodeOffered(d.type)) {
                     if (count < 5) ex += (ex.empty() ? "" : ", ") + d.type;
                     ++count;
                 }
@@ -1772,7 +1773,10 @@ static void drawPreferences(App& app, UiState& ui) {
     ImGui::PushStyleColor(ImGuiCol_ChildBg, ImGui::ColorConvertU32ToFloat4(theme().frame));
     ImGui::BeginChild("##prefs_nav", ImVec2(fsz * 10, -footH), ImGuiChildFlags_Borders);
     ImGui::PopStyleColor();
+    auto offered = [](int id) { return !aiHidden() || (id != kPrefsModelsPage && id != 9); };  // (9: the MCP server, for AI clients)
+    if (!offered(page)) page = 5;
     for (auto& pg : kPrefsPages) {
+        if (!offered(pg.id)) continue;
         const ImVec2 p = ImGui::GetCursorScreenPos();
         const float w = ImGui::GetContentRegionAvail().x, h = ImGui::GetFrameHeight() + 4;
         if (ImGui::InvisibleButton(pg.name, ImVec2(w, h))) page = pg.id;
@@ -1829,6 +1833,14 @@ static void drawPreferences(App& app, UiState& ui) {
     if (kit::checkbox("recent nodes", &app.wireSuggestRecent, "The node types you made last")) app.saveSettings();
     if (kit::checkbox("most used nodes", &app.wireSuggestUsed, "The node types you make most often")) app.saveSettings();
     ImGui::Unindent();
+    {
+        bool hide = aiHidden();
+        if (kit::checkbox("Hide AI tools", &hide,
+                          "For work where AI isn't allowed: the AI nodes and RIFE leave the menus, the toolbar, the node search and\n"
+                          "the suggestions, their Run buttons are off, and the ML models and MCP server pages go (the server stops).\n"
+                          "A comp that already has such nodes opens and renders as before, with a note in their panels."))
+            app.setHideAI(hide);
+    }
     if (kit::checkbox("Dropped images bring their sequence", &app.dropSequences,
                       "Dropping one frame of an image sequence on the node graph makes a Read for the whole sequence,\n"
                       "and dropping a folder makes one Read per sequence in it and its subfolders.\n"
@@ -2184,7 +2196,7 @@ static void drawPreferences(App& app, UiState& ui) {
             blender::clearCache();
             app.clearCaches();
         }, nullptr);
-        row("AI job files", "ml-jobs", sizes.mljobs,
+        if (!aiHidden()) row("AI job files", "ml-jobs", sizes.mljobs,
             "The AI nodes' inputs and results: clearing means running those nodes again",
             [] { emptyFolder(fs::path(cacheRoot()) / "ml-jobs"); }, nullptr);
         row("Temporary files", "tmp", sizes.tmp, "Pasted .nk nodes, importer logs", [] { emptyFolder(fs::path(cacheRoot()) / "tmp"); },
@@ -2265,7 +2277,11 @@ static void drawPreferences(App& app, UiState& ui) {
                 std::ofstream out(app.settingsPath, std::ios::binary | std::ios::trunc);
                 out << settingsSnap;
             }
+            const std::string mlHome = app.mlHomeSetting;  // (folders on the ML models page stay changed)
             app.loadSettings();
+            app.mlHomeSetting = mlHome;
+            ml::setPreferredHome(mlHome);
+            McpService::instance().apply(app);
         }
         look() = lookSnap;
         app.themeName = themeSnap;

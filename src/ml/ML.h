@@ -37,8 +37,16 @@ inline std::string pathString(const std::filesystem::path& p) {
 }
 
 // ------------------------------------------------------------ locations
-std::string home();                        // STRATA_ML_HOME, else %LOCALAPPDATA%/Welder/ml or ~/.local/share/strata/ml
+std::string home();                        // WELDER_ML_HOME, else the one picked in Preferences, else defaultHome()
 void setHome(const std::string& dir);      // override (empty = default)
+std::string defaultHome();                 // where it is when nothing says otherwise
+bool homeFromEnv();                        // WELDER_ML_HOME is set: it decides, whatever Preferences says
+// The folder picked in Preferences > ML models ("" = the default). WELDER_ML_HOME wins over it.
+void setPreferredHome(const std::string& dir);
+// Move over to another ML home: the worker of the old one is let go, and the old one's settings (models folder,
+// Hugging Face token, offline mode, ImageGen folders) come along unless the new one has its own. The Python
+// environments aren't copied; models left in the old home stay in use from there. False + reason if the folder can't be used.
+bool changeHome(const std::string& dir, std::string* err);
 void setAppDir(const std::string& exeDir); // where to look for ml/ next to the executable
 std::string packageDir();                  // the directory with strata_ml_worker.py ("" if not found)
 std::string pythonPath();                  // the venv's python ("" when setup hasn't run)
@@ -141,7 +149,7 @@ bool ensureWorkerFor(const std::string& key, std::string* err);
 // When Welder quits: if this Welder used the worker, Welder started it (not a worker run by hand) and no
 // other running Welder is using it, ask it to stop (after the job it's on), so it doesn't keep the
 // models' memory once Welder has closed.
-void releaseWorker();
+void releaseWorker(bool wait = true);  // wait: give it a few seconds, then end its process
 // The ML environment was set up from an older requirements.txt than this Welder's (or before setup
 // recorded it): "Update ML" (runSetup) installs what's new. Cached for a few seconds.
 bool setupOutdated();

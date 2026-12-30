@@ -21,7 +21,19 @@ std::string soleLayer(const Params& p, const std::string& key, const ChannelSet&
     return layer;
 }
 
-LayerView::LayerView(const Node* self, const std::string& layer, const ChannelSet& chans) : self_(self) {
+std::vector<std::string> colourLayers(const ChannelSet& chans) {
+    std::vector<std::string> out;
+    for (const std::string& l : layers::layersIn(chans)) {
+        bool rgb[3] = {};
+        for (const std::string& c : layers::channelsIn(chans, l))
+            if (const int k = layers::colourRank(c); k < 3) rgb[k] = true;
+        if (rgb[0] && rgb[1] && rgb[2] && !layers::isCryptoLevel(l)) out.push_back(l);
+    }
+    return out;
+}
+
+LayerView::LayerView(const Node* self, const std::string& layer, const ChannelSet& chans)
+    : self_(self), id_(hashString(layer)) {
     static const char* slots[4] = {"R", "G", "B", "A"};
     static const std::vector<std::string> names[4] = {{"r", "red", "x", "u"}, {"g", "green", "y", "v"}, {"b", "blue", "z", "w"}, {"a", "alpha"}};
     std::string at[4];
@@ -39,7 +51,9 @@ LayerView::LayerView(const Node* self, const std::string& layer, const ChannelSe
         if (k >= 0 && at[k].empty()) at[k] = c;
         else rest.push_back(c);
     }
-    for (const std::string& c : rest)  // oddly named ones: the free places in order
+    // Oddly named ones: the free places in order. Next to a whole R G B they are extras (mask1, mask2), not the alpha.
+    if (!at[0].empty() && !at[1].empty() && !at[2].empty()) rest.clear();
+    for (const std::string& c : rest)
         for (int i = 0; i < 4; ++i)
             if (at[i].empty()) {
                 at[i] = c;
@@ -101,9 +115,13 @@ ImagePtr LayerView::see(Node* in, ImagePtr img) const {
 }
 
 void composeMasked(Image& out, const Image* src, const Image& made, const ChannelSet& sel, const MaskMix& mm) {
-    const int n = out.nch();
     if (src) out.copyFrom(*src);
     else std::fill(out.data.begin(), out.data.end(), 0.0f);
+    composeOver(out, made, sel, mm);
+}
+
+void composeOver(Image& out, const Image& made, const ChannelSet& sel, const MaskMix& mm) {
+    const int n = out.nch();
     std::vector<std::pair<int, int>> ch;  // out's channel, made's (-1: it has none, 0 there)
     for (int c = 0; c < n; ++c)
         if (channelIndex(sel, out.channels[c]) >= 0) ch.push_back({c, made.ch(out.channels[c])});

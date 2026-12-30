@@ -95,6 +95,11 @@ ok "then the recent nodes and the most used, none twice" 'echo "$out" | grep -q 
 out=$(run "gpan;sel=K;gat=50,300;key=shift+i;key=6;gat=200,120;gpan;gedge=1;gpan;key=esc" pickscroll)
 ok "a picked wire at the edge scrolls the graph" '[ "$(echo "$out" | grep gpan | sed -n 1p)" = "$(echo "$out" | grep gpan | sed -n 2p)" ] && [ "$(echo "$out" | grep gpan | sed -n 2p)" != "$(echo "$out" | grep gpan | sed -n 3p)" ]'
 
+# ... and past the edge too, as a drag does (#245)
+out=$(run "gpan;sel=K;gat=50,300;key=shift+i;key=6;gat=200,120;gedge=1;gedge=60;gpan;gedge=60;gpan;key=esc;gpan;gedge=60;gpan" pickpast)
+ok "a picked wire past the edge goes on scrolling" '[ "$(echo "$out" | grep gpan | sed -n 2p)" != "$(echo "$out" | grep gpan | sed -n 3p)" ]'
+ok "put away, the graph stays" '[ "$(echo "$out" | grep gpan | sed -n 4p)" = "$(echo "$out" | grep gpan | sed -n 5p)" ]'
+
 # Cutting viewers' pipes: undo puts them back (#46; undo otherwise leaves the viewers' routing alone)
 cat > "$WORK/comp.weld" <<'JSON'
 {"strata": 1, "format": {"width": 640, "height": 360}, "frame_range": [1, 1], "fps": 24,

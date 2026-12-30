@@ -182,9 +182,7 @@ public:
             img->copyFrom(*e.renderRegion(input(0), f, D));
             const float wts[3] = {0.3f, 0.6f, 0.1f};
             auto lum = [&](double fr) {
-                Image t(D, rgbaChannels());
-                t.copyFrom(*e.renderRegion(input(0), fr, D));
-                return luminance(t, wts);
+                return luminance(*e.renderRegion(input(0), fr, D, rgbaChannels()), wts);
             };
             FlowOptions fo;
             fo.detail = params.num("vector_detail", f, 0.3);
@@ -451,7 +449,7 @@ private:
             Box gb = e.dod(input(0), f).intersect(D);
             if (!gb.empty()) {
                 Image t(D, rgbaChannels());
-                t.copyFrom(*e.renderRegion(input(0), f, gb));
+                t.copyFrom(*e.renderRegion(input(0), f, gb, rgbaChannels()));
                 const float wts[3] = {0.3f, 0.6f, 0.1f};
                 Plane L = resize(luminance(t, wts), gw, gh);
                 blurGrid(L.v, gw, gh, (float)(params.num("smoothing", f, 12) * sc / cpx));

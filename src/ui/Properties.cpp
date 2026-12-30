@@ -1590,9 +1590,20 @@ void channelsKnob(Ctx& c, const KnobDef& k, float avail) {
     ChannelSet avail_ch;
     if (Node* in = c.node->input(from)) avail_ch = c.app.nodeInfo(in->name).channels;
     const std::vector<std::string> layers = strata::layers::layersIn(avail_ch);
+    // Plain channels besides R G B A (a mask1 added to the main picture) have boxes too (#245): not on Merge's A / B
+    // rows, and not where only a colour picture can be worked on.
+    std::vector<std::string> extras;
+    const int common = maskedFlags(c.node->type);
+    if (!abRow && !((common & kMaskedChannels) && !(common & kMaskedAllCh)))
+        for (auto& ch : avail_ch)
+            if (ch.find('.') == std::string::npos && ch != "R" && ch != "G" && ch != "B" && ch != "A") extras.push_back(ch);
     auto layerChannels = [&](const std::string& l) {  // short names of a layer's channels
         std::vector<std::string> r;
-        if (l == "rgba" || l == "rgb" || l == "alpha") return std::vector<std::string>{"R", "G", "B", "A"};
+        if (l == "rgba" || l == "rgb" || l == "alpha") {
+            r = {"R", "G", "B", "A"};
+            r.insert(r.end(), extras.begin(), extras.end());
+            return r;
+        }
         ChannelSet part = strata::layers::channelsIn(avail_ch, l);
         strata::layers::sortChannels(part);
         for (auto& ch : part) r.push_back(ch.substr(l.size() + 1));
@@ -1662,12 +1673,13 @@ void channelsKnob(Ctx& c, const KnobDef& k, float avail) {
         if (lay == "all" || lay == "none" || lay == "not in B") val = lay;
         else if (lay == "rgba") {
             const bool r = ons.count("R"), g = ons.count("G"), b = ons.count("B"), a = ons.count("A");
-            if (r && g && b && a) val = "rgba";
-            else if (r && g && b) val = "rgb";
-            else if (!r && !g && !b && a) val = "alpha";
+            const bool plain = std::none_of(extras.begin(), extras.end(), [&](const std::string& x) { return ons.count(x) > 0; });
+            if (plain && r && g && b && a) val = "rgba";
+            else if (plain && r && g && b) val = "rgb";
+            else if (plain && !r && !g && !b && a) val = "alpha";
             else {
                 val = json::array();
-                for (const char* ch : {"R", "G", "B", "A"})
+                for (auto& ch : layerChannels("rgba"))
                     if (ons.count(ch)) val.push_back(ch);
                 if (val.empty()) val = "none";
             }
@@ -1707,7 +1719,9 @@ void channelsKnob(Ctx& c, const KnobDef& k, float avail) {
             else if (o == "alpha") store("rgba", {"A"});
             else {
                 std::set<std::string> all;
-                for (auto& ch : layerChannels(o)) all.insert(ch);
+                if (o == "rgba") all = {"R", "G", "B", "A"};  // (its extras are picked by their boxes)
+                else
+                    for (auto& ch : layerChannels(o)) all.insert(ch);
                 store(o, all);
             }
         }
@@ -1718,20 +1732,27 @@ void channelsKnob(Ctx& c, const KnobDef& k, float avail) {
     if (noBoxes) return;
     // a box per channel
     const bool rgbaLayer = layer == "rgba" || layer == "rgb";
-    std::vector<std::string> chans = rgbaLayer ? std::vector<std::string>{"R", "G", "B", "A"} : layerChannels(layer);
+    const std::vector<std::string> chans = layerChannels(layer);
     // words beside the boxes when they fit; boxes alone (named on hover) when not
     float wordsW = 0;
     const float boxW = std::round(ImGui::GetFrameHeight() * 0.72f) + ImGui::GetStyle().ItemSpacing.x;
     for (auto& ch : chans)
-        wordsW += boxW + 5 + ImGui::CalcTextSize(rgbaLayer ? (ch == "R" ? "red" : ch == "G" ? "green" : ch == "B" ? "blue" : "alpha") : ch.c_str()).x;
+        wordsW += boxW + 5 + ImGui::CalcTextSize(!rgbaLayer ? ch.c_str() : ch == "R" ? "red" : ch == "G" ? "green" : ch == "B" ? "blue" : ch == "A" ? "alpha" : ch.c_str()).x;
     const float room = avail - menuW - 4;
     const bool words = wordsW <= room;
     if (!words && boxW * chans.size() > room) {  // not even the boxes: under the menu
         ImGui::NewLine();
         kit::skipLabel();
     }
+    float x = 0;
     for (auto& ch : chans) {
         ImGui::SameLine();
+        // more boxes than a line holds: they go on under the first ones
+        if (x += boxW; x > avail - (words || boxW * chans.size() <= room ? menuW + 4 : 0)) {
+            ImGui::NewLine();
+            kit::skipLabel();
+            x = boxW;
+        }
         static const std::map<std::string, std::pair<const char*, ImU32>> kRgba = {
             {"R", {"red", IM_COL32(200, 64, 64, 255)}}, {"G", {"green", IM_COL32(70, 170, 80, 255)}},
             {"B", {"blue", IM_COL32(80, 90, 210, 255)}}, {"A", {"alpha", IM_COL32(150, 150, 150, 255)}}};
