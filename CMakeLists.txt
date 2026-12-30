@@ -183,6 +183,7 @@ add_library(strata_core STATIC
   src/nodes/Rife.cpp
   src/nodes/RetimeNodes.cpp
   src/nodes/Splat.cpp
+  src/nodes/MLJob.cpp
   src/nodes/MLNodes.cpp
   src/nodes/TrackMaskScene.cpp
   src/nodes/MaskCombine.cpp
@@ -417,6 +418,10 @@ if(Python3_FOUND)
   # the MCP server as an AI client sees it: `welder mcp --headless` on stdio (tools/mcp_test.sh: the editor's)
   add_test(NAME mcp
            COMMAND ${Python3_EXECUTABLE} tests/mcp_test.py $<TARGET_FILE:welder> --headless
+           WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+  # `welder run`: an AI node's job from the command line, with a stand-in for the model
+  add_test(NAME run_command
+           COMMAND ${Python3_EXECUTABLE} tests/run_command_test.py $<TARGET_FILE:welder>
            WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
   add_test(NAME ml_worker
            COMMAND ${Python3_EXECUTABLE} -m unittest tests/test_ml_worker.py

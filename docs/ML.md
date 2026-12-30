@@ -160,9 +160,10 @@ folder, under `ml-jobs`, and a saved comp remembers which one each node uses. Fo
 other machines to find them:
 
 1. Set the environment variable `WELDER_CACHE_DIR` to the same shared folder on the
-   workstation and on every render machine. (The command line doesn't read the cache
-   folder set in Preferences.)
-2. Run the AI nodes on the workstation, then save the comp.
+   workstation and on every render machine, or give `welder render` `--cache-dir`.
+   (The command line doesn't read the cache folder set in Preferences.)
+2. Run the AI nodes on the workstation, then save the comp. Or run them on the farm
+   too: see [Running a node's job on a render farm](#running-a-nodes-job-on-a-render-farm).
 3. Render as usual: `welder render shot.weld -f 1-100`.
 
 CorridorKey can save its key to a **key folder** instead, and TrackMask can bake to a
@@ -315,6 +316,63 @@ says. `WELDER_ML_PYTHON` and
 offline mode and `WELDER_ML_VRAM_GB` limits the GPU memory the worker uses. A
 worker started by hand reads the model folders Welder uses from
 `<ml home>\model_dirs.json`, and offline mode from the ML home.
+
+## Running a node's job on a render farm
+
+`welder run` does what a node's **Run** button does (**Key** on CorridorKey,
+**Track** on TrackMask), with no editor open. Any farm manager that can start a
+command can use it:
+
+```
+welder run \\server\project\shot01.weld CorridorKey1 --cache-dir \\server\welder-cache
+```
+
+It renders the node's inputs, runs the job on that machine's GPU, and saves in the
+comp file which result the node now shows. It's one job for the node's whole
+range (its **range** knob), so send it to one machine with a big enough card.
+After it, `welder render` with the same cache folder works on any machine, with no
+GPU or ML setup there. The nodes with a job are CorridorKey, AlphaGen, TrackMask,
+ImageGen, GeoGen, LTX, Reconstruct, GaussianSplat, NeRF and Depth.
+
+**What each machine needs**
+
+* The same cache folder: that's where results are. Give `--cache-dir <folder>`, or
+  set `WELDER_CACHE_DIR`. The command line doesn't read Preferences (the cache folder
+  and the ML folder there). `welder render` takes `--cache-dir` too.
+* To run jobs: the ML setup and the node's models. A farm service often runs as
+  another user, who has another default ML home: give `--ml-home <folder>`, or set
+  `WELDER_ML_HOME`.
+* Write access to the comp's folder, to save the result in the comp (or `--no-save`).
+
+**Options**
+
+| | |
+|---|---|
+| `-f 12` | The frame, for nodes that work on a single one (ImageGen, GeoGen) and TrackMask's forward / backward. The comp's first frame if left out. |
+| `--job <name>` | One job of a node that has several: TrackMask `main`, `refine`, `find`, `preview`; NeRF `main`, `render`. Without it the first runs, and TrackMask's **Refine edges** after it when Mask Output uses a refiner. |
+| `--no-save` | Leave the comp file alone. |
+| `-v` | The worker's whole log, instead of the progress alone. |
+| `--no-gpu`, `-t`, `--cache-mb` | For rendering the inputs, as in `welder render`. |
+
+It ends with 0 when the result is there, 1 when something failed (the reason and the
+end of the worker's log are printed) and 2 for a wrong command line. Progress is
+printed as lines that start with a percentage.
+
+**Good to know**
+
+* The job runs from the comp as it's saved. Edits saved while it runs are kept: only
+  that node's result is added. But a comp still open in Welder doesn't have the
+  result, and saving it writes over the file. Open the comp again first, or press
+  **Run** on the node: with the same settings and cache folder it picks up the
+  finished result at once.
+* An AI node above another needs its result first. Run them one after the other.
+* Started twice, a finished job isn't run again. If another machine is on the same
+  job, the second waits for it. A job whose machine died is taken over, after 25
+  seconds without a sign of life.
+* If the farm manager ends `welder`, its worker stops too.
+* ImageGen's seed isn't moved on, so running the same comp again makes the same picture.
+* If results should be readable without the shared cache, set CorridorKey's **key
+  folder**: it's written before the command ends.
 
 ## The nodes
 

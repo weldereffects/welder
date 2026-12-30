@@ -54,6 +54,7 @@ struct JobSpec {
     std::vector<std::string> models;  // must be downloaded first
     int first = 1, last = 1;
     std::string error;             // non-empty: can't run, and why
+    bool upToDate = false;         // ... because there's nothing left to do: every frame is done already
 };
 
 class MLNode : public Node {

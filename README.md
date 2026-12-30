@@ -17,6 +17,7 @@ Two programs share one engine:
 welder_ui shot.weld                          # open the editor (or a .nk script)
 welder render shot.weld -f 1001-1100         # render all Write nodes
 welder node   shot.weld Grade1 -o grade.exr  # render any node to a file
+welder run    shot.weld CorridorKey1         # run an AI node's job, e.g. on a farm machine (docs/ML.md)
 welder bench  shot.weld Write1 Grade1        # cold / cached / after-edit times at 1, 1/2, 1/4 res
 python3 tools/nk2strata.py shot.nk             # .nk script -> shot.weld
 welder nk shot.weld -o shot.nk                # and back: a Welder comp as a .nk script

@@ -8,6 +8,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cctype>
@@ -18,6 +19,7 @@
 #include <map>
 #include <mutex>
 #include <sstream>
+#include <stdexcept>
 #include <thread>
 
 #ifdef _WIN32
@@ -715,14 +717,17 @@ std::vector<std::string> modelDirs() {
     return out;
 }
 
-void writeModelDirs() {
+void writeModelDirs(bool keepJobs) {
     std::error_code ec;
     fs::create_directories(P(home()), ec);
     const ModelPaths mp = modelPaths();
     std::vector<std::string> d = modelDirs();
     // the worker knows <home>/models, and gets the models folder on its own
     d.erase(std::remove_if(d.begin(), d.end(), [&](const std::string& x) { return x == homeModels() || x == mp.dir; }), d.end());
-    json j = {{"dirs", d}, {"jobs", jobsDir()}, {"models_dir", mp.dir}, {"paths", mp.models}};
+    std::string jobs = jobsDir();
+    if (keepJobs)
+        if (json old = readJson(S(P(home()) / "model_dirs.json")); old.is_object()) jobs = old.value("jobs", jobs);
+    json j = {{"dirs", d}, {"jobs", jobs}, {"models_dir", mp.dir}, {"paths", mp.models}};
     std::string cur;
     if (readFile(S(P(home()) / "model_dirs.json"), cur) && cur == j.dump(1)) return;
     writeFileAtomic(S(P(home()) / "model_dirs.json"), j.dump(1));
@@ -1891,6 +1896,131 @@ std::string logTail(const std::string& key, int lines) {
         }
     }
     return s.substr(i);
+}
+
+// ------------------------------------------------------------ one job on its own
+std::unique_ptr<Process> startJobProcess(const std::string& key, const std::string& log, std::string* err) {
+    auto fail = [&](const std::string& why) {
+        if (err) *err = why;
+        return nullptr;
+    };
+    const std::string pkg = packageDir(), py = pythonPath(), h = home();
+    if (pkg.empty()) return fail("the ml folder (strata_ml_worker.py) is missing next to Welder");
+    if (py.empty())
+        return fail("the ML environment isn't set up on this machine (looked in " + h +
+                    "): run Set up ML in Welder here, or name the ML folder with --ml-home or WELDER_ML_HOME");
+    if (std::string why = missingBasePython(P(h) / "venv"); !why.empty()) return fail(why);
+    writeModelDirs(true);
+    std::error_code ec;
+    fs::remove(P(jobDir(key)) / "cancel", ec);
+    fs::remove(P(jobDir(key)) / "status.json", ec);
+    return Process::start({py, S(P(pkg) / "strata_ml_worker.py"), "--home", h, "--job", jobDir(key), "--jobs-dir", jobsDir(),
+                           "--parent", std::to_string(selfPid())}, log, err);
+}
+
+namespace {
+
+std::string claimDir(const std::string& key) { return S(P(jobsDir()) / (key + ".claim")); }
+
+std::string hostName() {
+#ifdef _WIN32
+    const char* n = std::getenv("COMPUTERNAME");
+    return n && *n ? n : "?";
+#else
+    char b[256] = "";
+    return gethostname(b, sizeof b - 1) == 0 && *b ? b : "?";
+#endif
+}
+
+// What a live run keeps changing. ownClaim: leave the claim out (it's ours).
+std::string beats(const std::string& key, bool ownClaim) {
+    std::string all, s;
+    const fs::path d = P(jobDir(key));
+    for (const fs::path& p : {d / "beat", d / "status.json", P(claimDir(key)) / "beat"}) {
+        if (ownClaim && p.parent_path() != d) continue;
+        s.clear();
+        readFile(S(p), s);
+        all += s + "|";
+    }
+    return all;
+}
+
+bool beating(const std::string& key, bool ownClaim) {
+    const std::string first = beats(key, ownClaim);
+    for (int i = 0; i < 50; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        if (beats(key, ownClaim) != first) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+bool jobBeating(const std::string& key) { return beating(key, false); }
+
+struct JobClaim::Impl {
+    std::string dir;
+    std::mutex m;
+    std::condition_variable cv;
+    bool stop = false;
+    std::thread beat;
+};
+
+std::unique_ptr<JobClaim> JobClaim::take(const std::string& key, const std::function<void(const std::string&)>& say) {
+    const fs::path dir = P(claimDir(key));
+    std::error_code ec;
+    fs::create_directories(P(jobsDir()), ec);
+    std::string said;
+    auto tell = [&](const std::string& s) {
+        if (s != said) say(said = s);
+    };
+    for (;;) {
+        if (fs::create_directory(dir, ec)) break;  // (one machine only gets true)
+        if (ec && !fs::exists(dir)) throw std::runtime_error("can't write in " + jobsDir() + ": " + ec.message());
+        std::string who;
+        readFile(S(dir / "beat"), who);
+        who = who.substr(0, who.find(' '));
+        if (said.empty()) tell("this job is marked as running" + (who.empty() ? std::string() : " on " + who) + ": checking");
+        if (beating(key, false)) {
+            if (fs::exists(dir, ec)) tell("waiting for " + (who.empty() ? std::string("another machine") : who) + ", which is running this job");
+            continue;
+        }
+        // nobody there any more. Renamed first: of two machines that see this, one gets it
+        tell("the machine that had this job is gone: taking it over");
+        const fs::path old = P(claimDir(key) + "." + hostName() + "." + std::to_string(selfPid()));
+        fs::rename(dir, old, ec);
+        if (!ec) fs::remove_all(old, ec);
+    }
+    std::unique_ptr<JobClaim> c(new JobClaim());
+    c->d_ = std::make_unique<Impl>();
+    Impl* d = c->d_.get();
+    d->dir = S(dir);
+    d->beat = std::thread([d] {
+        std::unique_lock<std::mutex> l(d->m);
+        for (int n = 0; !d->stop; ++n) {
+            writeFileAtomic(S(P(d->dir) / "beat"), hostName() + " " + std::to_string(selfPid()) + " " + std::to_string(n));
+            d->cv.wait_for(l, std::chrono::seconds(5));
+        }
+    });
+    // a worker that an open Welder started has no claim
+    while (jobStatus(key).state == "running") {
+        tell("this job is marked as running: checking");
+        if (!beating(key, true)) break;
+        tell("waiting for the Welder that is running this job");
+    }
+    return c;
+}
+
+JobClaim::~JobClaim() {
+    if (!d_) return;
+    {
+        std::lock_guard<std::mutex> l(d_->m);
+        d_->stop = true;
+    }
+    d_->cv.notify_all();
+    d_->beat.join();
+    std::error_code ec;
+    fs::remove_all(P(d_->dir), ec);
 }
 
 // ------------------------------------------------------------ npy
