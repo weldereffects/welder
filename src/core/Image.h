@@ -132,6 +132,7 @@ public:
         Box r = bounds.intersect(src.bounds);
         if (r.empty()) return;
         const size_t dn = channels.size(), sn = src.channels.size();
+        if (!dn) return;  // (no channels, no pixels: nothing to point at)
         const size_t w = (size_t)r.width();
         if (src.channels == channels) {
             for (int y = r.y1; y < r.y2; ++y) std::memcpy(px(r.x1, y), src.px(r.x1, y), sizeof(float) * w * dn);

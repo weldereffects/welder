@@ -341,6 +341,7 @@ namespace {
 
 class BlenderRenderNode : public Node {
 public:
+    bool readsAnyLayer() const override { return true; }  // (its render on disk goes by its inputs' hashes: the same whatever is viewed)
     int maxInputs() const override { return 2; }
     std::string inputLabel(int i) const override { return i == 0 ? "cam" : "scn"; }
     bool timeDependent() const override { return true; }

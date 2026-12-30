@@ -325,7 +325,7 @@ const Stamp* stampFor(App& app, const Node* n) {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
         st.w = W;
         st.h = H;
-        st.channels = im.channels;
+        st.channels = t->channels.empty() ? im.channels : t->channels;
     }
     return st.tex ? &st : nullptr;
 }
@@ -4196,7 +4196,7 @@ void drawNodeGraph(App& app, UiState& ui) {
             if (r.node == n->name && r.image) {
                 ImGui::Text("format %dx%d  bbox %d %d %d %d", r.format.width, r.format.height, r.bbox.x1, r.bbox.y1, r.bbox.x2, r.bbox.y2);
                 std::string chs;
-                for (auto& ch : r.image->channels) chs += (chs.empty() ? "" : " ") + ch;
+                for (auto& ch : r.lean ? app.channelsOf(n->name) : r.image->channels) chs += (chs.empty() ? "" : " ") + ch;
                 ImGui::TextWrapped("channels: %s", chs.c_str());
             } else {
                 ImGui::TextDisabled("view the node (1) to see its format, bbox and channels");

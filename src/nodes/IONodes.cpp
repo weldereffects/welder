@@ -605,8 +605,12 @@ public:
         else h = hashCombine(h, 0x6d697373);  // missing: what it shows depends on missing_frames
         return h;
     }
+    LayerDrop layerDrop() const override { return LayerDrop::Named; }
     void render(RenderArgs& a, Image& out) override {
-        auto f = load(a.frame, a.engine.scale());
+        // most of the file's channels aren't wanted (Engine::focus): only the layers that are get decoded
+        ChannelSet some;
+        if (auto h = peek(a.frame, 1.0); h && h->channels.size() >= 2 * out.channels.size()) some = out.channels;
+        auto f = load(a.frame, a.engine.scale(), some);
         if (f) out.copyFrom(*f->image);
     }
     ImagePtr heldFrame(Engine& e, double frame, const ChannelSet& only) override {
@@ -659,6 +663,7 @@ private:
 class DeepReadNode : public ReadNode {
 public:
     bool isDeep() const override { return true; }
+    LayerDrop layerDrop() const override { return LayerDrop::No; }
     ImagePtr heldFrame(Engine&, double, const ChannelSet&) override { return nullptr; }
     void paramsChanged() override {
         ReadNode::paramsChanged();

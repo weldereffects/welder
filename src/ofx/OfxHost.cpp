@@ -1122,6 +1122,7 @@ Box rectToBox(const OfxRectD& r) {
 
 class OfxNode : public Node {
 public:
+    bool readsAnyLayer() const override { return true; }  // (a plugin is told the layers there are and picks by itself)
     PluginEntry* plugin = nullptr;
     std::unique_ptr<EffectObj> inst;
     std::vector<ClipObj*> inputClips;  // node input i -> clip

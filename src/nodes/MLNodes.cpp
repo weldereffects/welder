@@ -1041,6 +1041,7 @@ uint64_t promptsHash(const Node* n) {
 
 class TrackMaskNode : public MLNode {
 public:
+    bool readsAnyLayer() const override { return true; }  // (its baked mattes go by its inputs' hashes: the same whatever is viewed)
     int maxInputs() const override { return 2; }
     std::string inputLabel(int i) const override { return i == 0 ? "src" : "mask"; }
     bool timeDependent() const override { return true; }
