@@ -15259,6 +15259,11 @@ Connections:  {
                 if (!(std::fabs(a.first[i] - b.first[i]) <= 1e-5f * std::max(1.0f, std::fabs(a.first[i]))) && !(std::isnan(a.first[i]) && std::isnan(b.first[i]))) return false;
             return true;
         };
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+        const std::vector<const char*> kLookAt = {"diffuse"};  // (many times slower: the pictures are compared in full in the normal builds)
+#else
+        const std::vector<const char*> kLookAt = {"rgba", "diffuse", "V1.Emit"};
+#endif
         int compared = 0, skipped = 0;
         for (const std::string& type : NodeRegistry::instance().types()) {
             if (ui::usesAI(type) || type == "BlenderRender" || type == "BlenderRead") continue;
@@ -15285,7 +15290,7 @@ Connections:  {
                     {{"name", "D"}, {"type", "Defocus"}, {"inputs", {"T"}}, {"params", {{"defocus", 2}}}},
                     {{"name", "Wide"}, {"type", "Shuffle"}, {"inputs", {"G", "R"}}, {"params", {{"mapping", {{"R", "diffuse.R"}, {"G", "spec.G"}, {"B", "in2:V2.Emit.B"}, {"A", "V1.Glossy Direct.A"}}}}}},
                 }));
-                for (const char* layer : {"rgba", "diffuse", "V1.Emit"}) {
+                for (const char* layer : kLookAt) {
                     const auto full = look(*c, "D", layer, false, "");
                     if (!same(full, look(*c, "D", layer, false, ""))) {
                         ++skipped;
@@ -15299,7 +15304,7 @@ Connections:  {
             }
         }
         std::printf("  %d pictures compared, %d not repeatable\n", compared, skipped);
-        CHECK(compared > 1000);
+        CHECK(compared > 400 * (int)kLookAt.size());
 
         // what is left out, and that it's told apart in the caches
         auto c = comp(json::array({
