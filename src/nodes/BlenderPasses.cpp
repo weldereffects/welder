@@ -18,6 +18,8 @@ namespace cgpasses {
 
 namespace {
 
+const char* const kOnlyThis = "OneViewLayer";  // the LayerRouter inside that leaves the other view layers out
+
 std::string norm(const std::string& s) {  // "Diffuse Direct" -> diffusedirect
     std::string r;
     for (unsigned char c : s)
@@ -151,9 +153,20 @@ void fill(Comp& c, Node* group, Node* read, const Passes& ps) {
         sum = merge("Plus" + columns[i].name, "plus", sum, columns[i].node, 0, columns[i].x, y);
     // the render's other layers, down the outside
     const double outer = -kCol;
+    // the other view layers stay behind (#245): a Cryptomatte after this would read the first one's ids
+    json others = json::array();
+    for (auto& l : layers::layersIn(cs))
+        if (const std::string g = layers::groupOf(l); g != ps.viewLayer && !g.empty() && g != "Composite" && std::find(others.begin(), others.end(), json(g)) == others.end())
+            others.push_back(g);
+    Node* side = dot(top, outer, kDots);
+    if (!others.empty()) {
+        Node* only = add("LayerRouter", kOnlyThis, {{"layers", json::array()}, {"others", "keep"}, {"drop", others}}, outer, kPass);
+        c.setInput(only, 0, side);
+        side = only;
+    }
     Node* all = add("Copy", "OtherLayers", {{"from", json::array()}, {"to", json::array()}, {"layer_copy", "not in B"}}, 0, y);
     c.setInput(all, 0, sum);
-    c.setInput(all, 1, dot(dot(top, outer, kDots), outer, y));
+    c.setInput(all, 1, dot(side, outer, y));
     Node* out = add("Output", "Output", json::object(), 0, y + 90);
     c.setInput(out, 0, all);
     group->ui["blender_read"] = ps.viewLayer;
@@ -279,6 +292,13 @@ bool rebuild(Comp& c, Node* group, const std::string& viewLayer, std::string* er
     return true;
 }
 
+Node* viewLayerSwitch(const Node* group) {
+    if (isBlenderRead(group))
+        for (auto& n : group->comp->nodes)
+            if (n->group == group->name && n->type == "LayerRouter" && n->name.rfind(kOnlyThis, 0) == 0) return n.get();
+    return nullptr;
+}
+
 std::vector<std::string> changedPasses(const Node* group, const ChannelSet& file) {
     std::vector<std::string> r;
     if (!isBlenderRead(group) || file.empty()) return r;
@@ -317,7 +337,9 @@ public:
         std::fill(out.data.begin(), out.data.end(), 0.0f);
         if (!input(0)) return;
         const ImagePtr in = a.fetch(input(0), a.region);
-        const cgpasses::Passes ps = cgpasses::passesOf(in->channels, params.str("view_layer", ""));
+        cgpasses::Passes ps = cgpasses::passesOf(in->channels, params.str("view_layer", ""));
+        if (ps.combined.empty() || ps.parts.empty())  // none picked, or not one of this input's: the first there is
+            if (const auto vls = cgpasses::viewLayers(in->channels); !vls.empty()) ps = cgpasses::passesOf(in->channels, vls.front());
         if (ps.combined.empty()) return;
         auto rgba = [&](const std::string& layer) {
             std::array<int, 4> r = {-1, -1, -1, -1};

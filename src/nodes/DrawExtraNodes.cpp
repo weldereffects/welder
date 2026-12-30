@@ -22,13 +22,7 @@ constexpr double kPi = 3.14159265358979323846;
 // a generator's format: its input's (the background), else the `format` knob, else the project's
 Format genFormat(Node* self, Engine& e, double f) {
     if (self->input(0)) return self->input(0)->format(e, f);
-    Format fm = self->comp ? self->comp->format : Format();
-    if (self->params.has("format")) {
-        auto wh = self->params.vec<2>("format", f, {(double)fm.width, (double)fm.height});
-        fm.width = std::max(1, (int)wh[0]);
-        fm.height = std::max(1, (int)wh[1]);
-    }
-    return scaledFormat(fm, e.scale());
+    return scaledFormat(formatKnob(self->params, f, self->comp ? self->comp->format : Format()), e.scale());
 }
 
 // Draws over an optional background (input 0): rgba premultiplied over it.

@@ -45,6 +45,7 @@ struct Bokeh {
     int blades = 6;
     double rotation = 0;  // degrees
     double aspect = 1;    // x / y (anamorphic: < 1 tall ovals)
+    double par = 1;       // the pixel aspect, already in `aspect` (the gaussian has no aspect of its own)
     int quality = 12;     // the largest kernel radius (px) before working at a reduced resolution
     ImagePtr picture;     // Picture: its luminance (or alpha) is the kernel
     Box pictureBox;
@@ -63,13 +64,14 @@ struct Bokeh {
         halfDiag = std::max(1.0, 0.5 * std::hypot((double)fm.width, (double)fm.height));
     }
 
-    static Bokeh from(const Params& p, double f) {
+    static Bokeh from(const Params& p, double f, double par) {  // par: the picture's pixel aspect
         Bokeh b;
         std::string s = p.str("filter_type", "disc");
         b.shape = s == "bladed" ? Blades : s == "gaussian" ? Gauss : s == "image" ? Picture : Disc;
         b.blades = std::clamp((int)p.num("blades", f, 6), 3, 16);
         b.rotation = p.num("rotation", f, 0);
-        b.aspect = std::clamp(p.num("aspect", f, 1), 0.1, 10.0);
+        b.aspect = std::clamp(p.num("aspect", f, 1) / par, 0.1, 10.0);
+        b.par = par;
         b.quality = std::clamp((int)p.num("quality", f, 12), 2, 64);
         b.catEye = std::clamp(p.num("cat_eye", f, 0), 0.0, 1.0);
         b.swirl = std::clamp(p.num("swirl", f, 0), 0.0, 1.0);
@@ -87,7 +89,7 @@ struct Kernel {
     int R = 0;
     std::vector<int> x0, x1;     // per row (dy = -R..R), x1 < x0: empty
     float spanWeight = 0;        // 1 / covered pixels
-    std::vector<float> g;        // gaussian taps (2R+1)
+    std::vector<float> gx, g;    // gaussian taps, across and up (2R+1)
     std::vector<float> grid;     // picture taps (2R+1)^2
     bool isSpan = false, isGauss = false, isGrid = false;
 };
@@ -100,11 +102,15 @@ Kernel makeKernel(const Bokeh& b, double r) {
     const int R = k.R;
     if (b.shape == Bokeh::Gauss) {
         k.isGauss = true;
-        double sigma = std::max(0.3, r / 2);
-        k.g.resize(2 * R + 1);
-        double s = 0;
-        for (int i = -R; i <= R; ++i) s += (k.g[i + R] = (float)std::exp(-0.5 * i * i / (sigma * sigma)));
-        for (auto& v : k.g) v = (float)(v / s);
+        auto taps = [R](double sigma, std::vector<float>& g) {
+            g.resize(2 * R + 1);
+            double s = 0;
+            for (int i = -R; i <= R; ++i) s += (g[i + R] = (float)std::exp(-0.5 * i * i / (sigma * sigma)));
+            for (auto& v : g) v = (float)(v / s);
+        };
+        // as `aspect`: the larger axis keeps the size
+        taps(std::max(0.3, r / 2 / std::max(1.0, b.par)), k.gx);
+        taps(std::max(0.3, r / 2 * std::min(1.0, b.par)), k.g);
         return k;
     }
     auto inside = [&](double x, double y) {
@@ -194,7 +200,7 @@ std::vector<float> kernelTaps(const Kernel& K) {
             for (int dx = K.x0[dy + R]; dx <= K.x1[dy + R]; ++dx) add(dx, dy, K.spanWeight);
     } else if (K.isGauss) {
         for (int dy = -R; dy <= R; ++dy)
-            for (int dx = -R; dx <= R; ++dx) add(dx, dy, K.g[dx + R] * K.g[dy + R]);
+            for (int dx = -R; dx <= R; ++dx) add(dx, dy, K.gx[dx + R] * K.g[dy + R]);
     } else if (K.isGrid) {
         for (int dy = -R; dy <= R; ++dy)
             for (int dx = -R; dx <= R; ++dx) add(-dx, -dy, K.grid[(size_t)(dy + R) * S + (dx + R)]);
@@ -296,7 +302,7 @@ void convolve(const Buf& src, const Kernel& K, const Box& o, Buf& out) {
                     int sx = x + i;
                     if (sx < src.b.x1 || sx >= src.b.x2) continue;
                     const float* s = src.at(sx, y);
-                    float w = K.g[i + K.R];
+                    float w = K.gx[i + K.R];
                     for (int c = 0; c < n; ++c) d[c] += w * s[c];
                 }
             }
@@ -525,7 +531,7 @@ public:
         const double dof = std::max(0.0, params.num("depth_of_field", f, 0));
         const double size = params.num("size", f, 20) * sc, maxR = std::max(0.0, params.num("maximum", f, 40) * sc);
         const std::string output = params.str("output", "result");
-        Bokeh bk = Bokeh::from(params, f);
+        Bokeh bk = Bokeh::from(params, f, pixelAspect(a.engine, this, f));
         bk.setFrame(nodeFormat(a.engine, this, input(0), f));
         if (bk.shape == Bokeh::Picture) {
             if (!input(1)) bk.shape = Bokeh::Disc;
@@ -757,7 +763,7 @@ public:
         const Box B = a.region.pad(P, P);
         ImagePtr src = a.fetch(input(0), B);
         out.copyFrom(*src);
-        Bokeh bk = Bokeh::from(params, f);
+        Bokeh bk = Bokeh::from(params, f, pixelAspect(a.engine, this, f));
         bk.setFrame(nodeFormat(a.engine, this, input(0), f));
         if (bk.shape == Bokeh::Picture) {
             if (!input(1)) bk.shape = Bokeh::Disc;

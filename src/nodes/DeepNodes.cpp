@@ -485,13 +485,7 @@ public:
 class DeepReformatNode : public DeepOp {
 public:
     Format outFormat(Engine& e, double f) const {
-        Format fm = comp ? comp->format : Format();
-        if (params.has("format")) {
-            auto wh = params.vec<2>("format", f, {(double)fm.width, (double)fm.height});
-            fm.width = std::max(1, (int)wh[0]);
-            fm.height = std::max(1, (int)wh[1]);
-        }
-        return scaledFormat(fm, e.scale());
+        return scaledFormat(formatKnob(params, f, comp ? comp->format : Format()), e.scale());
     }
     Format format(Engine& e, double f) override { return outFormat(e, f); }
     // out = in * s + t
@@ -500,10 +494,12 @@ public:
         const double rx = (double)out.width / std::max(1, in.width), ry = (double)out.height / std::max(1, in.height);
         const std::string m = params.str("resize", "width");
         sx = sy = 1;
-        if (m == "width") sx = sy = rx;
-        else if (m == "height") sx = sy = ry;
-        else if (m == "fit") sx = sy = std::min(rx, ry);
-        else if (m == "fill") sx = sy = std::max(rx, ry);
+        const auto square = [](double p) { return p > 0.01 && p < 100 ? p : 1.0; };
+        const double k = square(in.pixelAspect) / square(out.pixelAspect);  // as Reformat: the picture as shown keeps its shape
+        if (m == "width") sx = rx, sy = rx / k;
+        else if (m == "height") sy = ry, sx = ry * k;
+        else if (m == "fit") sy = std::min(rx / k, ry), sx = sy * k;
+        else if (m == "fill") sy = std::max(rx / k, ry), sx = sy * k;
         else if (m == "distort") sx = rx, sy = ry;
         tx = ty = 0;
         if (params.flag("center", true)) {

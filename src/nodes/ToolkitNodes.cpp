@@ -12,7 +12,7 @@
 namespace strata {
 
 int blurReach(double s);  // (KeyingExtraNodes.cpp)
-void blurNormalized(const Image& src, Image& out, double s, const std::vector<int>& idx, const Box& valid);
+void blurNormalized(const Image& src, Image& out, double s, const std::vector<int>& idx, const Box& valid, double par = 1);
 
 using namespace mograph;
 
@@ -56,7 +56,7 @@ public:
     std::string inputLabel(int i) const override { return i == 1 ? "mask" : ""; }
     ChannelSet channels(Engine& e, double f) override { return withRgba(e, input(0), f); }
     virtual double reach(double f) const = 0;
-    int pad(Engine& e, double f) const { return blurReach(reach(f) * e.scale()); }
+    int pad(Engine& e, double f) const { return blurReach(reach(f) * e.scale() * aspectReach(pixelAspect(e, this, f))); }
     Box dod(Engine& e, double f) override {
         const int p = pad(e, f);
         const Box in = e.dod(input(0), f), b = in.pad(p, p);
@@ -101,15 +101,16 @@ public:
             for (int j = 0; j < 3; ++j) c[j] *= k;
         }
         const double s = std::max(0.1, params.num("size", f, 30)) * sc, s2 = s * std::max(1.0, params.num("spread", f, 4));
+        const double par = pixelAspect(a.engine, this, f);
         // one colour over both blurs, or a core colour hugging the edge and an outer colour further out
         const bool two = params.flag("two_colour", false);
         Image h(a.region, {"R", "G", "B"}), h2;
         if (two) {
             h2 = Image(a.region, {"R", "G", "B"});
-            blurSum(hl, h, {{s, s, 0.6}}, {0, 1, 2});
-            blurSum(hl, h2, {{s2, s2, 0.4}}, {0, 1, 2});
+            blurSum(hl, h, {roundBlur(s, par, 0.6)}, {0, 1, 2});
+            blurSum(hl, h2, {roundBlur(s2, par, 0.4)}, {0, 1, 2});
         } else {
-            blurSum(hl, h, {{s, s, 0.6}, {s2, s2, 0.4}}, {0, 1, 2});
+            blurSum(hl, h, {roundBlur(s, par, 0.6), roundBlur(s2, par, 0.4)}, {0, 1, 2});
         }
         const auto col = params.vec<4>("color", f, {1, 0.28, 0.08, 1});
         const auto col2 = params.vec<4>("outer_color", f, {1, 0.55, 0.15, 1});
@@ -155,11 +156,11 @@ public:
             const float k = highKey(lum3(c), thr, knee);
             for (int j = 0; j < 3; ++j) c[j] *= k;
         }
-        const double s = std::max(0.5, params.num("size", f, 25)) * sc;
+        const double s = std::max(0.5, params.num("size", f, 25)) * sc, par = pixelAspect(a.engine, this, f);
         Image g(a.region, {"R", "G", "B"}), haze(a.region, {"R", "G", "B"});
-        blurSum(hl, g, {{s, s, 0.5}, {s * 2.5, s * 2.5, 0.3}, {s * 6, s * 6, 0.2}}, {0, 1, 2});
+        blurSum(hl, g, {roundBlur(s, par, 0.5), roundBlur(s * 2.5, par, 0.3), roundBlur(s * 6, par, 0.2)}, {0, 1, 2});
         const float lift = (float)std::clamp(params.num("haze", f, 0.1), 0.0, 1.0);
-        if (lift > 0) blurNormalized(all, haze, s * 4, {0, 1, 2}, a.engine.dod(input(0), f));
+        if (lift > 0) blurNormalized(all, haze, s * 4, {0, 1, 2}, a.engine.dod(input(0), f), par);
         const float amt = (float)std::max(0.0, params.num("amount", f, 0.4));
         const auto tint = params.vec<4>("color", f, {1, 1, 1, 1});
         for (int y = a.region.y1; y < a.region.y2 && (Engine::cancelPoint(), true); ++y)

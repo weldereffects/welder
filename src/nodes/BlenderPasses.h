@@ -43,6 +43,8 @@ Node* build(Comp& c, const json& read, const std::string& name, const json& ui, 
 // there goes. False (nothing changed) as above.
 bool rebuild(Comp& c, Node* group, const std::string& viewLayer, std::string* err);
 // The passes the nodes inside read that the file hasn't got, and its passes nothing inside reads.
+// The LayerRouter in there that leaves out the file's other view layers (null: it has only one).
+Node* viewLayerSwitch(const Node* group);
 std::vector<std::string> changedPasses(const Node* group, const ChannelSet& file);
 
 }  // namespace strata::cgpasses

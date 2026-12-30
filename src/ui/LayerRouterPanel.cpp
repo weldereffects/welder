@@ -271,13 +271,48 @@ void drawLayerRouterPanel(App& app, Node* n) {
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("Off: only the layers listed above come out");
     if (!keep || !first) return;
     const auto ls = layerroute::layersIn(first->channels);
+    // the layers of a CG render's view layer stand under it, with one box for all of them (#245)
+    std::vector<std::string> groups = {""};
+    for (auto& l : ls)
+        if (const std::string g = layers::groupOf(l); std::find(groups.begin(), groups.end(), g) == groups.end()) groups.push_back(g);
+    static std::set<std::string> folded;
+    for (auto& g : groups) {
+    if (!g.empty()) {
+        ImGui::PushID(g.c_str());
+        const std::string key = name + "/" + g;
+        const bool shut = folded.count(key) > 0;
+        if (ImGui::ArrowButton("##fold", shut ? ImGuiDir_Right : ImGuiDir_Down)) {
+            if (shut) folded.erase(key);
+            else folded.insert(key);
+        }
+        ImGui::SameLine();
+        int on = 0, all = 0;
+        for (auto& l : ls)
+            if (layers::groupOf(l) == g && !t.replaces(l)) ++all, on += !t.dropped(l);
+        bool pass = on > 0;
+        ImGui::BeginDisabled(all == 0);
+        ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, on > 0 && on < all);
+        if (kit::checkbox(g.c_str(), &pass)) {
+            Table to = t;
+            for (auto& l : ls)
+                if (layers::groupOf(l) == g) to.undrop(l, ls);
+            if (on == all) to.drop.push_back(g);
+            save(to);
+        }
+        ImGui::PopItemFlag();
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("All the layers of this view layer (%d of %d pass)", on, all);
+        ImGui::PopID();
+        if (shut) continue;
+    }
     for (auto& l : ls) {
+        if (layers::groupOf(l) != g) continue;
         ImGui::PushID(l.c_str());
-        ImGui::Indent(button);
+        ImGui::Indent(g.empty() ? button : 2 * button);
         const bool replaced = t.replaces(l);
         bool pass = !replaced && !t.dropped(l);
         ImGui::BeginDisabled(replaced);
-        if (kit::checkbox(l.c_str(), &pass)) {
+        if (kit::checkbox(layers::shortName(l).c_str(), &pass)) {
             Table to = t;
             if (pass) to.undrop(l, ls);
             else to.drop.push_back(l);
@@ -297,8 +332,9 @@ void drawLayerRouterPanel(App& app, Node* n) {
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Put %s on the list above, to rename or rewire it", l.c_str());
         }
-        ImGui::Unindent(button);
+        ImGui::Unindent(g.empty() ? button : 2 * button);
         ImGui::PopID();
+    }
     }
 }
 

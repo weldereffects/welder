@@ -6,6 +6,7 @@
 #include <cstring>
 #include "core/Brand.h"
 #include "Look.h"
+#include "Panels.h"
 #include "core/CacheDir.h"
 #include "io/MovieIO.h"
 #include "core/FrameList.h"
@@ -447,6 +448,7 @@ void App::loadSettings() {
             mlHomeSetting = j.value("ml_home", std::string());
             ml::setPreferredHome(mlHomeSetting);
             hideAITools(j.value("hide_ai", false));
+            setUserFormats(j.value("formats", json::array()));
         }
     } catch (...) {
     }
@@ -521,6 +523,7 @@ void App::saveSettings() {
     if (mlHomeSetting.empty()) j.erase("ml_home");
     else j["ml_home"] = mlHomeSetting;
     j["hide_ai"] = aiHidden();
+    j["formats"] = userFormatsJson();
     writeFileAtomic(settingsPath, j.dump(2), nullptr);
 }
 

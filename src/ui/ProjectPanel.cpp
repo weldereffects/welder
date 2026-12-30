@@ -1,6 +1,8 @@
 // Project Settings panel (the classic Root node): frame range, fps, format, proxy,
 // project directory. Opened with S over the node graph or Edit > Project Settings.
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 #include "Panels.h"
@@ -9,9 +11,19 @@
 
 namespace strata::ui {
 
+static int gFormatsVersion = 0;
+static std::vector<NamedFormat>& userFormats() {  // made with "New format...", kept in settings.json
+    static std::vector<NamedFormat> v;
+    return v;
+}
+
 const std::vector<NamedFormat>& namedFormats() {
     // the classic standard format names, so imported scripts and muscle memory line up.
-    static const std::vector<NamedFormat> v = {
+    static std::vector<NamedFormat> v;
+    static int seen = -1;
+    if (seen == gFormatsVersion) return v;
+    seen = gFormatsVersion;
+    v = {
         {"HD_1080", 1920, 1080, 1.0},        {"HD_720", 1280, 720, 1.0},
         {"UHD_4K", 3840, 2160, 1.0},         {"2K_DCP", 2048, 1080, 1.0},
         {"4K_DCP", 4096, 2160, 1.0},         {"2K_Super_35(full-ap)", 2048, 1556, 1.0},
@@ -20,8 +32,86 @@ const std::vector<NamedFormat>& namedFormats() {
         {"PAL", 720, 576, 1.09},             {"NTSC", 720, 486, 0.91},
         {"square_512", 512, 512, 1.0},       {"square_1K", 1024, 1024, 1.0},
         {"square_2K", 2048, 2048, 1.0},      {"PC_Video", 640, 480, 1.0},
+        {"2K_Anamorphic_2x", 1828, 1556, 2.0},     {"4K_Anamorphic_2x", 3656, 3112, 2.0},
     };
+    v.insert(v.end(), userFormats().begin(), userFormats().end());
     return v;
+}
+
+std::string formatLabel(const NamedFormat& f) {
+    char t[160];
+    std::snprintf(t, sizeof t, "%s  %dx%d", f.name.c_str(), f.w, f.h);
+    std::string s = t;
+    if (std::fabs(f.par - 1) > 1e-3) std::snprintf(t, sizeof t, "  (pixel aspect %.3g)", f.par), s += t;
+    return s;
+}
+
+bool formatItems(App& app, const NamedFormat& now, NamedFormat& out) {
+    bool picked = false;
+    const std::vector<NamedFormat> all = namedFormats();  // (a copy: an item can remove one)
+    const size_t builtIn = all.size() - userFormats().size();
+    for (size_t i = 0; i < all.size(); ++i) {
+        const NamedFormat& f = all[i];
+        if (i == builtIn) ImGui::SeparatorText("your formats");
+        ImGui::PushID((int)i);
+        const bool on = f.w == now.w && f.h == now.h && std::fabs(f.par - now.par) < 1e-3;
+        if (ImGui::Selectable(formatLabel(f).c_str(), on)) out = f, picked = true;
+        if (i >= builtIn && ImGui::BeginPopupContextItem("##own")) {
+            if (ImGui::MenuItem("Remove this format")) {
+                userFormats().erase(userFormats().begin() + (long)(i - builtIn));
+                ++gFormatsVersion;
+                app.saveSettings();
+            }
+            ImGui::EndPopup();
+        }
+        if (i >= builtIn && ImGui::IsItemHovered()) ImGui::SetTooltip("Right-click to remove it from the list");
+        ImGui::PopID();
+    }
+    ImGui::Separator();
+    static NamedFormat made;
+    static char name[64] = "";
+    if (ImGui::BeginMenu("New format...")) {
+        if (ImGui::IsWindowAppearing()) made = now, name[0] = 0;
+        ImGui::SetNextItemWidth(180.0f * theme().uiScale);
+        ImGui::InputTextWithHint("name", "name", name, sizeof name);
+        int wh[2] = {made.w, made.h};
+        ImGui::SetNextItemWidth(180.0f * theme().uiScale);
+        if (ImGui::InputInt2("width, height", wh)) made.w = std::clamp(wh[0], 1, 65536), made.h = std::clamp(wh[1], 1, 65536);
+        float par = (float)made.par;
+        ImGui::SetNextItemWidth(180.0f * theme().uiScale);
+        if (ImGui::InputFloat("pixel aspect", &par, 0, 0, "%.4g")) made.par = std::clamp((double)par, 0.05, 20.0);
+        std::string nm = name;
+        const bool taken = std::any_of(all.begin(), all.end(), [&](const NamedFormat& f) { return f.name == nm; });
+        ImGui::BeginDisabled(nm.empty() || taken);
+        if (ImGui::Button("Add and use")) {
+            made.name = nm;
+            userFormats().push_back(made);
+            ++gFormatsVersion;
+            app.saveSettings();
+            out = made, picked = true;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndDisabled();
+        if (taken) ImGui::SameLine(), ImGui::TextDisabled("that name is taken");
+        ImGui::EndMenu();
+    }
+    return picked;
+}
+
+json userFormatsJson() {
+    json j = json::array();
+    for (auto& f : userFormats()) j.push_back({{"name", f.name}, {"width", f.w}, {"height", f.h}, {"pixel_aspect", f.par}});
+    return j;
+}
+void setUserFormats(const json& j) {
+    userFormats().clear();
+    if (j.is_array())
+        for (auto& e : j) {
+            if (!e.is_object()) continue;
+            NamedFormat f{e.value("name", std::string()), e.value("width", 0), e.value("height", 0), e.value("pixel_aspect", 1.0)};
+            if (!f.name.empty() && f.w > 0 && f.h > 0 && f.par > 0) userFormats().push_back(f);
+        }
+    ++gFormatsVersion;
 }
 
 namespace {
@@ -127,19 +217,14 @@ void drawProjectPanel(App& app, UiState& ui, bool* keepOpen) {
         std::snprintf(cbuf, sizeof(cbuf), "%s  %dx%d", cur.c_str(), c.format.width, c.format.height);
         ImGui::SetNextItemWidth(260.0f * theme().uiScale);
         if (ImGui::BeginCombo("##format", cbuf)) {
-            for (auto& f : namedFormats()) {
-                char t[96];
-                std::snprintf(t, sizeof(t), "%-22s %dx%d%s", f.name.c_str(), f.w, f.h, f.par != 1.0 ? "  (non-square)" : "");
-                if (ImGui::Selectable(t, f.name == cur)) {
-                    NamedFormat nf = f;
-                    projectEdit(app, [nf](Comp& cc) {
-                        cc.format.width = nf.w;
-                        cc.format.height = nf.h;
-                        cc.format.pixelAspect = nf.par;
-                        cc.formatName = nf.name;
-                    });
-                }
-            }
+            NamedFormat nf;
+            if (formatItems(app, {"", c.format.width, c.format.height, c.format.pixelAspect}, nf))
+                projectEdit(app, [nf](Comp& cc) {
+                    cc.format.width = nf.w;
+                    cc.format.height = nf.h;
+                    cc.format.pixelAspect = nf.par;
+                    cc.formatName = nf.name;
+                });
             ImGui::EndCombo();
         }
         label("size");
