@@ -41,6 +41,7 @@
 #include "core/Watchdog.h"
 #include "SmokeTest.h"
 #include "core/FrameList.h"
+#include "core/Layers.h"
 #include "ViewerGL.h"
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
@@ -1515,6 +1516,48 @@ int main(int argc, char** argv) {
                     std::printf("ALTDRAG %s at %.0f %.0f <- %s\n", n->name.c_str(), n->ui.value("x", 0.0f), n->ui.value("y", 0.0f), ins.c_str());
                 }
         }
+        // STRATA_TEST_LAYERS=<layer>,cache,<layer>,...: shows each layer in the viewer in turn and prints
+        // what was rendered for it ("cache": fills the playback cache for the layer shown)
+        bool layersTest = false;
+        if (const char* tl = std::getenv("STRATA_TEST_LAYERS"); tl && *tl && !opt.screenshot.empty()) {
+            static std::vector<std::string> steps;
+            static size_t at = 0;
+            static int still = 0;
+            static bool begun = false;
+            static double t0 = 0;
+            if (steps.empty()) {
+                std::stringstream ss(tl);
+                for (std::string t; std::getline(ss, t, ',');) steps.push_back(t);
+            }
+            const ViewResult r = app.result();
+            const ViewResult& shown = ui.viewer.res;
+            layersTest = at < steps.size();
+            if (layersTest && frameCount > 8) {
+                const std::string& step = steps[at];
+                const bool cache = step == "cache";
+                if (!begun) {
+                    begun = true, still = 0, t0 = glfwGetTime();
+                    if (cache) app.setPrecache(true);
+                    else ui.viewer.layer = step, ui.viewer.dirtyTexture = true;
+                }
+                const auto [a, b] = app.playRange();
+                const bool done = !app.rendering() && shown.image && shown.serial == r.serial && shown.shows(ui.viewer.layer) &&
+                                  (!cache || (int)app.cachedFrames().size() >= (int)(b - a) + 1);
+                still = done ? still + 1 : 0;
+                if (still > 6 || glfwGetTime() - t0 > 60) {
+                    double sum = 0;
+                    int n = 0;
+                    for (const std::string& ch : layers::channelsIn(shown.image ? shown.image->channels : ChannelSet{}, ui.viewer.layer)) {
+                        const Image& im = *shown.image;
+                        for (int y = im.bounds.y1; y < im.bounds.y2; ++y)
+                            for (int x = im.bounds.x1; x < im.bounds.x2; ++x) sum += im.at(x, y, im.ch(ch)), ++n;
+                    }
+                    std::printf("LAYER %s: %s, channels %d, in the menu %d, mean %.5f, frames cached %d, render %.0f ms\n", step.c_str(), done ? "shown" : "TIMED OUT",
+                                shown.image ? shown.image->nch() : 0, (int)ui.viewer.layers.size(), n ? sum / n : 0.0, (int)app.cachedFrames().size(), shown.ms);
+                    ++at, begun = false;
+                }
+            }
+        }
         // STRATA_TEST_ACTIONS=Node:action,Node:action,...: knob buttons, one every 10 frames from frame 12
         // (then prints the log); Node:sel=a-b selects an EditMesh's points a..b
         bool actionsTest = false;
@@ -2778,7 +2821,7 @@ int main(int argc, char** argv) {
                     scanResult = conflicts.empty() ? 0 : 3;
                     break;
                 }
-            } else if (frameCount > 8 && (settled > 4 || forceShot) && !pipeTest && !playTest && !altTest && !vclickTest && !deepHoverTest && !vdragTest && !sc3Test && !stabTest && !benchTest && !flowTest && !penTest && !markupTest && !vanishTest && !aiTest && !matchTest && !dragTest && !camTest && !swapTest && !exposeTest && !shakeTest && !alignTest && !altDragTest && !messTest && !panelDragTest && !actionsTest && !keysTest && !menuTest && !tmTest && !reTest && !pcTest && !trackTest) {
+            } else if (frameCount > 8 && (settled > 4 || forceShot) && !pipeTest && !playTest && !altTest && !vclickTest && !deepHoverTest && !vdragTest && !sc3Test && !stabTest && !benchTest && !flowTest && !penTest && !markupTest && !vanishTest && !aiTest && !matchTest && !dragTest && !camTest && !swapTest && !exposeTest && !shakeTest && !alignTest && !altDragTest && !messTest && !panelDragTest && !actionsTest && !layersTest && !keysTest && !menuTest && !tmTest && !reTest && !pcTest && !trackTest) {
                 if (std::getenv("STRATA_TEST_OPEN")) std::fprintf(stderr, "OPENTEST viewed '%s'\n", app.viewed.c_str());
                 bool ok = savePng(opt.screenshot, fbw, fbh);
                 std::printf("%s %s (%dx%d)\n", ok ? "wrote" : "failed to write", opt.screenshot.c_str(), fbw, fbh);

@@ -286,6 +286,11 @@ namespace {
 
 class CryptomatteNode : public Node {
 public:
+    LayerNeed layersNeeded(const LayerNeed& out) const override {
+        LayerNeed n = Node::layersNeeded(out);
+        n.crypto = true;
+        return n;
+    }
     int maxInputs() const override { return 1; }
     ChannelSet channels(Engine& e, double f) override {
         ChannelSet c = input(0) ? e.channels(input(0), f) : rgbaChannels();

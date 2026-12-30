@@ -252,6 +252,7 @@ ImagePtr edgeClamped(const ImagePtr& src, const Box& valid) {
 
 class BlurBase : public Node {
 public:
+    LayerDrop layerDrop() const override { return LayerDrop::Through; }
     bool gpuTileCandidate() const override { return true; }  // big tiles while the GPU takes its work
     int maxInputs() const override { return 2; }
     std::string inputLabel(int i) const override { return i == 1 ? "mask" : ""; }

@@ -58,6 +58,9 @@ struct ViewResult {
     uint64_t serial = 0;    // increments with each finished render
     uint64_t edits = 0;     // it has every edit up to this one (App::editGeneration)
     uint64_t content = 0;   // what it shows (the node and all upstream, B, the project): see App::viewStamp
+    std::string layer;      // the layer it was rendered to show ("": all of them)
+    bool lean = false;      // only that layer (and the main picture) is in it: the others weren't needed (Engine::focus)
+    bool shows(const std::string& l) const { return !lean || l == layer; }
     bool whole = false;     // all of the image is in `image` (the region asked for didn't crop it)
     // Playback (#210): a cached frame's pixels aren't converted to floats on every tick, since the
     // viewer uploads `half` directly. Set while `image` holds the right bounds and channels but not
@@ -229,7 +232,7 @@ public:
     // Viewers that aren't the active one render on their own thread (no playback cache): ask for
     // a view and read the latest result.
     void requestAuxView(const std::string& viewer, const std::string& node, const std::string& compare, double f,
-                        const Box& region, double scale);
+                        const Box& region, double scale, const std::string& layer = "");
     ViewResult auxResult(const std::string& viewer);
 
     // ------------------------------------------------------------ viewer rendering
@@ -242,6 +245,9 @@ public:
     // exact: the viewer shows a region of interest (ROI): the read-ahead replaces cached frames that hold
     // much more than it (the whole image, from before ROI went on) with ROI-sized ones (#126)
     void setViewWindow(const Box& region, double scale, bool exact = false);
+    // The layer the viewer shows ("rgba", "diffuse"): with many in the pipe, only it is rendered.
+    void setViewLayer(const std::string& layer);
+    std::string viewLayer();
     // Called from the render thread when a new result is ready (wake the UI).
     std::function<void()> onResult;
     // Time of the last finished full-quality pass, for the status line.
@@ -473,6 +479,7 @@ public:
     struct Texture3D {
         ImagePtr image;      // RGBA covering the node's format (at a reduced scale)
         int w = 0, h = 0;    // that format at the scale
+        ChannelSet channels;  // a postage stamp: all the node has (the image may hold fewer)
         uint64_t hash = 0;   // of the node when it was rendered
         uint64_t serial = 0;
     };
@@ -529,7 +536,7 @@ private:
     // A frame from the disk cache, or rendered (and then stored if it was slow).
     ImagePtr renderCached(Engine& e, Node* n, double f, const Box& show, bool* fromDisk);
     static Box viewBox(const Format& fmt, const Box& dod, double sc, const Box& region);
-    bool diskHasView(const std::string& node, double f, double sc, const Box& region);
+    bool diskHasView(const std::string& node, double f, double sc, const Box& region, const std::string& layer);
     bool cleanAfterApply_ = false;  // set by open/new so loading doesn't mark the comp modified
     uint64_t compRevision_ = 0;
     bool dirtyAfterApply_ = false;  // set by recoverAutosave: the loaded comp is unsaved
@@ -537,6 +544,7 @@ private:
     // hash, which for a Read means its files), never on the UI thread
     struct DiskScan {
         std::string key, node;
+        std::string layer;
         double scale = 1;
         Box region;
         int first = 0, last = -1;
@@ -559,9 +567,10 @@ private:
         std::string node, compare;
         double frame = 1, scale = 1;
         Box region;
+        std::string layer;
         uint64_t gen = 0;  // editGen_ when asked
         bool operator==(const AuxReq& o) const {
-            return node == o.node && compare == o.compare && frame == o.frame && scale == o.scale && region == o.region && gen == o.gen;
+            return node == o.node && compare == o.compare && frame == o.frame && scale == o.scale && region == o.region && layer == o.layer && gen == o.gen;
         }
     };
     std::map<std::string, AuxReq> auxWant_, auxDone_;  // by viewer, guarded by auxM_
@@ -586,7 +595,7 @@ private:
         uint64_t content = 0;  // ViewResult::content: an edit that leaves it the same keeps the frame
         uint64_t checked = 0;  // editGen_ its content was last checked at (revalStep)
     };
-    bool servesView(const CachedFrame& c, double scale, const Box& region, const std::string& compare) const;  // resM_ held
+    bool servesView(const CachedFrame& c, double scale, const Box& region, const std::string& compare, const std::string& layer) const;  // resM_ held
     std::map<std::pair<std::string, int>, CachedFrame> frameCache_;  // (node, frame), guarded by resM_
     std::vector<std::shared_ptr<Image>> unpackPool_;  // images cached frames were unpacked into, reused once nothing holds them (resM_)
     ImagePtr unpackFrame(const HalfImage& h, bool fill = true);  // with resM_ held
@@ -601,7 +610,8 @@ private:
     // would otherwise be marked done unseen (playback stuck on a frame)
     bool takeCached(const std::string& node, double frame, uint64_t forGen = 0);
     // render `node` at `f` for the viewer (A, and B when comparing); throws RenderCancelled
-    ViewResult renderView(Engine& e, const std::string& node, const std::string& compare, double f, double sc, const Box& region);
+    ViewResult renderView(Engine& e, const std::string& node, const std::string& compare, double f, double sc, const Box& region,
+                          const std::string& layer);
 
     // Playback read-ahead: while playing (or precaching), these render the frames after the
     // playhead into the RAM cache in parallel, each with its own engine. They stand aside
@@ -612,7 +622,7 @@ private:
     std::condition_variable aheadCv_;                  // with reqM_
     int playDirSnap_ = 1;                              // playDir as of the last request, guarded by reqM_
     void aheadLoop(int idx);
-    bool aheadFresh(const std::string& node, int f, double scale, const Box& region, const std::string& compare);
+    bool aheadFresh(const std::string& node, int f, double scale, const Box& region, const std::string& compare, const std::string& layer);
 
     std::thread worker_;
     std::mutex reqM_;
@@ -621,6 +631,7 @@ private:
     uint64_t reqGen_ = 0, doneGen_ = 0;
     std::string reqNode_;
     double reqFrame_ = 1;
+    std::string viewLayer_ = "rgba";
     Box viewRegion_;            // full-res pixels; empty = whole format
     double viewScale_ = 1.0;
     std::atomic<bool> busy_{false};
@@ -649,7 +660,7 @@ private:
     CompRead readComp(const char* who = "?");
     // The content of a viewer image (under the comp lock): the node's hash (its knobs and everything
     // upstream, at that scale), B's when comparing, and the project settings images depend on.
-    uint64_t viewStamp(Engine& eng, Node* n, Node* b, double f, double sc);
+    uint64_t viewStamp(Engine& eng, Node* n, Node* b, double f, double sc, const std::string& layer);
     std::atomic<bool> revalPending_{false}, revalBusy_{false};  // cached frames an edit left to check
     bool revalStep(Engine& eng, double budgetMs);  // comp locked; true when all are checked
     void revalidateFrames();  // after an edit (exclusive lock held): cached frames it didn't change stay

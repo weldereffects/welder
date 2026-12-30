@@ -124,6 +124,7 @@ static void uploadPicture(unsigned int& tex, int& texW, int& texH, const Image& 
 }
 
 void viewerUpload(ViewerState& v) {
+    if (v.res.image && !v.res.shows(v.layer)) return;  // the layer just picked is being rendered: what's there stays till then
     v.dirtyTexture = false;
     v.hasB = false;
     const ImagePtr& img = v.res.image;
@@ -711,7 +712,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
         if (r.image || !r.error.empty() || r.node.empty()) {
             v.res = r;
             v.dirtyTexture = true;
-            if (r.image) v.layers = layersOf(r.image->channels), v.channelNames = r.image->channels;
+            if (r.image && !r.lean) v.layers = layersOf(r.image->channels), v.channelNames = r.image->channels;
         }
         // Switching what's viewed (viewer inputs 1 / 2 ..., another node) keeps the zoom and pan, so
         // plate and comp can be flipped at the same spot; only the very first image fits, or one
@@ -723,6 +724,9 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
                 std::fprintf(stderr, "refit: %s %dx%d -> %s %dx%d (frame %g)\n", v.res.node.c_str(), v.res.format.width,
                              v.res.format.height, r.node.c_str(), r.format.width, r.format.height, r.frame);
         }
+    }
+    if (v.res.lean && v.res.image) {  // the picture holds one layer: the menus list all the node has
+        if (const ChannelSet all = app.channelsOf(v.res.node); !all.empty() && all != v.channelNames) v.layers = layersOf(all), v.channelNames = all;
     }
     if (!v.solo.empty() && v.channel != 0) v.solo.clear(), v.dirtyTexture = true;  // (R, G, B... pressed: the layer's own again)
     if (v.dirtyTexture) viewerUpload(v);
@@ -1253,7 +1257,8 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
             v.reqRoi = roi;
             if (active) app.setViewWindow(v.reqRegion, sc, roi);
         }
-        if (!active && vn) app.requestAuxView(vname, nodeA, nodeB, app.frame, v.reqRegion, v.reqScale);
+        if (active) app.setViewLayer(v.layer);
+        if (!active && vn) app.requestAuxView(vname, nodeA, nodeB, app.frame, v.reqRegion, v.reqScale, v.layer);
     }
 
     const ViewResult& res = v.res;
@@ -1533,7 +1538,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     ImGui::SetCursorScreenPos(ImVec2(p0.x + 6, p1.y + 4));
     if (res.image && !cinema) {
         ImGui::TextDisabled("%dx%d  bbox %d %d %d %d  %d ch  frame %g", res.format.width, res.format.height,
-                            res.bbox.x1, res.bbox.y1, res.bbox.x2, res.bbox.y2, (int)res.image->channels.size(),
+                            res.bbox.x1, res.bbox.y1, res.bbox.x2, res.bbox.y2, res.lean ? (int)v.channelNames.size() : (int)res.image->channels.size(),
                             res.frame);
         if (v.hovered) {
             ImVec2 ip = toImage(io.MousePos);

@@ -119,6 +119,17 @@ public:
     ChannelSet channels(Node* n, double frame);
     uint64_t hash(Node* n, double frame);
 
+    // Only `layer` of these nodes is looked at (the viewer): layers nothing on the way there reads are
+    // left out from the Reads on, so they aren't decoded, processed or cached. What's shown doesn't
+    // change. Does nothing in a graph with few layers, so there a switch of layer needs no render.
+    // Part of the hashes where something is left out. Set it only between renders; {} ends it.
+    void focus(const std::vector<Node*>& roots, const std::string& layer, double frame);
+    // Something is left out in n or before it.
+    bool lean(Node* n, double frame);
+    // The channels of n that are right to show for the focus: all of them when nothing is left out.
+    ChannelSet shownChannels(Node* n, double frame);
+    static constexpr int kFewChannels = 16;  // a Read with no more than this keeps them all
+
     void clearMemo();
     // The graph changed (an edit, undo, a script opened): every engine's memo of bboxes,
     // channels and hashes is dropped before its next query. Without it an engine that didn't
@@ -225,6 +236,19 @@ private:
     std::map<MemoKey, Box> dodMemo_;
     std::map<MemoKey, ChannelSet> chanMemo_;
     std::map<MemoKey, uint64_t> hashMemo_;
+
+    std::map<MemoKey, bool> leanMemo_;
+
+    // focus(): what each node has to deliver (needOut) and gets (needIn). Empty: everything.
+    struct Needs {
+        LayerNeed out, in;
+        bool operator==(const Needs& o) const = default;
+    };
+    std::map<const Node*, Needs> needs_;
+    std::string focusLayer_;
+    std::vector<Node*> focusRoots_;
+    uint64_t focusGen_ = 0;
+    const LayerNeed* needOf(const Node* n) const;  // of the picture it makes; null: every layer
 
     std::mutex inflightM_;
     std::unordered_map<TileCache::Key, std::shared_future<ImagePtr>, TileCache::KeyHash> inflight_;

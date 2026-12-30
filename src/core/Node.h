@@ -15,6 +15,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -29,6 +30,22 @@ namespace strata {
 inline bool isPlaceholderType(const std::string& type) { return type.find(':') != std::string::npos; }
 inline std::string placeholderClass(const std::string& type) { return type.substr(type.find(':') + 1); }
 
+
+// Which layers a node has to deliver, when only one of them is looked at (Engine::focus): by the names
+// the nodes after it give. The main picture's channels are always in.
+struct LayerNeed {
+    bool all = false;             // every layer (a node reads them by itself)
+    bool crypto = false;          // Cryptomatte levels (their names end in 00, 01, ...)
+    std::set<std::string> names;  // lower case: a layer, a channel, or a text naming some
+    void add(const LayerNeed& o) {
+        all = all || o.all, crypto = crypto || o.crypto;
+        names.insert(o.names.begin(), o.names.end());
+    }
+    void add(const std::string& text);
+    bool wants(const std::string& layer) const;
+    ChannelSet keep(const ChannelSet& cs) const;  // `cs` without the layers nobody wants
+    bool operator==(const LayerNeed& o) const = default;
+};
 
 class Engine;
 class Comp;
@@ -64,6 +81,7 @@ struct RenderArgs {
     double frame;
     Box region;  // the region this call must fill (already clipped to the node's dod)
     const FetchView* view = nullptr;
+    const LayerNeed* need = nullptr;  // LayerDrop::Through: what a fetched picture keeps
     // What fetch would give for a picture the node got from the engine itself (renderRegion).
     ImagePtr seen(Node* in, ImagePtr img) const { return view ? view->see(in, std::move(img)) : img; }
     uint64_t viewId() const { return view ? view->id() : 0; }
@@ -143,6 +161,20 @@ public:
 
     // Channels this node outputs.
     virtual ChannelSet channels(Engine& e, double frame);
+
+    // How the node takes part when the viewer shows one layer of a picture with many (Engine::focus).
+    enum class LayerDrop {
+        No,       // it hands on every layer it gets (fewer, once the nodes before it drop some)
+        Named,    // its output leaves out layers nobody after it wants; render() goes by channel names
+        Through,  // the same, and so do the pictures it fetches: for nodes that take input and output to
+                  // have the same channels in the same places. They fetch through RenderArgs only.
+    };
+    virtual LayerDrop layerDrop() const { return LayerDrop::No; }
+    // It finds layers by itself, not by names in its knobs: its inputs keep them all.
+    virtual bool readsAnyLayer() const { return false; }
+    // What the inputs have to deliver, `out` being wanted of this node. Default: that, and every layer
+    // named in a knob.
+    virtual LayerNeed layersNeeded(const LayerNeed& out) const;
 
     // Image format (resolution). Inherited from input 0 unless a node
     // defines one (Read, Constant, Reformat). Falls back to the comp format.

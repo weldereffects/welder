@@ -22,6 +22,7 @@ namespace {
 // for input 1, or "0" / "1". Channels not mentioned pass through.
 class ShuffleNode : public Node {
 public:
+    LayerDrop layerDrop() const override { return LayerDrop::Named; }
     int maxInputs() const override { return 2; }
     std::string inputLabel(int i) const override { return i == 1 ? "A" : "B"; }
     std::vector<std::pair<std::string, std::string>> mapping() const {
@@ -94,6 +95,15 @@ public:
 // LayerRouter: any number of output layers, each channel from any channel of any input (LayerRoute.h).
 class LayerRouterNode : public Node {
 public:
+    LayerDrop layerDrop() const override { return LayerDrop::Named; }
+    LayerNeed layersNeeded(const LayerNeed& out) const override {
+        LayerNeed n = out;  // what passes through
+        for (auto& l : layerroute::read(params).layers)
+            for (auto& [c, s] : l.channels)
+                if (out.wants(layers::layerOf(layerroute::fullName(l.name, c))))
+                    if (const layerroute::Source src = layerroute::parseSource(s); src.input >= 0) n.add(src.channel);
+        return n;
+    }
     int maxInputs() const override { return std::max<int>(2, (int)inputs.size() + 1); }
     std::string inputLabel(int i) const override { return std::to_string(i + 1); }
     ChannelSet channels(Engine& e, double frame) override {
