@@ -510,6 +510,7 @@ int main(int argc, char** argv) {
     }
     if (restoreWindow && winState.maximized) glfwWindowHint(GLFW_MAXIMIZED, GLFW_TRUE);
     GLFWwindow* win = glfwCreateWindow(opt.width, opt.height, "Welder", nullptr, nullptr);
+    glfwWindowHint(GLFW_MAXIMIZED, GLFW_FALSE);  // hints stay set: the floating panels' windows are not maximized (#260)
     if (!win) {
         splash::close(nullptr, 0);
         fatal(std::string("Welder could not create its OpenGL 3.3 window.\n\n") + kDriverHelp +

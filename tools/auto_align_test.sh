@@ -41,6 +41,11 @@ save("boxes", [
     node("CB", "Backdrop", [], 600, 50, {"label": "shut"}, w=300, h=200, collapsed=True, members=["H1", "H2"], full_w=300, full_h=200),
     node("H1", "Constant", [], 620, 80, col), node("H2", "Grade", ["H1"], 620, 160),
     node("M", "Merge", ["After", "H2"], 500, 20)])
+save("inside", [
+    node("Box", "Backdrop", [], 100, 100, {"label": "inside"}, w=360, h=420),
+    node("Constant4", "Constant", [], 130, 160, col), node("Checkerboard3", "CheckerBoard", [], 330, 300), node("G1", "Grade", ["Constant4"], 240, 220),
+    node("M1", "Merge", ["G1", "Checkerboard3"], 180, 300), node("Bl", "Blur", ["M1"], 330, 400), node("M2", "Merge", ["Bl", "G1"], 150, 460),
+    node("Out", "Grade", ["M2"], 520, 560), node("Near", "Constant", [], 500, 150, col), node("Far", "Grade", ["Near"], 520, 330)])
 PY
 
 run() {  # <comp> <keys> <saved as>: a copy of the comp after the keys and Ctrl+S
@@ -54,6 +59,7 @@ run main "key=alt+shift+a;key=alt+shift+a" twice
 run main "key=alt+shift+a;key=ctrl+z" undone
 run main "sel=Bg,G1,G2,M1,Named;key=alt+shift+a" part
 run boxes "key=alt+shift+a" boxed
+run inside "sel=Box,Constant4,Checkerboard3,G1,M1,Bl,M2;gat=250,60;key=alt+shift+a" inside1
 
 python3 - "$WORK" <<'PY'
 import json, sys
@@ -95,5 +101,10 @@ mv = lambda n: (pos(b, n)[0] - pos(w, n)[0], pos(b, n)[1] - pos(w, n)[1])
 ok("a Precomp moves with what's on it", mv("Pre") == mv("PG") == mv("PB") and b["Pre"]["ui"]["w"] == 220)
 ok("a collapsed backdrop too", mv("CB") == mv("H1") == mv("H2"))
 ok("they line up with the trunk", mid(b, "In") == pos(b, "Pre")[0] + 110 == mid(b, "After") == mid(b, "M") and pos(b, "CB")[0] < pos(b, "M")[0])
+w, i = load("inside"), load("inside1")
+names = [n for n, x in i.items() if x["type"] not in ("Backdrop", "Viewer") and n not in ("Out", "Near", "Far")]
+ok("a backdrop aligned with its nodes stays where it was", pos(i, "Box") == pos(w, "Box") and pos(i, "M1") != pos(w, "M1"))
+ok("and holds them all, the corner Dots too", len(names) > 6 and all(inside(i, "Box", n) for n in names))
+ok("and nothing that wasn't on it", not any(inside(i, "Box", n) for n in ("Out", "Near", "Far")))
 sys.exit(fail)
 PY

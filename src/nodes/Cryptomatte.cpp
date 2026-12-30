@@ -6,6 +6,7 @@
 #include <mutex>
 
 #include "../core/Engine.h"
+#include "LayerRoute.h"
 #include "nlohmann/json.hpp"
 
 namespace strata::crypto {
@@ -215,10 +216,39 @@ Layer findLayer(const ChannelSet& cs, const std::string& layer) {
     return L;
 }
 
+std::vector<Layer> layersFor(const ChannelSet& cs, const std::string& layer) {
+    std::vector<Layer> r;
+    if (layer != "all") {
+        r.push_back(findLayer(cs, layer));
+        if (r[0].id.empty()) r.clear();
+        return r;
+    }
+    for (auto& l : layerNames(cs)) r.push_back(findLayer(cs, l));
+    return r;
+}
+
+std::vector<std::pair<std::string, std::string>> matteChannels(const Params& p) {
+    std::vector<std::pair<std::string, std::string>> r;
+    std::string base = layerroute::usableName(layerroute::cleanName(p.str("matte_name", "matte")));
+    if (base.empty() || base == "rgba") base = "matte";
+    const std::string mode = p.str("output", "alpha");
+    if (mode == "matte channel") r.emplace_back(base + ".A", "");
+    if (mode == "a channel each")
+        for (auto& e : splitList(p.str("matte_list", ""))) {
+            float id;
+            if (!entryId(e, id)) continue;
+            std::string c = layerroute::cleanName(e), n = c;
+            auto taken = [&] { return std::any_of(r.begin(), r.end(), [&](auto& x) { return x.first == base + "." + n; }); };
+            for (int k = 2; taken(); ++k) n = c + "_" + std::to_string(k);
+            r.emplace_back(base + "." + n, e);
+        }
+    return r;
+}
+
 std::vector<std::string> layerNames(const ChannelSet& cs) {
     // <layer>00.R with its G: named crypto-something (any renderer's own name for it, such as
     // Redshift's cryptoMesh, #120), or with a second rank (<layer>01.R) as cryptomattes have
-    std::vector<std::string> out;
+    std::vector<std::string> out, full;
     for (auto& c : cs) {
         if (c.size() < 5) continue;
         const std::string end = c.substr(c.size() - 4);
@@ -228,9 +258,13 @@ std::vector<std::string> layerNames(const ChannelSet& cs) {
         const std::string tail = dot == std::string::npos ? pre : pre.substr(dot + 1);
         if (tail.empty() || layerAt(cs, pre).id.empty()) continue;
         if (normName(tail).find("crypto") == std::string::npos && layerAt(cs, pre).id.size() < 3) continue;
-        bool dup = false;
-        for (auto& o : out) dup |= normName(o) == normName(tail);
-        if (!dup) out.push_back(tail);
+        full.push_back(pre);
+    }
+    // the short name, unless two view layers have one each (#245): then both in full
+    for (auto& f : full) {
+        auto tail = [](const std::string& s) { return s.substr(s.rfind('.') == std::string::npos ? 0 : s.rfind('.') + 1); };
+        const bool twice = std::any_of(full.begin(), full.end(), [&](const std::string& o) { return o != f && normName(tail(o)) == normName(tail(f)); });
+        out.push_back(twice ? f : tail(f));
     }
     return out;
 }
@@ -256,7 +290,9 @@ public:
     ChannelSet channels(Engine& e, double f) override {
         ChannelSet c = input(0) ? e.channels(input(0), f) : rgbaChannels();
         c = unionChannels(c, rgbaChannels());
-        if (params.str("output", "alpha") == "matte channel") c = unionChannels(c, {"matte.A"});
+        ChannelSet own;
+        for (auto& m : matteChannels(params)) own.push_back(m.first);
+        c = unionChannels(c, own);
         return c;
     }
     void render(RenderArgs& a, Image& out) override {
@@ -265,8 +301,8 @@ public:
         ImagePtr src = a.fetch(input(0), a.region);
         out.copyFrom(*src);
         std::string layer = params.str("layer", "cryptoobject");
-        Layer L = findLayer(src->channels, layer);
-        if (L.id.empty())
+        const std::vector<Layer> Ls = layersFor(src->channels, layer);
+        if (Ls.empty())
         {
             std::string seen;  // name the cryptomatte-looking layers the input does have
             for (auto& c : src->channels) {
@@ -275,7 +311,7 @@ public:
                 std::string l = c.substr(0, p);
                 if (seen.find(l) == std::string::npos) seen += (seen.empty() ? "" : ", ") + l;
             }
-            throw RenderError(name + ": the input has no " + layer + "00 channels" +
+            throw RenderError(name + ": the input has no " + (layer == "all" ? "cryptomatte" : layer + "00") + " channels" +
                               (seen.empty() ? std::string(" (enable cryptomatte on the render, and pick its layer)")
                                             : " (it has: " + seen + "; pick it in the layer menu)"));
         }
@@ -287,31 +323,61 @@ public:
         std::sort(ids.begin(), ids.end());
         const bool inv = params.flag("invert", false), preview = params.flag("preview", false);
         const std::string mode = params.str("output", "alpha");
-        const int A = out.ch("A"), M = out.ch("matte.A"), R = out.ch("R"), G = out.ch("G"), B = out.ch("B");
-        const int sn = src->nch(), on = out.nch();
+        const int A = out.ch("A"), R = out.ch("R"), G = out.ch("G"), B = out.ch("B");
+        struct Own {
+            int ch;
+            uint32_t id;
+        };
+        std::vector<Own> own;
+        const bool each = mode == "a channel each";
+        for (auto& [ch, e] : matteChannels(params)) {
+            float id = 0;
+            if (!e.empty()) entryId(e, id);
+            own.push_back({out.ch(ch), bitsOf(id)});
+        }
         for (int y = a.region.y1; y < a.region.y2; ++y)
             for (int x = a.region.x1; x < a.region.x2; ++x) {
                 const float* s = src->px(x, y);
                 float* o = out.px(x, y);
                 float m = 0;
                 float col[3] = {0, 0, 0};
-                for (size_t r = 0; r < L.id.size(); ++r) {
-                    float cov = s[L.cov[r]];
-                    if (cov <= 0) continue;
-                    uint32_t b = bitsOf(s[L.id[r]]);
-                    bool hit = std::binary_search(ids.begin(), ids.end(), b);
-                    if (hit) m += cov;
-                    if (preview) {  // a colour per id, from its bits
-                        float k = hit ? 1.0f : 0.35f;
-                        col[0] += cov * k * ((b & 0xff) / 255.0f);
-                        col[1] += cov * k * (((b >> 8) & 0xff) / 255.0f);
-                        col[2] += cov * k * (((b >> 16) & 0xff) / 255.0f);
+                if (each)
+                    for (auto& w : own) {
+                        float best = 0;
+                        for (auto& L : Ls) {
+                            float t = 0;
+                            for (size_t r = 0; r < L.id.size(); ++r)
+                                if (bitsOf(s[L.id[r]]) == w.id) t += std::max(0.0f, s[L.cov[r]]);
+                            best = std::max(best, t);
+                        }
+                        best = std::min(best, 1.0f);
+                        if (w.ch >= 0) o[w.ch] = inv ? 1 - best : best;
                     }
+                // the layers cut up the same picture (by object, by material): what several hold isn't added twice
+                for (size_t q = 0; q < Ls.size(); ++q) {
+                    const Layer& L = Ls[q];
+                    float lm = 0;
+                    for (size_t r = 0; r < L.id.size(); ++r) {
+                        float cov = s[L.cov[r]];
+                        if (cov <= 0) continue;
+                        uint32_t b = bitsOf(s[L.id[r]]);
+                        bool hit = std::binary_search(ids.begin(), ids.end(), b);
+                        if (hit) lm += cov;
+                        if (preview && q == 0) {  // a colour per id, from its bits
+                            float k = hit ? 1.0f : 0.35f;
+                            col[0] += cov * k * ((b & 0xff) / 255.0f);
+                            col[1] += cov * k * (((b >> 8) & 0xff) / 255.0f);
+                            col[2] += cov * k * (((b >> 16) & 0xff) / 255.0f);
+                        }
+                    }
+                    m = std::max(m, lm);
                 }
                 m = std::clamp(m, 0.0f, 1.0f);
                 if (inv) m = 1 - m;
-                if (mode == "matte channel") o[M] = m;
-                else if (mode == "premultiplied rgba") {  // the matte as alpha, colour cut out by it
+                if (each) {
+                } else if (mode == "matte channel") {
+                    if (!own.empty() && own[0].ch >= 0) o[own[0].ch] = m;
+                } else if (mode == "premultiplied rgba") {  // the matte as alpha, colour cut out by it
                     for (int c : {R, G, B})
                         if (c >= 0) o[c] *= m;
                     if (A >= 0) o[A] = m;
@@ -323,8 +389,6 @@ public:
                     o[G] = 0.5f * base + col[1] * 0.8f + (m > 0 ? 0.3f * m : 0);
                     o[B] = 0.5f * base + col[2] * 0.8f;
                 }
-                (void)sn;
-                (void)on;
             }
     }
 };

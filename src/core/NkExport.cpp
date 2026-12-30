@@ -215,8 +215,8 @@ std::string value(const json& v, const Names& n) {
     return word(v.dump());
 }
 
-std::string nkFormat(int w, int h) {
-    return "\"" + std::to_string(w) + " " + std::to_string(h) + " 0 0 " + std::to_string(w) + " " + std::to_string(h) + " 1 \"";
+std::string nkFormat(int w, int h, double par) {
+    return "\"" + std::to_string(w) + " " + std::to_string(h) + " 0 0 " + std::to_string(w) + " " + std::to_string(h) + " " + fmt(par > 0 ? par : 1) + " \"";
 }
 
 std::string hexColor(const json& c) {
@@ -347,6 +347,7 @@ struct Writer {
             if (has(sp)) put(nkKnob ? nkKnob : sp, p[sp]);
         };
         auto raw = [&](const std::string& knob, const std::string& text) { b.knobs.push_back({knob, text}); };
+        auto par = [&] { return has("pixel_aspect") && p["pixel_aspect"].is_number() ? p["pixel_aspect"].get<double>() : 1.0; };
         auto maskChannel = [&](const char* nkKnob) {
             // auto (Welder's default: alpha, else luminance, else red) goes as the format's default, alpha
             if (!has("mask_channel") || !p["mask_channel"].is_string()) return;
@@ -402,7 +403,7 @@ struct Writer {
             copy("before");
             copy("after");
             if (has("format") && p["format"].is_array() && p["format"].size() >= 2)
-                raw("format", nkFormat(p["format"][0].get<int>(), p["format"][1].get<int>()));
+                raw("format", nkFormat(p["format"][0].get<int>(), p["format"][1].get<int>(), par()));
             if (has("proxy") && !p["proxy"].get<std::string>().empty()) copy("proxy");
             if (has("origfirst") || has("origlast")) {
                 copy("origfirst");
@@ -540,7 +541,7 @@ struct Writer {
                 copy("color1");
             }
             if (has("format") && p["format"].is_array() && p["format"].size() >= 2)
-                raw("format", nkFormat(p["format"][0].get<int>(), p["format"][1].get<int>()));
+                raw("format", nkFormat(p["format"][0].get<int>(), p["format"][1].get<int>(), par()));
         } else if (type == "Radial") {
             b.cls = "Radial";
             mainMask(1, -1);
@@ -652,7 +653,9 @@ struct Writer {
         } else if (type == "Cryptomatte") {
             b.cls = "Cryptomatte";
             mainMask(1, -1);
-            copy("layer", "cryptoLayer");
+            if (p.value("layer", "") == "all") warn("the layer \"all\" isn't exported: pick one cryptomatte layer there");
+            else copy("layer", "cryptoLayer");
+            if (p.value("output", "alpha") == "a channel each") warn("a channel for each matte isn't exported");
             copy("matte_list", "matteList");
             if (p.value("invert", false)) raw("invertSelection", "true");
         } else if (type == "Log2Lin") {
@@ -727,8 +730,28 @@ struct Writer {
             mainMask(1, 1);
             if (has("channels")) raw("channels", nkChannels(p["channels"]));
             if (type == "Grade") {
-                for (const char* k : {"blackpoint", "whitepoint", "lift", "gain", "multiply", "offset", "gamma"})
-                    copy(k, nkKnob(type, k).c_str());
+                // "lift, then gain" (#263) as the format's own order: lift' = m g l, gain' = m g, no multiply
+                const bool steps = p.value("order", "") == "lift, then gain";
+                auto at = [&](const char* k, int c, double def, bool& ok) {
+                    if (!has(k)) return def;
+                    const json& v = p[k].is_array() ? (c < (int)p[k].size() ? p[k][c] : json(def)) : p[k];
+                    if (!v.is_number()) ok = false;
+                    return v.is_number() ? v.get<double>() : def;
+                };
+                json lift = json::array(), gain = json::array();
+                bool still = true;
+                for (int c = 0; c < 4; ++c) {
+                    const double g = at("multiply", c, 1, still) * at("gain", c, 1, still);
+                    gain.push_back(g);
+                    lift.push_back(g * at("lift", c, 0, still));
+                }
+                if (steps && !still) warn("lift, then gain with animated values: exported in the format's own order, so it looks different");
+                for (const char* k : {"blackpoint", "whitepoint", "lift", "gain", "multiply", "offset", "gamma"}) {
+                    if (steps && still && std::string(k) == "multiply") continue;
+                    if (steps && still && std::string(k) == "lift") put(nkKnob(type, k), lift);
+                    else if (steps && still && std::string(k) == "gain") put(nkKnob(type, k), gain);
+                    else copy(k, nkKnob(type, k).c_str());
+                }
                 if (has("black_clamp")) raw("black_clamp", p.value("black_clamp", true) ? "true" : "false");
                 if (has("white_clamp")) raw("white_clamp", p.value("white_clamp", false) ? "true" : "false");
                 if (p.value("reverse", false)) raw("reverse", "true");
@@ -801,7 +824,7 @@ struct Writer {
                 copy("box_height");
                 if (p.value("box_fixed", false)) raw("box_fixed", "true");
             } else if (has("format") && p["format"].is_array() && p["format"].size() >= 2)
-                raw("format", nkFormat(p["format"][0].get<int>(), p["format"][1].get<int>()));
+                raw("format", nkFormat(p["format"][0].get<int>(), p["format"][1].get<int>(), par()));
             copy("resize");
             if (has("center")) raw("center", p.value("center", true) ? "true" : "false");
             for (const char* k : {"flip", "flop", "turn", "pbb", "clamp"})

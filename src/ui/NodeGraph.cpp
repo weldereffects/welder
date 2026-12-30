@@ -1679,7 +1679,7 @@ void graphAutoAlign(App& app, UiState& ui) {
         }
         bool one = false;
         for (int i = 0; i < std::max(n->maxInputs(), (int)n->inputs.size()); ++i) {
-            if (i == 0 && n->ui.value("hide_input", false)) continue;
+            if (n->ui.value("hide_input", false)) continue;
             if (edge(n, i, it.viewer && one)) one = true;
         }
         for (int i = 0; i < (int)n->knobInputs.size(); ++i) edge(n, Node::kKnobBase + i, false);
@@ -1695,22 +1695,101 @@ void graphAutoAlign(App& app, UiState& ui) {
     gAligning = nullptr;
     const layout::Result res = layout::arrange(items);
 
-    // the first tree's last node stays put; never on top of what isn't being aligned: right until clear
+    // the first tree's last node stays put, or the backdrop everything being aligned is on (#245)
     const Unit& root = units[res.anchor];
     ImVec2 o((root.at.a.x + root.at.b.x) / 2 - res.x[res.anchor], root.at.a.y - res.y[res.anchor]);
+    auto padded = [](Box b) {
+        b.a.x -= 18, b.a.y -= 40, b.b.x += 18, b.b.y += 18;
+        return b;
+    };
+    auto placed = [&](size_t k) {
+        Box b;
+        b.add(ImVec2(o.x + res.x[k] - items[k].l, o.y + res.y[k] - items[k].above), ImVec2(o.x + res.x[k] + items[k].r, o.y + res.y[k] + items[k].below));
+        return b;
+    };
+    // the corner Dots of a pipe between two nodes on a backdrop belong on it too
+    std::vector<std::vector<int>> dotsOn(frames.size());
+    for (size_t f = 0; f < frames.size(); ++f) {
+        auto on = [&](int k) { return std::find(frames[f].on.begin(), frames[f].on.end(), units[k].lead) != frames[f].on.end(); };
+        std::map<int, bool> all;  // every pipe through it stays on the backdrop
+        for (auto& l : res.links)
+            for (int d = l.dot; d >= 0; d = res.dots[d].from) {
+                auto it = all.emplace(d, true).first;
+                it->second = it->second && on(l.item) && res.dots[d].src >= 0 && on(res.dots[d].src);
+            }
+        for (auto& [d, yes] : all)
+            if (yes) dotsOn[f].push_back(d);
+    }
+    auto dotBox = [&](int d) {
+        const ImVec2 c(o.x + res.dots[d].x, o.y + res.dots[d].y);
+        Box b;
+        b.add(ImVec2(c.x - kDot / 2, c.y - kDot / 2), ImVec2(c.x + kDot / 2, c.y + kDot / 2));
+        return b;
+    };
+    // the backdrops around what's on them now (those nothing moves on as they are)
+    auto framesNow = [&] {
+        std::vector<Box> r(frames.size());
+        for (size_t f = 0; f < frames.size(); ++f) {
+            bool moved = false;
+            for (Node* n : frames[f].on) {
+                auto it = unitOf.find(n);
+                moved = moved || it != unitOf.end();
+                if (it != unitOf.end()) r[f].add(placed(it->second));
+                else if (!isNote(n)) r[f].add(boxOf(n));
+            }
+            for (int d : dotsOn[f]) r[f].add(dotBox(d));
+            for (size_t s : frames[f].inner) r[f].add(r[s]);
+            r[f] = moved ? padded(r[f]) : boxOf(frames[f].b);
+        }
+        return r;
+    };
+    for (size_t f = 0; f < frames.size(); ++f) {
+        size_t held = 0;
+        for (Node* n : frames[f].on) held += unitOf.count(n);
+        if (held != units.size()) continue;
+        const Box now = framesNow()[f];
+        const ImVec2 at = pos(frames[f].b);
+        o.x += at.x - now.a.x, o.y += at.y - now.a.y;
+        break;
+    }
+    // never on top of what isn't being aligned, and no backdrop over a node that wasn't on it: the nearest clear spot
     std::vector<Box> still;
+    std::vector<const Node*> stillNode;
     for (auto& up : comp.nodes)
-        if (up->group == level && !isAnnotation(up.get()) && !moving.count(up.get())) still.push_back(boxOf(up.get()));
-    auto clashes = [&] {
+        if (up->group == level && !isAnnotation(up.get()) && !moving.count(up.get())) still.push_back(boxOf(up.get())), stillNode.push_back(up.get());
+    std::vector<std::vector<Box>> keepOff(frames.size());  // per backdrop
+    for (size_t f = 0; f < frames.size(); ++f) {
+        const Box fb = boxOf(frames[f].b);
+        for (size_t i = 0; i < still.size(); ++i)
+            if (!fb.meets(still[i]) && std::find(frames[f].on.begin(), frames[f].on.end(), stillNode[i]) == frames[f].on.end()) keepOff[f].push_back(still[i]);
+        for (size_t g = 0; g < frames.size(); ++g)
+            if (g != f && !fb.meets(boxOf(frames[g].b)) &&
+                std::none_of(frames[g].on.begin(), frames[g].on.end(), [&](Node* n) { return unitOf.count(n) > 0; }))
+                keepOff[f].push_back(boxOf(frames[g].b));
+    }
+    auto clashes = [&](bool withFrames) {
         for (size_t k = 0; k < units.size(); ++k) {
-            Box b;
-            b.add(ImVec2(o.x + res.x[k] - items[k].l, o.y + res.y[k] - items[k].above), ImVec2(o.x + res.x[k] + items[k].r, o.y + res.y[k] + items[k].below));
+            const Box b = placed(k);
             for (auto& s : still)
                 if (b.meets(s, 8)) return true;
         }
+        if (!withFrames) return false;
+        const std::vector<Box> now = framesNow();
+        for (size_t f = 0; f < frames.size(); ++f)
+            for (auto& s : keepOff[f])
+                if (now[f].meets(s, 8)) return true;
         return false;
     };
-    for (int i = 0; i < 1000 && clashes(); ++i) o.x += 20;
+    const ImVec2 want = o;
+    bool clear = false;
+    for (int pass = 0; pass < 2 && !clear; ++pass)
+        for (int i = 0; i <= 150 && !clear; ++i)
+            for (const ImVec2 d : {ImVec2(1, 0), ImVec2(-1, 0), ImVec2(0, 1), ImVec2(0, -1), ImVec2(1, 1), ImVec2(-1, 1), ImVec2(1, -1), ImVec2(-1, -1)}) {
+                o = ImVec2(want.x + d.x * i * 20, want.y + d.y * i * 20);
+                if ((clear = !clashes(pass == 0)) || i == 0) break;
+            }
+    if (!clear)
+        for (o = want; clashes(false);) o.x += 20;
 
     app.checkpoint();
     for (size_t k = 0; k < units.size(); ++k) {
@@ -1720,8 +1799,10 @@ void graphAutoAlign(App& app, UiState& ui) {
     }
 
     // ---- backdrops around their nodes again
-    for (auto& f : frames) {
+    for (size_t fi = 0; fi < frames.size(); ++fi) {
+        Frame& f = frames[fi];
         std::vector<Box> in;
+        for (int d : dotsOn[fi]) in.push_back(dotBox(d));
         bool moved = false;
         for (Node* n : f.on) in.push_back(boxOf(n)), moved = moved || moving.count(n);
         for (size_t s : f.inner) in.push_back(boxOf(frames[s].b));
@@ -1732,10 +1813,6 @@ void graphAutoAlign(App& app, UiState& ui) {
                 auto it = unitOf.find(up.get());
                 if (it == unitOf.end() || units[it->second].lead == up.get()) strangers.push_back(boxOf(up.get()));
             }
-        auto padded = [](Box b) {
-            b.a.x -= 18, b.a.y -= 40, b.b.x += 18, b.b.y += 18;
-            return b;
-        };
         // from the top one down, as long as nothing that wasn't on it ends up on it
         std::sort(in.begin(), in.end(), [](const Box& a, const Box& b) { return a.a.y != b.a.y ? a.a.y < b.a.y : a.a.x < b.a.x; });
         Box best;
@@ -2732,7 +2809,7 @@ void drawNodeGraph(App& app, UiState& ui) {
             if (src && from == n) continue;        // a collapsed precomp's own OUT
             Node* via = nullptr;                   // inside a precomp, from what's piped into its top: from the top
             if (src && onPrecomp.count(n) && onPrecomp[n]->input(1) == src && !onPrecomp.count(src)) via = onPrecomp[n];
-            if (src && i == 0 && n->ui.value("hide_input", false)) {  // Node tab: hide input
+            if (src && !knob && n->ui.value("hide_input", false)) {  // Node tab: hide input (every one)
                 ImVec2 b = S(ip), a(b.x + dir.x * kStub * 0.5f * g.zoom, b.y + dir.y * kStub * 0.5f * g.zoom);
                 dl->AddLine(a, b, IM_COL32(120, 120, 120, 160), 1.0f);
                 arrow(b, a, IM_COL32(120, 120, 120, 160));

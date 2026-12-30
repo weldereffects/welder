@@ -150,7 +150,10 @@ folder so `models\` stays put, or keep the models in a models folder outside it.
 
 A few of TrackMask's edge refiners (ViTMatte, MEMatte) say **by hand** instead of
 **Download**: the terms their weights may be used under aren't clear, so Welder doesn't
-fetch them itself. **page** opens where they are published. They're optional.
+fetch them itself. **page** opens where they are published. They're optional. MEMatte needs
+two things in its folder: its code (Code > Download ZIP on its GitHub page) and a .pth
+checkpoint (linked there; the copies on Hugging Face are only this part), and detectron2
+in the ML environment. Its row says which of the two is missing.
 
 ### Rendering AI nodes on other machines
 

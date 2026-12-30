@@ -368,6 +368,10 @@ void modelRow(App& app, const std::string& id, const ModelStatus* known = nullpt
                 std::string files;
                 for (auto& f : info.value("files", json::array())) files += "\n  " + f.get<std::string>();
                 if (info.value("snapshot", false)) files = "\n  the whole repository (keep its folders)";
+                if (info.contains("parts")) {
+                    for (auto& [pat, what] : info["parts"].items()) files += "\n  " + what.get<std::string>();
+                    ImGui::SetTooltip("Opens %s - put there:%s", ml::handInstallTarget(id).c_str(), files.c_str());
+                } else
                 ImGui::SetTooltip("Opens %s - put the model's files there:%s\nfrom huggingface.co/%s",
                                   ml::handInstallTarget(id).c_str(), files.c_str(), info.value("repo", std::string()).c_str());
             }
@@ -376,8 +380,14 @@ void modelRow(App& app, const std::string& id, const ModelStatus* known = nullpt
             static std::map<std::string, std::pair<double, std::string>> strays;
             auto& stray = strays[id];
             if (known) stray = {nowS(), known->stray};
-            else if (stray.first == 0 || nowS() - stray.first > 1.5) stray = {nowS(), ml::strayModelFile(id)};
-            if (!stray.second.empty()) {
+            else if (stray.first == 0 || nowS() - stray.first > 1.5) stray = {nowS(), info.contains("parts") ? ml::missingParts(id) : ml::strayModelFile(id)};
+            if (info.contains("parts")) {
+                if (!stray.second.empty()) {
+                    ImGui::PushTextWrapPos(0);
+                    ImGui::TextColored(kWarn, "Its folder still needs %s", stray.second.c_str());
+                    ImGui::PopTextWrapPos();
+                }
+            } else if (!stray.second.empty()) {
                 std::string files;
                 for (auto& f : info.value("files", json::array())) files += (files.empty() ? "" : ", ") + f.get<std::string>();
                 ImGui::PushTextWrapPos(0);
@@ -724,7 +734,7 @@ void refreshModelsPage() {
                     ModelStatus m;
                     m.where = ml::modelLocation(id);
                     m.target = ml::modelTarget(id);
-                    if (m.where.empty()) m.stray = ml::strayModelFile(id);
+                    if (m.where.empty()) m.stray = ml::strayModelFile(id), m.stray = m.stray.empty() ? ml::missingParts(id) : m.stray;
                     pg.models[id] = m;
                 }
             if (!ml::moveState().running) pg.toMove = ml::modelsToMove();

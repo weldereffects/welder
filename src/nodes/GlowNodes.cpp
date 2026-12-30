@@ -69,20 +69,20 @@ public:
 
     static constexpr int kLevels = 10;
     // the blur sizes (render pixels) of level k = 1..10
-    std::pair<double, double> levelSize(double f, double sc, int k) const {
+    std::pair<double, double> levelSize(double f, double sc, int k, double par) const {
         const double size = std::max(0.0, params.num("size", f, 10));
         auto asp = params.vec<2>("aspect", f, {1, 1});
         const double base = size / 10.0 * std::ldexp(1.0, k - 1) * sc;
-        return {base * std::max(0.0, asp[0]), base * std::max(0.0, asp[1])};
+        return {base * std::max(0.0, asp[0]) / par, base * std::max(0.0, asp[1])};
     }
-    int reach(double f, double sc) const {
-        auto [sx, sy] = levelSize(f, sc, kLevels);
+    int reach(double f, double sc, double par) const {
+        auto [sx, sy] = levelSize(f, sc, kLevels, par);
         return (int)std::ceil(std::max(sx, sy) / 2.3548 * 3.0) + 2;
     }
     Box dod(Engine& e, double f) override {
         Box in = input(0) ? e.dod(input(0), f) : Box();
         if (in.empty()) return in;
-        const int r = reach(f, e.scale());
+        const int r = reach(f, e.scale(), pixelAspect(e, this, f));
         Box b = in.pad(r, r);
         if (params.flag("crop", true)) {
             Format fmt = nodeFormat(e, this, input(0), f);
@@ -164,7 +164,7 @@ private:
         // ten blurs, each twice the last, weighted falloff^k
         std::vector<BlurTerm> terms;
         for (int k = 1; k <= kLevels; ++k) {
-            auto [sx, sy] = levelSize(f, sc, k);
+            auto [sx, sy] = levelSize(f, sc, k, pixelAspect(a.engine, this, f));
             terms.push_back({sx, sy, std::pow(fo, k)});
         }
         blurSum(hi, *glow, terms, {0, 1, 2});
@@ -201,7 +201,7 @@ public:
 
     // the glow's blurs (render pixels) and weights: expGlow's five (amount x 1, 2m, 4m, 8m, 16m; m = 1.5),
     // averaged, then mixed with themselves blurred by `size` (blurs add in quadrature)
-    std::vector<BlurTerm> terms(double f, double sc) const {
+    std::vector<BlurTerm> terms(double f, double sc, double par) const {
         const double amount = std::max(0.0, params.num("amount", f, 18.4)) * sc;
         const double extra = std::max(0.0, params.num("size", f, 100)) * sc;
         const double em = std::clamp(params.num("extra_mix", f, 0.1), 0.0, 1.0);
@@ -209,15 +209,15 @@ public:
         std::vector<BlurTerm> t;
         for (double k : {1.0, 2 * m, 4 * m, 8 * m, 16 * m}) {
             const double s = amount * k;
-            t.push_back({s, s, 0.2 * (1 - em)});
+            t.push_back(roundBlur(s, par, 0.2 * (1 - em)));
             const double s2 = std::sqrt(s * s + extra * extra);
-            t.push_back({s2, s2, 0.2 * em});
+            t.push_back(roundBlur(s2, par, 0.2 * em));
         }
         return t;
     }
-    int reach(double f, double sc) const {
+    int reach(double f, double sc, double par) const {
         double big = 0;
-        for (auto& t : terms(f, sc)) big = std::max(big, t.sx);
+        for (auto& t : terms(f, sc, par)) big = std::max({big, t.sx, t.sy});
         return (int)std::ceil(big / 2.3548 * 3.0) + 2;
     }
     Box dod(Engine& e, double f) override {
@@ -229,7 +229,8 @@ public:
     }
     Box roi(Engine& e, int idx, const Box& req, double f) override {
         if (idx == 2) return req;
-        return req.pad(reach(f, e.scale()), reach(f, e.scale()));
+        const int p = reach(f, e.scale(), pixelAspect(e, this, f));
+        return req.pad(p, p);
     }
 
     void render(RenderArgs& a, Image& out) override {
@@ -265,7 +266,8 @@ private:
         const double f = a.frame, sc = a.engine.scale();
         auto res = std::make_shared<Image>(D, rgbaChannels());
         if (D.empty()) return res;
-        const int rch = reach(f, sc);
+        const double par = pixelAspect(a.engine, this, f);
+        const int rch = reach(f, sc, par);
         const Box Bbox = input(1) ? a.engine.dod(input(1), f).intersect(D.pad(rch, rch)) : Box();
         const Box U = Bbox.unite(D);
         ImagePtr A = input(0) ? a.fetch(input(0), U) : nullptr;
@@ -307,7 +309,7 @@ private:
             }
         }
         Image glow(D, rgbaChannels());
-        blurSum(stencil, glow, terms(f, sc), {0, 1, 2, 3});
+        blurSum(stencil, glow, terms(f, sc, par), {0, 1, 2, 3});
         const std::string view = params.str("output", "output");
         const bool over = params.str("operation", "plus") == "over";
         const float mix = (float)params.num("mix", f, 0.12);

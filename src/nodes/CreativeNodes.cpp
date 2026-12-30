@@ -33,14 +33,7 @@ constexpr double kPi = 3.14159265358979323846;
 // A generator's format: its input's, else the `format` knob, else the comp's.
 Format generatorFormat(Node* self, Engine& e, double f) {
     if (self->input(0)) return self->input(0)->format(e, f);
-    Format fm = self->comp ? self->comp->format : Format();
-    if (self->params.has("format")) {
-        auto wh = self->params.vec<2>("format", f, {(double)fm.width, (double)fm.height});
-        fm.width = std::max(1, (int)wh[0]);
-        fm.height = std::max(1, (int)wh[1]);
-        return scaledFormat(fm, e.scale());
-    }
-    return scaledFormat(fm, e.scale());
+    return scaledFormat(formatKnob(self->params, f, self->comp ? self->comp->format : Format()), e.scale());
 }
 // Full-resolution size, for defaults expressed in full-resolution pixels.
 Format fullFormat(Node* self, Engine& e, double f) {
@@ -433,14 +426,14 @@ protected:
     bool fillsFormat() const override { return params.str("edges", "mirror") != "black"; }
     WarpFn make(RenderArgs& a, const Image&) override {
         auto [cx, cy] = centre(a);
-        const double sc = a.engine.scale();
+        const double sc = a.engine.scale(), par = pixelAspect(a.engine, this, a.frame);
         const double R = std::max(1e-6, params.num("radius", a.frame, 300) * sc), ang = params.num("angle", a.frame, 180) * kPi / 180;
         return [=](double x, double y, double& sx, double& sy) {
-            double dx = x - cx, dy = y - cy, r = std::sqrt(dx * dx + dy * dy);
+            double dx = (x - cx) * par, dy = y - cy, r = std::sqrt(dx * dx + dy * dy);
             double t = r < R ? 1 - r / R : 0;
             double th = -ang * t * t;
             double c = std::cos(th), s = std::sin(th);
-            sx = cx + c * dx - s * dy;
+            sx = cx + (c * dx - s * dy) / par;
             sy = cy + s * dx + c * dy;
             return true;
         };
@@ -453,7 +446,7 @@ protected:
     bool fillsFormat() const override { return true; }
     WarpFn make(RenderArgs& a, const Image&) override {
         auto [cx, cy] = centre(a);
-        const double f = a.frame;
+        const double f = a.frame, par = pixelAspect(a.engine, this, f);
         const int n = std::max(1, (int)params.num("segments", f, 6));
         const double wedge = 2 * kPi / n, pick = params.num("angle", f, 0) * kPi / 180, rot = params.num("rotate", f, 0) * kPi / 180;
         const double zoom = std::max(1e-6, params.num("zoom", f, 1));
@@ -461,13 +454,13 @@ protected:
         auto src = centre(a, "source_center");
         const double scx = src.first, scy = src.second;
         return [=](double x, double y, double& sx, double& sy) {
-            double dx = x - cx, dy = y - cy, r = std::sqrt(dx * dx + dy * dy) / zoom;
+            double dx = (x - cx) * par, dy = y - cy, r = std::sqrt(dx * dx + dy * dy) / zoom;
             double th = std::atan2(dy, dx) - rot;
             double k = std::floor(th / wedge);
             double m = th - k * wedge;
             if (mirror && ((long long)k & 1)) m = wedge - m;
             double t = m + pick;
-            sx = scx + r * std::cos(t);
+            sx = scx + r * std::cos(t) / par;
             sy = scy + r * std::sin(t);
             return true;
         };
@@ -639,10 +632,10 @@ protected:
 
 // ------------------------------------------------------------------ Glow
 // Box-blur `img` (n channels interleaved, w x h) three times with radius r: ~ a gaussian.
-void boxBlur3(std::vector<float>& img, int w, int h, int n, int r) {
-    if (r <= 0) return;
+void boxBlur3(std::vector<float>& img, int w, int h, int n, int rx, int ry) {
+    if (rx <= 0 && ry <= 0) return;
     std::vector<float> tmp(img.size());
-    auto pass = [&](const float* in, float* out, int len, int stride, int count, int cstride) {
+    auto pass = [&](const float* in, float* out, int len, int stride, int count, int cstride, int r) {
         for (int line = 0; line < count; ++line) {
             const float* src = in + (size_t)line * cstride;
             float* dst = out + (size_t)line * cstride;
@@ -659,8 +652,8 @@ void boxBlur3(std::vector<float>& img, int w, int h, int n, int r) {
         }
     };
     for (int k = 0; k < 3; ++k) {
-        pass(img.data(), tmp.data(), w, n, h, w * n);     // rows
-        pass(tmp.data(), img.data(), h, w * n, w, n);     // columns
+        pass(img.data(), tmp.data(), w, n, h, w * n, rx);  // rows
+        pass(tmp.data(), img.data(), h, w * n, w, n, ry);  // columns
     }
 }
 
@@ -669,32 +662,33 @@ public:
     int maxInputs() const override { return 2; }
     std::string inputLabel(int i) const override { return i == 1 ? "mask" : ""; }
     // the blur's radius at render scale, and the reduction it runs at
-    void radius(Engine& e, double f, int& r, int& k) const {
+    void radius(Engine& e, double f, int& r, int& k, int& rx) const {
         double sigma = std::max(0.0, params.num("size", f, 20)) * e.scale() / 2;
         double w = std::sqrt(4 * sigma * sigma + 1);  // three box passes of width w ~ a gaussian of sigma
         double rr = (w - 1) / 2;
         k = std::max(1, (int)std::floor(rr / 6));
         r = (int)std::lround(rr / k);
+        rx = (int)std::lround(rr / k / pixelAspect(e, this, f));  // across: as wide on the picture as shown
     }
     Box dod(Engine& e, double f) override {
-        int r, k;
-        radius(e, f, r, k);
-        int pad = 3 * r * k + 2 * k;
+        int r, k, rx;
+        radius(e, f, r, k, rx);
+        int pad = 3 * std::max(r, rx) * k + 2 * k;
         Box b = e.dod(input(0), f);
         return params.flag("crop", true) ? b.pad(pad, pad).intersect(nodeFormat(e, this, input(0), f).box().unite(b)) : b.pad(pad, pad);
     }
     Box roi(Engine& e, int idx, const Box& req, double f) override {
         if (idx == 1) return req;
-        int r, k;
-        radius(e, f, r, k);
-        int pad = 3 * r * k + 2 * k;
+        int r, k, rx;
+        radius(e, f, r, k, rx);
+        int pad = 3 * std::max(r, rx) * k + 2 * k;
         return req.pad(pad, pad);
     }
     void render(RenderArgs& a, Image& out) override {
         const double f = a.frame;
-        int r, k;
-        radius(a.engine, f, r, k);
-        const int pad = 3 * r * k + 2 * k;
+        int r, k, rx;
+        radius(a.engine, f, r, k, rx);
+        const int pad = 3 * std::max(r, rx) * k + 2 * k;
         // a region aligned to the k grid (the same cells in every tile: no seams)
         auto fd = [](int v, int d) { return v >= 0 ? v / d : -((-v + d - 1) / d); };
         Box need = a.region.pad(pad, pad);
@@ -723,7 +717,7 @@ public:
                 float* d = k == 1 ? &g[((size_t)(y - gy0) * gw + (x - gx0)) * 3] : &g[((size_t)(fd(y, k) - gy0) * gw + (fd(x, k) - gx0)) * 3];
                 for (int q = 0; q < 3; ++q) d[q] += (cl + (c[q] - cl) * sat) * inv;
             }
-        boxBlur3(g, gw, gh, 3, r);
+        boxBlur3(g, gw, gh, 3, rx, r);
         // add back (bilinear from the reduced grid)
         MaskMix mm = MaskMix::setup(a, this, 1);
         const int oR = out.ch("R"), oG = out.ch("G"), oB = out.ch("B");

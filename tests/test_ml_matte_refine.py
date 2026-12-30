@@ -96,6 +96,24 @@ class Pieces(unittest.TestCase):
         finally:
             shutil.rmtree(home, ignore_errors=True)
 
+    def test_mematte_is_ready_with_its_code_and_a_checkpoint(self):
+        from strata_ml.util import find_model
+        home = tempfile.mkdtemp()
+        try:
+            d = os.path.join(home, "models", "mematte")
+            os.makedirs(d)
+            open(os.path.join(d, "MEMatte.pth"), "w").close()
+            self.assertIsNone(find_model(home, "mematte"))
+            os.makedirs(os.path.join(d, "MEMatte-main", "configs"))
+            open(os.path.join(d, "MEMatte-main", "configs", "MEMatte_S_x.py"), "w").close()
+            self.assertEqual(find_model(home, "mematte"), d)
+        finally:
+            shutil.rmtree(home, ignore_errors=True)
+        cfgs = ["/m/configs/MEMatte_B_topk.py", "/m/configs/MEMatte_S_topk.py"]
+        self.assertEqual(self.mr.mematte_config(cfgs, "/m/MEMatte_ViTB_DIM.pth"), cfgs[0])
+        self.assertEqual(self.mr.mematte_config(cfgs, "/m/MEMatte_ViTS_DIM.pth"), cfgs[1])
+        self.assertEqual(self.mr.mematte_config(cfgs, "/m/MEMatte.pth"), cfgs[1])
+
     def test_models_registered_and_manual(self):
         from strata_ml.models import registry
         from strata_ml.tasks import registry as tasks

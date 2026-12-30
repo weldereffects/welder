@@ -110,6 +110,8 @@ std::string prepareInstallFolder(const std::string& id);
 // A model file in this model's folder that isn't one it needs (another version, another format): said
 // next to "missing", or a model dropped in just seems not to work (#243). "" = none.
 std::string strayModelFile(const std::string& id);
+// A model that is code and weights together, partly put in its folder: what is still missing ("" otherwise).
+std::string missingParts(const std::string& id);
 // A folder, a file or a web page, in the system's own app. False when there's nothing to open it with.
 bool openFolder(const std::string& dir);
 std::string splatPythonPath();                      // venv-splat's python ("" when not set up)

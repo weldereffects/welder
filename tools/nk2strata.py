@@ -1859,6 +1859,11 @@ class Translator:
             return 2, 0  # img, mask
         return 1, 0
 
+    def put_format(self, params, f):
+        params["format"] = [f[0], f[1]]
+        if abs(f[2] - (self.root["format"] or (0, 0, 1.0))[2]) > 1e-6:  # unset: the project's
+            params["pixel_aspect"] = f[2]
+
     def read_root(self, k):
         if "format" in k:
             f = parse_format(k["format"], self.formats)
@@ -2036,7 +2041,7 @@ class Translator:
             if "format" in k:
                 f = parse_format(k["format"], self.formats)
                 if f:
-                    params["format"] = [f[0], f[1]]
+                    self.put_format(params, f)
             if "proxy" in k and str(k["proxy"]).strip('"'):
                 params["proxy"] = str(k["proxy"]).strip('"')
             if flag("premultiplied"):
@@ -2130,7 +2135,7 @@ class Translator:
             if "format" in k:
                 f = parse_format(k["format"], self.formats)
                 if f:
-                    params["format"] = [f[0], f[1]]
+                    self.put_format(params, f)
             if "resize" in k:
                 params["resize"] = str(k["resize"]).strip('"')
             if "center" in k:
@@ -2410,7 +2415,7 @@ class Translator:
             if "format" in k:
                 f = parse_format(k["format"], self.formats)
                 if f:
-                    params["format"] = [f[0], f[1]]
+                    self.put_format(params, f)
             if klass == "Constant":
                 num("color", dest="color")
                 self.translated += 1
@@ -2647,7 +2652,7 @@ class Translator:
             if typ == "to format":
                 f = parse_format(k["format"], self.formats) if "format" in k else None
                 if f:
-                    params["format"] = [f[0], f[1]]
+                    self.put_format(params, f)
             elif typ == "to box":
                 num("box_width", 1920.0, dest="box_width")
                 num("box_height", 1080.0, dest="box_height")

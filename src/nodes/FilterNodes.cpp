@@ -256,10 +256,10 @@ public:
     int maxInputs() const override { return 2; }
     std::string inputLabel(int i) const override { return i == 1 ? "mask" : ""; }
     // Size is in full-resolution pixels; scaled to the render scale here.
-    BlurPlan plan(double fr, double sc) const {
+    BlurPlan plan(double fr, double sc, double par) const {
         auto s = params.vec<2>("size", fr, {0, 0});
         std::string type = params.str("filter", "gaussian");
-        double sx = std::max(0.0, s[0] * sc), sy = std::max(0.0, s[1] * sc);
+        double sx = std::max(0.0, s[0] * sc / par), sy = std::max(0.0, s[1] * sc);
         double q = params.num("quality", fr, 15.0);
         BlurPlan p;
         double big = std::max(sx, sy);
@@ -275,12 +275,12 @@ public:
         }
         return p;
     }
-    std::pair<int, int> radius(double fr, double sc) const {
-        BlurPlan p = plan(fr, sc);
+    std::pair<int, int> radius(Engine& e, double fr) const {
+        BlurPlan p = plan(fr, e.scale(), pixelAspect(e, this, fr));
         return {p.reachX, p.reachY};
     }
     Box roi(Engine& e, int, const Box& req, double f) override {
-        auto [rx, ry] = radius(f, e.scale());
+        auto [rx, ry] = radius(e, f);
         return req.pad(rx, ry);
     }
     int identityInput(double f) override {
@@ -299,7 +299,7 @@ protected:
     enum class Edges { Black, Bbox, Frame };
     ImagePtr blurInto(RenderArgs& a, Image& out, std::vector<int>& idx, const std::string& defSel = "all",
                       Edges clampEdges = Edges::Black) {
-        BlurPlan p = plan(a.frame, a.engine.scale());
+        BlurPlan p = plan(a.frame, a.engine.scale(), pixelAspect(a.engine, this, a.frame));
         const Box& R = a.region;
         Box valid;
         if (clampEdges == Edges::Bbox) valid = a.engine.dod(input(0), a.frame);
@@ -368,7 +368,7 @@ protected:
 class BlurNode : public BlurBase {
 public:
     Box dod(Engine& e, double f) override {
-        auto [rx, ry] = radius(f, e.scale());
+        auto [rx, ry] = radius(e, f);
         Box b = e.dod(input(0), f).pad(rx, ry);
         if (params.flag("crop", true)) b = b.intersect(nodeFormat(e, this, input(0), f).box().unite(e.dod(input(0), f)));
         return b;
@@ -603,20 +603,22 @@ public:
     std::string inputLabel(int i) const override { return i == 1 ? "matte" : i == 2 ? "mask" : ""; }
     double size(double f, double sc) const { return std::max(0.0, params.num("size", f, 3) * sc); }
     int band(double f, double sc) const { return (int)std::ceil(size(f, sc) * std::max(0.0, params.num("edge_mult", f, 2)) * 0.5); }
-    int pad(double f, double sc) const { return (int)std::ceil(size(f, sc) * 1.5) + band(f, sc) + 2; }
+    int pad(Engine& e, double f) const {
+        return (int)std::ceil(size(f, e.scale()) * aspectReach(pixelAspect(e, this, f)) * 1.5) + band(f, e.scale()) + 2;
+    }
     int identityInput(double f) override { return params.num("size", f, 3) <= 0 ? 0 : -1; }
     Box dod(Engine& e, double f) override {
-        const int p = (int)std::ceil(size(f, e.scale()) * 1.5) + 1;  // the softened outline reaches out a little
+        const int p = (int)std::ceil(size(f, e.scale()) * aspectReach(pixelAspect(e, this, f)) * 1.5) + 1;  // the softened outline reaches out a little
         return e.dod(input(0), f).pad(p, p);
     }
     Box roi(Engine& e, int idx, const Box& req, double f) override {
         if (idx == 2) return req;
-        const int p = pad(f, e.scale());
+        const int p = pad(e, f);
         return req.pad(p, p);
     }
     void render(RenderArgs& a, Image& out) override {
         const double sc = a.engine.scale(), sz = size(a.frame, sc);
-        const int eb = band(a.frame, sc), P = pad(a.frame, sc);
+        const int eb = band(a.frame, sc), P = pad(a.engine, a.frame);
         const Box R = a.region;
         ImagePtr src = a.fetch(input(0), R.pad(P, P));
         out.copyFrom(*src);
@@ -625,7 +627,8 @@ public:
         const int mc = matteImg->ch(params.str("edge_matte", "A"));
         if (mc < 0) throw RenderError(name + ": no " + params.str("edge_matte", "A") + " channel for the edges");
         // the edge band: where the matte changes within `eb` pixels (max - min), softened by size / 2
-        const int bp = (int)std::ceil(sz * 0.75) + 1;
+        const double par = pixelAspect(a.engine, this, a.frame);
+        const int bp = (int)std::ceil(sz * aspectReach(par) * 0.75) + 1;
         const Box E = R.pad(bp, bp);
         std::vector<float> hi = extremeOf(*matteImg, mc, E, eb, true, true), lo = extremeOf(*matteImg, mc, E, eb, false, true);
         Image edge(E, ChannelSet{"A"});
@@ -635,14 +638,14 @@ public:
                 edge.px(E.x1 + x, E.y1 + y)[0] = std::clamp(hi[k] - lo[k], 0.0f, 1.0f);
             }
         Image soft(R, ChannelSet{"A"});
-        blurSum(edge, soft, {BlurTerm{sz * 0.5, sz * 0.5, 1}}, {0});
+        blurSum(edge, soft, {roundBlur(sz * 0.5, par)}, {0});
         // the blurred picture
         ChannelSet sel = parseChannels(params, "channels", "all", out.channels);
         std::vector<int> idx;
         for (auto& cn : sel)
             if (out.ch(cn) >= 0) idx.push_back(out.ch(cn));
         Image blurred(R, out.channels);
-        blurSum(*src, blurred, {BlurTerm{sz, sz, 1}}, idx);
+        blurSum(*src, blurred, {roundBlur(sz, par)}, idx);
         MaskMix mm = MaskMix::setup(a, this, 2);
         for (int y = R.y1; y < R.y2; ++y)
             for (int x = R.x1; x < R.x2; ++x) {

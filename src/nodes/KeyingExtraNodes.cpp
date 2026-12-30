@@ -15,7 +15,7 @@ namespace strata {
 int blurReach(double s);              // (defined below) pixels a gaussian of size s reaches
 // A gaussian blur that ignores what's outside `valid` (the input's bbox) instead of treating it as
 // black: the blur of the image divided by the blur of its coverage - no dark rims at the frame edge.
-void blurNormalized(const Image& src, Image& out, double s, const std::vector<int>& idx, const Box& valid);
+void blurNormalized(const Image& src, Image& out, double s, const std::vector<int>& idx, const Box& valid, double par = 1);
 void pushPullFill(std::vector<float>& col, std::vector<float>& w, int W, int H, int nc);
 
 namespace {
@@ -432,7 +432,7 @@ public:
     int maxInputs() const override { return 2; }
     std::string inputLabel(int i) const override { return i == 1 ? "mask" : ""; }
     virtual double reachSize(double f) const = 0;  // the largest blur, full-res px
-    int pad(Engine& e, double f) const { return blurReach(reachSize(f) * e.scale()); }
+    int pad(Engine& e, double f) const { return blurReach(reachSize(f) * e.scale() * aspectReach(pixelAspect(e, this, f))); }
     Box roi(Engine& e, int idx, const Box& req, double f) override {
         if (idx == 1) return req;
         const int p = pad(e, f);
@@ -460,8 +460,8 @@ public:
         const double s1 = std::max(0.0, params.num("small", f, 2)) * sc, s2 = std::max(0.0, params.num("large", f, 20)) * sc;
         Image b1(a.region, out.channels), b2(a.region, out.channels);
         const Box valid = a.engine.dod(input(0), f);
-        blurNormalized(*src, b1, s1, idx, valid);
-        blurNormalized(*src, b2, s2, idx, valid);
+        blurNormalized(*src, b1, s1, idx, valid, pixelAspect(a.engine, this, f));
+        blurNormalized(*src, b2, s2, idx, valid, pixelAspect(a.engine, this, f));
         const float gain = (float)params.num("gain", f, 1), off = (float)params.num("offset", f, 0.5);
         const bool lum = params.flag("luminance", false);
         const int R = out.ch("R"), G = out.ch("G"), B = out.ch("B");
@@ -505,12 +505,12 @@ public:
         const Box valid = a.engine.dod(input(0), f);
         if (s > 0) {
             Image t(a.region, {"R", "G", "B"});
-            blurNormalized(ycc, t, s, {1, 2}, valid);
+            blurNormalized(ycc, t, s, {1, 2}, valid, pixelAspect(a.engine, this, f));
             for (size_t i = 0; i < bl.data.size(); i += 3) bl.data[i + 1] = t.data[i + 1], bl.data[i + 2] = t.data[i + 2];
         }
         if (ls > 0) {
             Image t(a.region, {"R", "G", "B"});
-            blurNormalized(ycc, t, ls, {0}, valid);
+            blurNormalized(ycc, t, ls, {0}, valid, pixelAspect(a.engine, this, f));
             for (size_t i = 0; i < bl.data.size(); i += 3) bl.data[i] = t.data[i];
         }
         const int oR = out.ch("R"), oG = out.ch("G"), oB = out.ch("B");
@@ -641,17 +641,17 @@ public:
 
 }  // namespace
 
-void blurNormalized(const Image& src, Image& out, double s, const std::vector<int>& idx, const Box& valid) {
+void blurNormalized(const Image& src, Image& out, double s, const std::vector<int>& idx, const Box& valid, double par) {
     if (s <= 0) {
         out.copyFrom(src);
         return;
     }
-    blurSum(src, out, {{s, s, 1}}, idx);
+    blurSum(src, out, {roundBlur(s, par)}, idx);
     Image cov(src.bounds, ChannelSet{"A"}), cb(out.bounds, ChannelSet{"A"});
     const Box v = valid.intersect(src.bounds);
     for (int y = v.y1; y < v.y2; ++y)
         for (int x = v.x1; x < v.x2; ++x) cov.px(x, y)[0] = 1;
-    blurSum(cov, cb, {{s, s, 1}}, {0});
+    blurSum(cov, cb, {roundBlur(s, par)}, {0});
     for (int y = out.bounds.y1; y < out.bounds.y2; ++y)
         for (int x = out.bounds.x1; x < out.bounds.x2; ++x) {
             const float k = cb.px(x, y)[0];

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "../core/Image.h"
+#include "../core/Node.h"
 
 namespace strata::crypto {
 
@@ -37,6 +38,10 @@ struct Layer {
 Layer findLayer(const ChannelSet& cs, const std::string& layer);
 // The cryptomatte layers in `cs`, by the names `layer` takes (cryptoobject, Redshift's cryptoMesh...).
 std::vector<std::string> layerNames(const ChannelSet& cs);
+// The layers the node's `layer` means: that one, or with "all" each there is. Empty: none in `cs`.
+std::vector<Layer> layersFor(const ChannelSet& cs, const std::string& layer);
+// The channels a Cryptomatte adds for its output (channel, the matte list entry in it or "" for all of them).
+std::vector<std::pair<std::string, std::string>> matteChannels(const Params& p);
 // The id covering pixel `px` most (0 coverage: none).
 bool topId(const float* px, const Layer& L, float& id);
 

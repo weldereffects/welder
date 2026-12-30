@@ -111,7 +111,7 @@ public:
     int pad(Engine& e, double f) const override {
         const std::string t = params.str("BlurType", "linear");
         if (t != "linear") return 100000;  // reads far away: limited by the input's bbox
-        return (int)std::ceil(std::fabs(params.num("BlurLength", f, 20)) * e.scale() / 2) + 2;
+        return (int)std::ceil(std::fabs(params.num("BlurLength", f, 20)) * e.scale() / 2 * aspectReach(pixelAspect(e, this, f))) + 2;
     }
     bool grows() const override { return params.str("BlurType", "linear") == "linear"; }
     Box roi(Engine& e, int idx, const Box& req, double f) override {
@@ -125,7 +125,7 @@ public:
         const double len = params.num("BlurLength", f, 20) * sc, ang = params.num("BlurAngle", f, 0) * kPi / 180;
         Format fm = nodeFormat(a.engine, this, input(0), f);
         auto c = params.vec<2>("BlurCenter", f, {fm.width / sc / 2, fm.height / sc / 2});
-        const double cx = c[0] * sc, cy = c[1] * sc;
+        const double cx = c[0] * sc, cy = c[1] * sc, par = pixelAspect(a.engine, this, f);
         const int samples = std::clamp((int)params.num("BlurQuality", f, 32), 2, 256);
         Box need = type == "linear" ? a.region.pad(pad(a.engine, f), pad(a.engine, f)) : a.engine.dod(input(0), f);
         ImagePtr src = a.fetch(input(0), need.empty() ? a.region : need);
@@ -145,7 +145,7 @@ public:
                         const double t = (s + 0.5) / samples - 0.5;  // -0.5 .. 0.5
                         double sx = px, sy = py;
                         if (type == "linear") {
-                            sx += std::cos(ang) * len * t;
+                            sx += std::cos(ang) * len * t / par;
                             sy += std::sin(ang) * len * t;
                         } else if (type == "zoom") {
                             const double k = 1 + len / diag * (t + 0.5);
@@ -153,8 +153,8 @@ public:
                             sy = cy + (py - cy) / k;
                         } else {  // radial: an arc of `len` degrees
                             const double r = len / sc * kPi / 180 * t, cs = std::cos(r), sn = std::sin(r);
-                            sx = cx + (px - cx) * cs - (py - cy) * sn;
-                            sy = cy + (px - cx) * sn + (py - cy) * cs;
+                            sx = cx + (px - cx) * cs - (py - cy) * sn / par;
+                            sy = cy + (px - cx) * par * sn + (py - cy) * cs;
                         }
                         for (size_t k = 0; k < idx.size(); ++k)
                             if (sidx[k] >= 0) acc[k] += bilinear(*src, sx, sy, sidx[k]);
@@ -827,7 +827,7 @@ class DropShadowNode : public Node {
 public:
     int maxInputs() const override { return 1; }
     int reach(Engine& e, double f) const {
-        return (int)std::ceil((params.num("distance", f, 10) + params.num("size", f, 10) * 1.5) * e.scale()) + 2;
+        return (int)std::ceil((params.num("distance", f, 10) + params.num("size", f, 10) * 1.5) * e.scale() * aspectReach(pixelAspect(e, this, f))) + 2;
     }
     Box dod(Engine& e, double f) override {
         const int p = reach(e, f);
@@ -841,7 +841,8 @@ public:
     void render(RenderArgs& a, Image& out) override {
         const double f = a.frame, sc = a.engine.scale();
         const double ang = params.num("angle", f, -45) * kPi / 180, dist = params.num("distance", f, 10) * sc;
-        const int dx = (int)std::lround(std::cos(ang) * dist), dy = (int)std::lround(std::sin(ang) * dist);
+        const double par = pixelAspect(a.engine, this, f);
+        const int dx = (int)std::lround(std::cos(ang) * dist / par), dy = (int)std::lround(std::sin(ang) * dist);
         const double size = params.num("size", f, 10) * sc;
         const int p = reach(a.engine, f);
         ImagePtr src = a.fetch(input(0), a.region.pad(p, p));
@@ -851,7 +852,7 @@ public:
         for (int y = moved.bounds.y1; y < moved.bounds.y2; ++y)
             for (int x = moved.bounds.x1; x < moved.bounds.x2; ++x) moved.px(x, y)[0] = sa >= 0 ? src->at(x - dx, y - dy, sa) : 0.0f;
         Image sh(a.region, {"A"});
-        if (size > 0) blurSum(moved, sh, {{size, size, 1}}, {0});
+        if (size > 0) blurSum(moved, sh, {roundBlur(size, par)}, {0});
         else sh.copyFrom(moved);
         auto col = params.vec<4>("color", f, {0, 0, 0, 1});
         const float op = (float)params.num("opacity", f, 0.75);
@@ -878,7 +879,7 @@ public:
 // ------------------------------------------------------------------ Soften / Laplacian / DegrainSimple
 class SoftenNode : public PadFilter {
 public:
-    int pad(Engine& e, double f) const override { return (int)std::ceil(params.num("size", f, 10) * e.scale() * 1.5) + 2; }
+    int pad(Engine& e, double f) const override { return (int)std::ceil(params.num("size", f, 10) * e.scale() * aspectReach(pixelAspect(e, this, f)) * 1.5) + 2; }
     bool grows() const override { return false; }
     void render(RenderArgs& a, Image& out) override {
         const int p = pad(a.engine, a.frame);
@@ -887,7 +888,7 @@ public:
         auto idx = selected(*this, out, "rgb");
         const double size = params.num("size", a.frame, 10) * a.engine.scale();
         Image bl(out.bounds, out.channels);
-        blurSum(*src, bl, {{size, size, 1}}, idx);
+        blurSum(*src, bl, {roundBlur(size, pixelAspect(a.engine, this, a.frame))}, idx);
         const float amt = (float)params.num("amount", a.frame, 0.5);
         const float lo = (float)params.num("minimum", a.frame, 0), hi = (float)params.num("maximum", a.frame, 1);
         const int R = out.ch("R"), G = out.ch("G"), B = out.ch("B");
@@ -906,7 +907,7 @@ public:
 
 class LaplacianNode : public PadFilter {
 public:
-    int pad(Engine& e, double f) const override { return (int)std::ceil(params.num("size", f, 3) * e.scale() * 1.5) + 2; }
+    int pad(Engine& e, double f) const override { return (int)std::ceil(params.num("size", f, 3) * e.scale() * aspectReach(pixelAspect(e, this, f)) * 1.5) + 2; }
     bool grows() const override { return false; }
     void render(RenderArgs& a, Image& out) override {
         const int p = pad(a.engine, a.frame);
@@ -915,7 +916,7 @@ public:
         auto idx = selected(*this, out, "rgb");
         const double size = std::max(0.5, params.num("size", a.frame, 3) * a.engine.scale());
         Image bl(out.bounds, out.channels);
-        blurSum(*src, bl, {{size, size, 1}}, idx);
+        blurSum(*src, bl, {roundBlur(size, pixelAspect(a.engine, this, a.frame))}, idx);
         for (size_t k = 0; k < out.data.size(); k += out.nch())
             for (int i : idx) out.data[k + i] = out.data[k + i] - bl.data[k + i];
         maskMix(a, this, 1, *src, out, idx);
