@@ -298,6 +298,24 @@ def find_file(folder, rel):
     return None
 
 
+def parts_missing(d, info):
+    """What folder d hasn't got of a model that is code and weights together (models.json "parts":
+    {"*.pth": what it is} for such a file anywhere inside, "configs/*.py" for one in a folder of that name)."""
+    have = set()
+    base = d.rstrip("/\\").count(os.sep)
+    for root, dirs, files in os.walk(d):
+        if root.count(os.sep) - base >= 4:
+            dirs[:] = []
+        have |= {(os.path.basename(root), os.path.splitext(f)[1]) for f in files}
+    out = []
+    for pat, what in info["parts"].items():
+        folder, name = os.path.split(pat)
+        ext = os.path.splitext(name)[1]
+        if not any(e == ext and folder in ("", f) for f, e in have):
+            out.append(what)
+    return out
+
+
 def download_unfinished(d):
     """True for a model folder that a download is still filling (or that one left half done): Welder's
     .downloading marker, or Hugging Face's own *.incomplete files."""
@@ -347,6 +365,8 @@ def _ready_in(d, model_id, info, own):
             if any(os.path.exists(os.path.join(d, e, m)) for m in marks):
                 return os.path.join(d, e)
         return None
+    if info.get("parts"):
+        return d if own and not parts_missing(d, info) else None
     files = info.get("files", [])
     return d if files and all(find_file(d, f) for f in files) else None
 

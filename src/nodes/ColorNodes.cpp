@@ -166,7 +166,25 @@ protected:
 // the classic Grade:  A = multiply*(gain-lift)/(whitepoint-blackpoint)
 //                B = offset + lift - A*blackpoint
 //                out = pow(A*in + B, 1/gamma)   (gamma only applied to positive values)
+// out = (in * A + B) ^ (1 / gamma). order "together" (the default, and the .nk one): lift is where the
+// blackpoint lands and gain where the whitepoint lands. "lift, then gain": normalised, lifted, then
+// multiplied by gain (#263).
+struct GradeLine {
+    double A = 1, B = 0;
+    GradeLine(double bp, double wp, double lift, double gain, double mul, double off, bool steps) {
+        const double d = wp - bp, r = d == 0 ? 1e-9 : d;
+        if (steps) {
+            A = mul * gain * (1 - lift) / r;
+            B = off + mul * gain * lift - A * bp;
+        } else {
+            A = mul * (gain - lift) / r;
+            B = off + lift - A * bp;
+        }
+    }
+};
+
 class GradeNode : public PixelOp {
+    bool steps() const { return params.str("order", "together") == "lift, then gain"; }
     bool gpuOp(RenderArgs& a, const Image&, GpuOp& g) override {
         double f = a.frame;
         auto bp = params.vec<4>("blackpoint", f, {0, 0, 0, 0});
@@ -181,16 +199,14 @@ class GradeNode : public PixelOp {
         const bool rev = params.flag("reverse", false);
         g.op = rev ? 1 : 0;
         for (int c = 0; c < 4; ++c) {
-            double d = wp[c] - bp[c];
+            const GradeLine l(bp[c], wp[c], lift[c], gain[c], mul[c], off[c], steps());
             if (rev) {  // as apply(), in floats
-                double Aa = mul[c] * (gain[c] - lift[c]) / (d == 0 ? 1e-9 : d), Bb = off[c] + lift[c] - Aa * bp[c];
-                g.k[c] = (float)(Aa == 0 ? 1e-9 : Aa);
-                g.k[4 + c] = (float)Bb;
+                g.k[c] = (float)(l.A == 0 ? 1e-9 : l.A);
+                g.k[4 + c] = (float)l.B;
                 g.k[8 + c] = gam[c] <= 0 ? 1.0f : (float)gam[c];
             } else {
-                const float A = (float)(mul[c] * (gain[c] - lift[c]) / (d == 0 ? 1e-9 : d));
-                g.k[c] = A;
-                g.k[4 + c] = (float)(off[c] + lift[c] - A * bp[c]);
+                g.k[c] = (float)l.A;
+                g.k[4 + c] = (float)l.B;
                 g.k[8 + c] = gam[c] <= 0 ? 1.0f : (float)(1.0 / gam[c]);
             }
             if (g.k[8 + c] != 1.0f) g.variant = 1;  // a gamma: pow per pixel
@@ -212,8 +228,8 @@ class GradeNode : public PixelOp {
             const size_t count = (size_t)out.bounds.width() * out.bounds.height();
             for (size_t k = 0; k < idx.size(); ++k) {
                 const int ch = idx[k], c = comps[k];
-                double d = wp[c] - bp[c];
-                double Aa = mul[c] * (gain[c] - lift[c]) / (d == 0 ? 1e-9 : d), Bb = off[c] + lift[c] - Aa * bp[c];
+                const GradeLine l(bp[c], wp[c], lift[c], gain[c], mul[c], off[c], steps());
+                const double Aa = l.A, Bb = l.B;
                 double g = gam[c] <= 0 ? 1.0 : gam[c];
                 float* p = out.data.data() + ch;
                 for (size_t i = 0; i < count; ++i, p += n) {
@@ -229,9 +245,9 @@ class GradeNode : public PixelOp {
         }
         float A[4], B[4], G[4];
         for (int c = 0; c < 4; ++c) {
-            double d = wp[c] - bp[c];
-            A[c] = (float)(mul[c] * (gain[c] - lift[c]) / (d == 0 ? 1e-9 : d));
-            B[c] = (float)(off[c] + lift[c] - A[c] * bp[c]);
+            const GradeLine l(bp[c], wp[c], lift[c], gain[c], mul[c], off[c], steps());
+            A[c] = (float)l.A;
+            B[c] = (float)l.B;
             G[c] = gam[c] <= 0 ? 1.0f : (float)(1.0 / gam[c]);
         }
         // unswitched per channel: the common case (no gamma) is a multiply-add and clamps

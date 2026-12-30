@@ -110,6 +110,9 @@ KnobDef Tip(KnobDef k, const char* tip) {
     return k;
 }
 KnobDef Fmt(const char* n, const char* l) { return {n, l, Knob::Format, nullptr, 1, 16384, {}, ""}; }
+KnobDef Par(const char* tip = "How many times wider than high a pixel is shown. 0: the project's. Picking a format sets it.") {
+    return Tip(Field(F("pixel_aspect", "pixel aspect", 0, 0, 4), 70), tip);
+}
 KnobDef Btn(const char* action, const char* label, const char* tip = "") {
     KnobDef k{action, label, Knob::Button, nullptr, 0, 1, {}, tip};
     return k;
@@ -241,6 +244,9 @@ std::vector<NodeDef> build() {
                   Same(B("premultiplied", "Premultiplied", false)),
                   Same(B("raw", "Raw Data", false)),
                   Same(B("auto_alpha", "Auto Alpha", false)),
+                  Tip(Field(F("pixel_aspect", "Pixel Aspect", 0, 0, 4), 70),
+                      "How many times wider than high a pixel is shown (2 for 2:1 anamorphic). 0: as the file says, which is 1 for\n"
+                      "files that don't."),
                   OnTab(InfoRow("metadata", ""), "Metadata")},
                  ""});
     d.push_back({"BlenderRead", "Image", {},
@@ -370,11 +376,11 @@ std::vector<NodeDef> build() {
                       When(F("mix", "mix (%)", 50, 0, 100, "0% = signal A, 100% = signal B"), "mode=mix")},
                      "Combines two signals (modulators, values) component by component."});
     }
-    d.push_back({"Constant", "Image", {Fmt("format", "format"), Col4("color", "color", json::array({0, 0, 0, 0}))}, ""});
-    d.push_back({"ColorBars", "Image", {Fmt("format", "format"), F("barintensity", "bar intensity", 0.75, 0, 1)},
+    d.push_back({"Constant", "Image", {Fmt("format", "format"), Par(), Col4("color", "color", json::array({0, 0, 0, 0}))}, ""});
+    d.push_back({"ColorBars", "Image", {Fmt("format", "format"), Par(), F("barintensity", "bar intensity", 0.75, 0, 1)},
                  "SMPTE colour bars."});
     d.push_back({"ColorWheel", "Image",
-                 {Fmt("format", "format"), F("rotate", "rotate", 0, -180, 180), F("value", "value", 1, 0, 2), F("gamma", "saturation gamma", 1, 0.1, 4)},
+                 {Fmt("format", "format"), Par(), F("rotate", "rotate", 0, -180, 180), F("value", "value", 1, 0, 2), F("gamma", "saturation gamma", 1, 0.1, 4)},
                  "Every hue around a circle, saturated at the rim."});
     d.push_back({"CurveTool", "Image",
                  {C("operation", "operation", "Avg Intensities", {"Avg Intensities", "Auto Crop", "Exposure Difference", "Max Luma Pixel"}),
@@ -416,7 +422,7 @@ std::vector<NodeDef> build() {
     d.push_back({"Rectangle", "Draw",
                  withMask({{"area", "area", Knob::Box, "$inner", 0, 4096, {}, ""}, F("softness", "softness", 0, 0, 200),
                            Col4("color", "color", json::array({1, 1, 1, 1})), B("invert", "invert", false),
-                           C("operation", "operation", "over", {"over", "plus", "replace"}), Fmt("format", "format (no input)")}),
+                           C("operation", "operation", "over", {"over", "plus", "replace"}), Fmt("format", "format (no input)"), Par()}),
                  "A (soft-edged) rectangle over the background input."});
     d.push_back({"Grid", "Draw",
                  withMask({XY("number", "lines (x, y)", json::array({10, 10}), 1, 200), F("size", "thickness", 1, 0, 50),
@@ -483,12 +489,12 @@ std::vector<NodeDef> build() {
     }
     d.push_back({"CheckerBoard", "Image",
                  {F("size", "box size", 64, 1, 512), Col4("color0", "color 0", json::array({0.1, 0.1, 0.1, 1})),
-                  Col4("color1", "color 1", json::array({0.5, 0.5, 0.5, 1})), Fmt("format", "format")},
+                  Col4("color1", "color 1", json::array({0.5, 0.5, 0.5, 1})), Fmt("format", "format"), Par()},
                  ""});
     d.push_back({"Radial", "Image",
                  {XY("center", "center", "$center", 0, 4096), F("radius", "radius", 270, 0, 4096),
                   F("softness", "softness", 1, 0, 1), Col4("color", "color", json::array({1, 1, 1, 1})),
-                  Fmt("format", "format")},
+                  Fmt("format", "format"), Par()},
                  ""});
     // ---------------------------------------------------------------- Creative
     {
@@ -518,7 +524,7 @@ std::vector<NodeDef> build() {
                       B("invert", "invert", false), C("color_mode", "colour", "grey", {"grey", "rgb"}),
                       Col4("color0", "low colour", json::array({0, 0, 0, 1})), Col4("color1", "high colour", json::array({1, 1, 1, 1})),
                       Tip(C("alpha", "alpha", "luminance", {"luminance", "1", "noise", "colour", "0"}), "luminance: the alpha is how bright the noise is (the colours as they come out); noise: the raw noise, with the colours premultiplied by it; colour: from color0 / color1's alpha"), F("mix", "mix", 1, 0, 1),
-                      Fmt("format", "format")},
+                      Fmt("format", "format"), Par()},
                      "Procedural noise: perlin, value, turbulence, ridged, gas, wavy, electro, plasma, cells, crackle, dents, dots, bubbles ... "
                      "Fractal, distortable, animated (evolution, drift) and loopable (loop: frames per cycle, with a speed)."});
     }
@@ -527,7 +533,7 @@ std::vector<NodeDef> build() {
                   Col4("color0", "colour at point 0", json::array({0, 0, 0, 0})), Col4("color", "colour at point 1", json::array({1, 1, 1, 1})),
                   C("type", "type", "linear", {"linear", "smooth0", "smooth1", "smooth"}),
                   C("shape", "shape", "linear", {"linear", "radial", "angular", "diamond"}),
-                  C("repeat", "repeat", "none", {"none", "repeat", "mirror"}), Fmt("format", "format")},
+                  C("repeat", "repeat", "none", {"none", "repeat", "mirror"}), Fmt("format", "format"), Par()},
                  "A ramp from point 0 to point 1: linear, radial, angular or diamond, optionally repeating."});
     d.push_back({"GradientMap", "Color",
                  {Grad("gradient", "gradient"), C("source", "source", "luminance", {"luminance", "R", "G", "B", "A", "max"}),
@@ -1003,9 +1009,17 @@ std::vector<NodeDef> build() {
                   B("despill", "despill", true), C("output", "output", "premultiplied", {"premultiplied", "unpremultiplied", "matte"})}),
                  "Keys by chromaticity distance from the screen colour."});
     d.push_back({"Cryptomatte", "Keyer",
-                 {C("layer", "layer", "cryptoobject", {"cryptoobject", "cryptomaterial", "cryptoasset"}),
+                 {Tip(C("layer", "layer", "cryptoobject", {"cryptoobject", "cryptomaterial", "cryptoasset", "all"}),
+                      "What the matte list picks by. all: objects, materials and assets together (a name that several of them have picks each)"),
+                  When(Tip(C("pick_by", "pick by", "cryptoobject", {"cryptoobject", "cryptomaterial", "cryptoasset"}),
+                           "What a click in the viewer adds, with the layer on all"), "layer=all"),
                   S("matte_list", "matte list", ""), B("invert", "invert", false),
-                  C("output", "output", "alpha", {"alpha", "premultiplied rgba", "matte channel"}), B("preview", "preview colours", false)},
+                  Tip(C("output", "output", "alpha", {"alpha", "premultiplied rgba", "matte channel", "a channel each"}),
+                      "matte channel: into a layer of its own, the picture and its alpha as they were. a channel each: one channel "
+                      "of that layer for every name in the list"),
+                  When(Tip(S("matte_name", "matte name", "matte"), "The layer the matte goes in. Give each Cryptomatte its own, or the last one replaces the others"),
+                       "output=matte channel|a channel each"),
+                  B("preview", "preview colours", false)},
                  "Mattes from Cryptomatte ids (Blender, Arnold, V-Ray, Redshift... renders; Arnold's crypto_object reads as cryptoobject). "
                  "Pick objects in the viewer, "
                  "or type names (comma separated; <hex> for unnamed ids)."});
@@ -1594,7 +1608,7 @@ std::vector<NodeDef> build() {
                     "[{\"name\": \"beauty\", \"channels\": [[\"red\", \"2:R\"], ...]}, ...]  source: <input>:<channel> (inputs from 1), black or white"),
                   C("others", "other layers of 1", "keep", {"keep", "drop"}), J("drop", "dropped", json::array(), "layers of input 1 that don't pass")},
                  "Rewires, renames and combines layers and channels from any number of inputs."});
-    d.push_back({"PassRemainder", "Channel", {S("view_layer", "view layer", "")},
+    d.push_back({"PassRemainder", "Channel", {Tip(C("view_layer", "view layer", "", {}), "Whose passes and Combined: the input's view layers that have light passes")},
                  "What a CG render's light passes leave out of its Combined pass (what denoising changed, light that has no pass). "
                  "BlenderRead adds it last, so the passes come to exactly the render."});
     d.push_back({"Copy", "Channel",
@@ -1617,6 +1631,10 @@ std::vector<NodeDef> build() {
                  colorMask({Ch("channels", "channels", "rgb"), Col("blackpoint", "blackpoint", 0, -1, 1),
                             Col("whitepoint", "whitepoint", 1), Col("lift", "lift", 0, -1, 1), Col("gain", "gain", 1),
                             Col("multiply", "multiply", 1), Col("offset", "offset", 0, -1, 1), Col("gamma", "gamma", 1, 0.2, 5),
+                            Width(Tip(C("order", "lift / gain", "together", {"together", "lift, then gain"}),
+                                      "together: lift is where black lands and gain where white lands, so a gain below the lift turns\n"
+                                      "the picture over. lift, then gain: the picture is lifted first and the result multiplied by gain."),
+                                  120),
                             B("reverse", "reverse", false), B("black_clamp", "black clamp", true),
                             Same(B("white_clamp", "white clamp", false))}),
                  ""});
@@ -2097,23 +2115,45 @@ std::vector<NodeDef> build() {
     {
         const std::vector<std::string> pr = {"latlong", "cube", "angular map", "mirror ball", "fisheye"};
         d.push_back({"SphericalTransform", "Transform",
-                     {C("input_type", "input", "latlong", pr), C("output_type", "output", "latlong", pr), Fmt("format", "output format"),
+                     {C("input_type", "input", "latlong", pr), C("output_type", "output", "latlong", pr), Fmt("format", "output format"), Par(),
                       XYZ("rotate", "rotate (tilt, pan, roll)", json::array({0, 0, 0}), -180, 180),
                       Width(C("filter", "filter", "cubic", {"impulse", "cubic", "keys", "lanczos4", "lanczos6", "bilinear"}), 110)},
                      "Converts between panoramic projections (latlong, cube cross, angular map, mirror ball, fisheye) and rotates the panorama."});
     }
     d.push_back({"SmartUpscale", "Transform", {C("scale", "scale", "2x", {"2x", "4x"}), F("detail", "detail", 0.3, 0, 1)},
                  "Upscales 2x or 4x with a sharp filter and some detail recovery."});
-    d.push_back({"GridWarp", "Transform",
-                 withMask({Comps(XY("grid_size", "grid size", json::array({5, 5}), 2, 32), {"columns", "rows"}),
-                           C("edit", "edit in the viewer", "destination", {"destination", "source"}), F("amount", "distortion", 1, 0, 1),
-                           Width(C("filter", "filter", "cubic", {"impulse", "cubic", "keys", "simon", "rifman", "mitchell", "lanczos4", "lanczos6", "bilinear"}), 110),
-                           Btn("gridwarp_reset", "reset grids", "Both grids back to a regular grid over the format"),
-                           Same(Btn("gridwarp_copy", "copy source to destination")),
-                           J("source", "source points", json::array(), "Filled in by the viewer: [[x, y], ...] row by row"),
-                           J("destination", "destination points", json::array(), "")}),
-                 "Warps the picture so the source grid lands on the destination grid. Drag the grid points in the viewer "
-                 "(the grid chosen in 'edit in the viewer'; shift-drag moves a point of the other one)."});
+    {
+        std::vector<KnobDef> k = {
+            Comps(XY("grid_size", "grid size", json::array({5, 5}), 2, 32), {"columns", "rows"}),
+            Tip(C("edit", "edit in the viewer", "destination", {"destination", "source"}), "The grid whose points and handles the viewer shows for dragging"),
+            Same(Tip(C("handles", "", "points", {"points", "transform"}),
+                     "points: drag the grid points and their tangents. transform: move, turn and scale the whole grid"), true),
+            B("autokey", "autokey", true, "Moving a point sets a key at the current frame. Off: only points that already have keys get one"),
+            F("amount", "distortion", 1, 0, 1),
+            Width(C("filter", "filter", "cubic", {"impulse", "cubic", "keys", "simon", "rifman", "mitchell", "lanczos4", "lanczos6", "bilinear"}), 110),
+            Btn("gridwarp_smooth", "smooth points", "Automatic tangents again for the selected points (none selected: for the whole grid)"),
+            Btn("gridwarp_reset", "reset grids", "Both grids back to a regular grid over the format"),
+            Same(Btn("gridwarp_copy", "copy source to destination"))};
+        k.push_back(OnTab(B("link_transforms", "link: the source's transform moves both grids", false), "Transform"));
+        for (const std::string g : {"source", "destination"}) {
+            auto row = [&](KnobDef x, const char* n) {
+                x.name = g + n;
+                if (g == "destination") x.enableWhen = "link_transforms=false";
+                k.push_back(OnTab(x, "Transform"));
+            };
+            k.push_back(OnTab(Div(g.c_str()), "Transform"));
+            row(XY("", "translate", json::array({0, 0}), -500, 500), "_translate");
+            row(F("", "rotate", 0, -180, 180), "_rotate");
+            row(Split(XY("", "scale", json::array({1, 1}), 0.1, 10)), "_scale");
+            row(XY("", "center", "$center", 0, 4096), "_center");
+        }
+        k.push_back(J("source", "source points", json::array(), "Filled in by the viewer: [[x, y], ...] row by row"));
+        k.push_back(J("destination", "destination points", json::array(), ""));
+        d.push_back({"GridWarp", "Transform", withMask(k),
+                     "Warps the picture so the source grid lands on the destination grid, smoothly through the points. In the viewer, "
+                     "drag points of the grid chosen in 'edit in the viewer'; Shift+click or a dragged box selects several, and a "
+                     "selected point's handles bend the grid lines through it."});
+    }
     const std::vector<std::string> rotOrders = {"XYZ", "XZY", "YXZ", "YZX", "ZXY", "ZYX"};
     // ---------------------------------------------------------------- Deep
     d.push_back({"DeepRead", "Deep",
@@ -2187,7 +2227,7 @@ std::vector<NodeDef> build() {
                   Tip(B("outside", "keep outside the depth range", false), "keep the samples outside znear / zfar instead")},
                  "Removes deep samples outside a box and a depth range (volumes are cut at the edges)."});
     d.push_back({"DeepReformat", "Deep",
-                 {Fmt("format", "output format"),
+                 {Fmt("format", "output format"), Par(),
                   Width(C("resize", "resize type", "width", {"none", "width", "height", "fit", "fill", "distort"}), 90), B("center", "center", true)},
                  "Fits deep samples to another format (each pixel takes the samples under its centre)."});
     d.push_back({"DeepSample", "Deep",
@@ -2527,6 +2567,9 @@ std::vector<NodeDef> build() {
                   When(Field(F("box_width", "width/height", 1920, 1, 16384), 70), "type=to box"),
                   When(Same(Field(F("box_height", "", 1080, 1, 16384), 70), true), "type=to box"),
                   When(Same(B("box_fixed", "force this shape", false)), "type=to box"),
+                  When(Par("How many times wider than high a pixel of the result is shown. 0: the project's. Picking a format sets it.\n"
+                           "The picture keeps its shape as shown: a 2:1 squeezed plate to a format with square pixels comes out unsqueezed."),
+                       "type=to format|to box"),
                   When(Split(XY("scale", "scale", json::array({1, 1}), 0.1, 10)), "type=scale"),
                   Width(C("resize", "resize type", "width", {"none", "width", "height", "fit", "fill", "distort"}), 90),
                   B("center", "center", true), B("flip", "flip", false), Same(B("flop", "flop", false)),

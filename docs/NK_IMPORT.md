@@ -96,7 +96,7 @@ comment line .nk apps skip, so a copy pasted back into Welder loses nothing.
 | VectorBlur, VectorBlur2 | VectorBlur | uv layer, scale / motion amount as the shutter, offset. |
 | ZDefocus, ZDefocus2 | DepthDefocus | math, depth channel, center (as a distance), dof, size, max_size, filter type, blades, aspect, layers. |
 | Defocus | Defocus | defocus, ratio. |
-| Cryptomatte | Cryptomatte | layer, matteList, invertSelection. |
+| Cryptomatte | Cryptomatte | layer, matteList, invertSelection. The layer `all` and a channel for each matte aren't exported. |
 | Log2Lin | Log2Lin | operation, black / white point, gamma. |
 | OCIOColorSpace, OCIODisplay, OCIOLookTransform, OCIOFileTransform, OCIOCDLTransform | same | colour spaces mapped to the studio config's names. |
 | Constant, Radial | Constant, Radial | Elliptical Radial approximated as a circle. |

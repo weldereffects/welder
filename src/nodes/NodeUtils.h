@@ -18,6 +18,28 @@ inline Format nodeFormat(Engine& e, Node* self, Node* n, double frame) {
     return self->comp ? self->comp->format : Format();
 }
 
+// `base` (full resolution) with a node's format knob over it: `format` [w, h] and `pixel_aspect` (the
+// base's when unset).
+inline Format formatKnob(const Params& p, double frame, Format base) {
+    if (p.has("format")) {
+        const auto wh = p.vec<2>("format", frame, {(double)base.width, (double)base.height});
+        base.width = std::max(1, (int)wh[0]);
+        base.height = std::max(1, (int)wh[1]);
+    }
+    if (const double par = p.num("pixel_aspect", frame, 0); par > 0.01 && par < 100) base.pixelAspect = par;
+    return base;
+}
+
+// The pixel aspect of a node's picture (input 0, else the project's): a pixel is shown this many times
+// wider than high. Sizes and angles are meant on the picture as shown, so a distance across is divided
+// by it (#255).
+inline double pixelAspect(Engine& e, const Node* self, double frame) {
+    const double p = nodeFormat(e, const_cast<Node*>(self), self->input(0), frame).pixelAspect;
+    return p > 0.01 && p < 100 ? p : 1.0;
+}
+// How much further than its size something reaches in pixels (pixels narrower than high).
+inline double aspectReach(double par) { return std::max(1.0, 1.0 / par); }
+
 // Parse a channel selection: "rgb", "rgba", "alpha", "all", "none", a layer
 // name like "depth", or an explicit list ["R","G","depth.Z"]. "all" resolves
 // against `available`.
@@ -102,6 +124,8 @@ struct BlurTerm {
     double sx = 0, sy = 0, w = 1;
 };
 void blurSum(const Image& src, Image& out, const std::vector<BlurTerm>& terms, const std::vector<int>& idx, double quality = 15);
+// A gaussian as wide as high on the picture as shown.
+inline BlurTerm roundBlur(double size, double par, double w = 1) { return {size / par, size, w}; }
 
 // A spatial parameter (in full-resolution pixels) at the engine's render scale.
 inline double atScale(Engine& e, double v) { return v * e.scale(); }

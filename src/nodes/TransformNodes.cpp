@@ -17,6 +17,7 @@
 #include "Scene3D.h"
 #include "Track.h"
 #include "ai_tracker/AITrackerNode.h"
+#include "GridWarp.h"
 #include "Stabilize.h"
 #include <mutex>
 #include <optional>
@@ -46,6 +47,8 @@ struct Mat3 {
             }
         return r;
     }
+    // M meant on the picture as shown, for pixels `par` times wider than high: rotations stay rotations.
+    static Mat3 asShown(const Mat3& M, double par) { return par == 1 ? M : scale(1 / par, 1) * M * scale(par, 1); }
     void apply(double x, double y, double& ox, double& oy) const {
         double w = m[2][0] * x + m[2][1] * y + m[2][2];
         if (w == 0) w = 1e-12;
@@ -447,7 +450,8 @@ public:
         t = {t[0] * sc, t[1] * sc};
         c = {c[0] * sc, c[1] * sc};
         Mat3 K = params.str("skew_order", "XY") == "YX" ? Mat3::skew(kx, 0) * Mat3::skew(0, ky) : Mat3::skew(0, ky) * Mat3::skew(kx, 0);
-        Mat3 M = Mat3::translate(t[0], t[1]) * Mat3::translate(c[0], c[1]) * Mat3::rotate(r) * K * Mat3::scale(s[0], s[1]) *
+        const double par = pixelAspect(e, this, f);
+        Mat3 M = Mat3::translate(t[0], t[1]) * Mat3::translate(c[0], c[1]) * Mat3::asShown(Mat3::rotate(r) * K, par) * Mat3::scale(s[0], s[1]) *
                  Mat3::translate(-c[0], -c[1]);
         if (params.flag("invert", false)) M = M.inverse();
         return M;
@@ -990,25 +994,28 @@ public:
             int w = turn ? in.height : in.width, h = turn ? in.width : in.height;
             f.width = std::max(1, (int)std::lround(w * s[0]));
             f.height = std::max(1, (int)std::lround(h * s[1]));
+            f.pixelAspect = inputAspect(in);
             return f;
         }
         if (t == "to box") {
-            double bw = params.num("box_width", frame, 1920), bh;
+            double bw = params.num("box_width", frame, 1920), bh, par = params.num("pixel_aspect", frame, 0);
+            if (par <= 0.01 || par >= 100) par = f.pixelAspect;
             if (params.flag("box_fixed", false)) bh = params.num("box_height", frame, 1080);
             else {
                 double iw = turn ? in.height : in.width, ih = turn ? in.width : in.height;
-                bh = bw * ih / std::max(1.0, iw);
+                bh = bw * ih / std::max(1.0, iw) * par / inputAspect(in);
             }
             f.width = std::max(1, (int)std::lround(bw));
             f.height = std::max(1, (int)std::lround(bh));
+            f.pixelAspect = par;
             return scaledFormat(f, sc);
         }
-        if (params.has("format")) {
-            auto wh = params.vec<2>("format", frame, {(double)f.width, (double)f.height});
-            f.width = std::max(1, (int)wh[0]);
-            f.height = std::max(1, (int)wh[1]);
-        }
-        return scaledFormat(f, sc);
+        return scaledFormat(formatKnob(params, frame, f), sc);
+    }
+    // The input's pixel aspect, turned with it.
+    double inputAspect(const Format& in) const {
+        const double p = in.pixelAspect > 0.01 && in.pixelAspect < 100 ? in.pixelAspect : 1;
+        return params.flag("turn", false) ? 1 / p : p;
     }
     Mat3 matrix(Engine& e, double f) override {
         Format in = nodeFormat(e, this, input(0), f), out = format(e, f);
@@ -1016,12 +1023,13 @@ public:
         const double iw = turn ? in.height : in.width, ih = turn ? in.width : in.height;
         double sx = (double)out.width / std::max(1.0, iw), sy = (double)out.height / std::max(1.0, ih);
         std::string mode = params.str("resize", type() == "scale" ? "distort" : "width");
-        double s;
+        // the picture as shown keeps its shape: across and up scale alike there, so by k in pixels (#256)
+        const double k = type() == "scale" ? 1 : inputAspect(in) / std::max(0.01, out.pixelAspect);
         if (mode == "none") sx = sy = 1;
-        else if (mode == "width") sx = sy = (double)out.width / std::max(1.0, iw);
-        else if (mode == "height") sx = sy = (double)out.height / std::max(1.0, ih);
-        else if (mode == "fit") sx = sy = (s = std::min(sx, sy));
-        else if (mode == "fill") sx = sy = (s = std::max(sx, sy));
+        else if (mode == "width") sy = sx / k;
+        else if (mode == "height") sx = sy * k;
+        else if (mode == "fit") sy = std::min(sx / k, sy), sx = sy * k;
+        else if (mode == "fill") sy = std::max(sx / k, sy), sx = sy * k;
         // "distort": independent sx, sy
         Mat3 M = Mat3::scale(sx, sy);
         if (turn)  // a quarter turn counter-clockwise first
@@ -1504,7 +1512,7 @@ public:
         const double tx = amp * fbm(t, oct, seed, 0), ty = amp * fbm(t, oct, seed, 1);
         const double r = rot * fbm(t, oct, seed, 2), s = 1 + scl * fbm(t, oct, seed, 3);
         const double cx = fmt.width / 2.0, cy = fmt.height / 2.0;
-        return Mat3::translate(tx, ty) * Mat3::translate(cx, cy) * Mat3::rotate(r) * Mat3::scale(s, s) * Mat3::translate(-cx, -cy);
+        return Mat3::translate(tx, ty) * Mat3::translate(cx, cy) * Mat3::asShown(Mat3::rotate(r), pixelAspect(e, this, f)) * Mat3::scale(s, s) * Mat3::translate(-cx, -cy);
     }
     int identityInput(double f) override {
         return params.num("amplitude", f, 10) == 0 && params.num("rotation", f, 0) == 0 && params.num("scale", f, 0) == 0 ? 0 : -1;
@@ -1799,7 +1807,7 @@ public:
             return r;
         }
         auto wh = params.vec<2>("format", f, {(double)in.width, (double)in.height});
-        Format r = in;
+        Format r = formatKnob(params, f, in);
         r.width = std::max(1, (int)std::ceil(wh[0] * e.scale() - 1e-9));
         r.height = std::max(1, (int)std::ceil(wh[1] * e.scale() - 1e-9));
         return r;
@@ -1909,86 +1917,42 @@ public:
 };
 
 // ------------------------------------------------------------------ GridWarp
-// A grid of points (columns x rows, row by row from the bottom left): the picture at the source
-// grid moves to the destination grid, smoothly between points (outside the grid: untouched).
-// "amount" blends the destination grid back towards the source.
-struct Grid {
-    int cols = 5, rows = 5;
-    std::vector<std::array<double, 2>> p;
-    const std::array<double, 2>& at(int i, int j) const { return p[(size_t)std::clamp(j, 0, rows - 1) * cols + std::clamp(i, 0, cols - 1)]; }
-};
-Grid gridOf(const Params& prm, const char* key, double f, int cols, int rows, double W, double H) {
-    Grid g;
-    g.cols = cols;
-    g.rows = rows;
-    g.p.resize((size_t)cols * rows);
-    for (int j = 0; j < rows; ++j)
-        for (int i = 0; i < cols; ++i) g.p[(size_t)j * cols + i] = {W * i / (cols - 1), H * j / (rows - 1)};
-    if (prm.has(key) && prm.data[key].is_array() && prm.data[key].size() == g.p.size())
-        for (size_t k = 0; k < g.p.size(); ++k) {
-            const json& q = prm.data[key][k];
-            if (q.is_array() && q.size() >= 2)
-                for (int c = 0; c < 2; ++c) g.p[k][c] = q[c].is_number() ? q[c].get<double>() : params::evalScalar(q[c], f, g.p[k][c], nullptr);
-        }
-    return g;
-}
-// Catmull-Rom across the grid at (gx, gy) in grid units
-std::array<double, 2> gridEval(const Grid& g, double gx, double gy) {
-    const int i = std::clamp((int)std::floor(gx), 0, g.cols - 2), j = std::clamp((int)std::floor(gy), 0, g.rows - 2);
-    const double u = gx - i, v = gy - j;
-    auto cr = [](double t, double a, double b, double c, double d) {
-        return b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - d + t * (3 * (b - c) + d - a)));
-    };
-    std::array<double, 2> r{};
-    for (int c = 0; c < 2; ++c) {
-        double row[4];
-        for (int k = -1; k <= 2; ++k) {
-            // past the edge: carry on linearly
-            auto P = [&](int ii, int jj) {
-                const int ci = std::clamp(ii, 0, g.cols - 1), cj = std::clamp(jj, 0, g.rows - 1);
-                double val = g.at(ci, cj)[c];
-                if (ii != ci) val += (ii - ci) * (g.at(ci, cj)[c] - g.at(ci - (ii > ci ? 1 : -1), cj)[c]);
-                if (jj != cj) val += (jj - cj) * (g.at(ci, cj)[c] - g.at(ci, cj - (jj > cj ? 1 : -1))[c]);
-                return val;
-            };
-            row[k + 1] = cr(u, P(i - 1, j + k), P(i, j + k), P(i + 1, j + k), P(i + 2, j + k));
-        }
-        r[c] = cr(v, row[0], row[1], row[2], row[3]);
-    }
-    return r;
-}
-
+// Two grids of points (nodes/GridWarp.h), each a smooth surface through its points: the picture under the
+// source grid moves to the destination grid (outside the grid: untouched). "amount" blends the
+// destination back towards the source.
 class GridWarpNode : public Node {
 public:
     int maxInputs() const override { return 2; }
     std::string inputLabel(int i) const override { return i == 1 ? "mask" : ""; }
-    void grids(Engine& e, double f, Grid& src, Grid& dst) const {
+    bool timeDependent() const override { return gridwarp::animated(params) || Node::timeDependent(); }
+    void grids(Engine& e, double f, gridwarp::Grid& src, gridwarp::Grid& dst) const {
         const double sc = e.scale();
         Format fm = nodeFormat(e, const_cast<GridWarpNode*>(this), input(0), f);
-        const double W = fm.width / sc, H = fm.height / sc;
-        auto n = params.vec<2>("grid_size", f, {5, 5});
-        const int cols = std::clamp((int)n[0], 2, 64), rows = std::clamp((int)n[1], 2, 64);
-        src = gridOf(params, "source", f, cols, rows, W, H);
-        dst = gridOf(params, "destination", f, cols, rows, W, H);
+        const double W = fm.width / sc, H = fm.height / sc, par = pixelAspect(e, this, f);
+        src = gridwarp::gridOf(params, "source", f, W, H);
+        dst = gridwarp::gridOf(params, "destination", f, W, H);
+        src.apply(gridwarp::transformOf(params, "source", f, W, H, par));
+        dst.apply(gridwarp::transformOf(params, "destination", f, W, H, par));
         const double amt = params.num("amount", f, 1);
-        for (size_t k = 0; k < dst.p.size(); ++k)
-            for (int c = 0; c < 2; ++c) {
-                dst.p[k][c] = (src.p[k][c] + (dst.p[k][c] - src.p[k][c]) * amt) * sc;
-                src.p[k][c] *= sc;
-            }
+        auto blend = [&](std::vector<gridwarp::P2>& s, std::vector<gridwarp::P2>& d) {
+            for (size_t k = 0; k < d.size(); ++k)
+                for (int c = 0; c < 2; ++c) d[k][c] = (s[k][c] + (d[k][c] - s[k][c]) * amt) * sc, s[k][c] *= sc;
+        };
+        blend(src.p, dst.p), blend(src.u, dst.u), blend(src.v, dst.v), blend(src.uv, dst.uv);
     }
     Box dod(Engine& e, double f) override {
-        Grid s, d;
+        gridwarp::Grid s, d;
         grids(e, f, s, d);
         Box b = e.dod(input(0), f);
         double x1 = b.x1, y1 = b.y1, x2 = b.x2, y2 = b.y2;
-        for (auto& q : d.p) x1 = std::min(x1, q[0]), y1 = std::min(y1, q[1]), x2 = std::max(x2, q[0]), y2 = std::max(y2, q[1]);
-        return Box((int)std::floor(x1), (int)std::floor(y1), (int)std::ceil(x2), (int)std::ceil(y2));
+        d.bounds(x1, y1, x2, y2);
+        auto whole = [](double v) { return (int)std::clamp(v, -1e6, 1e6); };
+        return Box(whole(std::floor(x1 + 1e-6)), whole(std::floor(y1 + 1e-6)), whole(std::ceil(x2 - 1e-6)), whole(std::ceil(y2 - 1e-6)));
     }
     Box roi(Engine& e, int idx, const Box& req, double f) override { return idx == 1 ? req : e.dod(input(0), f); }
     void render(RenderArgs& a, Image& out) override {
         std::fill(out.data.begin(), out.data.end(), 0.0f);
-        Grid S, D;
+        gridwarp::Grid S, D;
         grids(a.engine, a.frame, S, D);
         Box need = a.engine.dod(input(0), a.frame);
         ImagePtr src = a.fetch(input(0), need.empty() ? a.region : need);
@@ -1998,46 +1962,24 @@ public:
         out.copyFrom(*src);
         const Filter flt = parseFilter(params.str("filter", "cubic"));
         std::vector<char> done((size_t)out.bounds.area(), 0);
+        // Each cell of the destination in small quads that follow its curves: which quad a pixel is in gives
+        // a first (u, v), a few Newton steps on the surface itself the exact one.
+        constexpr int kSub = 8;
         for (int j = 0; j + 1 < D.rows; ++j)
             for (int i = 0; i + 1 < D.cols; ++i) {
-                const auto &p00 = D.at(i, j), &p10 = D.at(i + 1, j), &p01 = D.at(i, j + 1), &p11 = D.at(i + 1, j + 1);
-                Box cb((int)std::floor(std::min({p00[0], p10[0], p01[0], p11[0]})), (int)std::floor(std::min({p00[1], p10[1], p01[1], p11[1]})),
-                       (int)std::ceil(std::max({p00[0], p10[0], p01[0], p11[0]})) + 1, (int)std::ceil(std::max({p00[1], p10[1], p01[1], p11[1]})) + 1);
-                cb = cb.intersect(out.bounds);
-                for (int y = cb.y1; y < cb.y2; ++y)
-                    for (int x = cb.x1; x < cb.x2; ++x) {
-                        const size_t di = (size_t)(y - out.bounds.y1) * out.bounds.width() + (x - out.bounds.x1);
-                        if (done[di]) continue;
-                        // inverse bilinear: (u, v) with P = lerp(lerp(p00, p10, u), lerp(p01, p11, u), v)
-                        const double px = x + 0.5, py = y + 0.5;
-                        double u = 0.5, v = 0.5;
-                        bool ok = false;
-                        for (int it = 0; it < 12; ++it) {
-                            const double ex = (1 - u) * (1 - v) * p00[0] + u * (1 - v) * p10[0] + (1 - u) * v * p01[0] + u * v * p11[0] - px;
-                            const double ey = (1 - u) * (1 - v) * p00[1] + u * (1 - v) * p10[1] + (1 - u) * v * p01[1] + u * v * p11[1] - py;
-                            const double dxu = (1 - v) * (p10[0] - p00[0]) + v * (p11[0] - p01[0]), dxv = (1 - u) * (p01[0] - p00[0]) + u * (p11[0] - p10[0]);
-                            const double dyu = (1 - v) * (p10[1] - p00[1]) + v * (p11[1] - p01[1]), dyv = (1 - u) * (p01[1] - p00[1]) + u * (p11[1] - p10[1]);
-                            const double det = dxu * dyv - dxv * dyu;
-                            if (std::fabs(det) < 1e-12) break;
-                            const double du = (ex * dyv - ey * dxv) / det, dv = (dxu * ey - dyu * ex) / det;
-                            u -= du;
-                            v -= dv;
-                            if (std::fabs(du) < 1e-6 && std::fabs(dv) < 1e-6) {
-                                ok = true;
-                                break;
-                            }
-                        }
-                        if (!ok || u < -1e-6 || u > 1 + 1e-6 || v < -1e-6 || v > 1 + 1e-6) continue;
-                        done[di] = 1;
-                        // the matching place on the source grid, smooth across cells
-                        // (a regular destination grid makes this the destination's own smooth surface)
-                        auto sp = gridEval(S, i + u, j + v);
-                        auto dp = gridEval(D, i + u, j + v);
-                        // correct for the destination's own curvature: what the smooth destination surface puts here
-                        sp[0] += px - dp[0] - 0 * 0;
-                        sp[1] += py - dp[1];
-                        sample(*src, sp[0], sp[1], flt, out.px(x, y), map);
+                Engine::cancelPoint();
+                const gridwarp::Patch dp = D.patch(i, j), sp = S.patch(i, j);
+                gridwarp::P2 q[kSub + 1][kSub + 1];
+                double bx1 = 1e30, by1 = 1e30, bx2 = -1e30, by2 = -1e30;
+                for (int n = 0; n <= kSub; ++n)
+                    for (int m = 0; m <= kSub; ++m) {
+                        q[n][m] = dp.at((double)m / kSub, (double)n / kSub);
+                        bx1 = std::min(bx1, q[n][m][0]), by1 = std::min(by1, q[n][m][1]);
+                        bx2 = std::max(bx2, q[n][m][0]), by2 = std::max(by2, q[n][m][1]);
                     }
+                if (bx1 > out.bounds.x2 || bx2 < out.bounds.x1 || by1 > out.bounds.y2 || by2 < out.bounds.y1) continue;
+                for (int n = 0; n < kSub; ++n)
+                    for (int m = 0; m < kSub; ++m) quad(dp, sp, q[n][m], q[n][m + 1], q[n + 1][m], q[n + 1][m + 1], m, n, kSub, *src, flt, map, done, out);
             }
         if (const MaskPlane mp = nodeMatte(a, this, 1, maskSetting(this), a.region); mp.img) {  // mask: back towards the input
             const ImagePtr m = mp.img;
@@ -2054,6 +1996,56 @@ public:
                     }
                 }
         }
+    }
+
+private:
+    static void quad(const gridwarp::Patch& dp, const gridwarp::Patch& sp, const gridwarp::P2& p00, const gridwarp::P2& p10,
+                     const gridwarp::P2& p01, const gridwarp::P2& p11, int m, int n, int sub, const Image& src, const Filter& flt,
+                     const std::vector<int>& map, std::vector<char>& done, Image& out) {
+        auto lo = [&](int c) { return (int)std::floor(std::clamp(std::min({p00[c], p10[c], p01[c], p11[c]}), -1e8, 1e8)); };
+        auto hi = [&](int c) { return (int)std::ceil(std::clamp(std::max({p00[c], p10[c], p01[c], p11[c]}), -1e8, 1e8)) + 1; };
+        const Box cb = Box(lo(0), lo(1), hi(0), hi(1)).intersect(out.bounds);
+        for (int y = cb.y1; y < cb.y2; ++y)
+            for (int x = cb.x1; x < cb.x2; ++x) {
+                const size_t di = (size_t)(y - out.bounds.y1) * out.bounds.width() + (x - out.bounds.x1);
+                if (done[di]) continue;
+                // inverse bilinear: (u, v) with P = lerp(lerp(p00, p10, u), lerp(p01, p11, u), v)
+                const double px = x + 0.5, py = y + 0.5;
+                double u = 0.5, v = 0.5;
+                bool ok = false;
+                for (int it = 0; it < 12; ++it) {
+                    const double ex = (1 - u) * (1 - v) * p00[0] + u * (1 - v) * p10[0] + (1 - u) * v * p01[0] + u * v * p11[0] - px;
+                    const double ey = (1 - u) * (1 - v) * p00[1] + u * (1 - v) * p10[1] + (1 - u) * v * p01[1] + u * v * p11[1] - py;
+                    const double dxu = (1 - v) * (p10[0] - p00[0]) + v * (p11[0] - p01[0]), dxv = (1 - u) * (p01[0] - p00[0]) + u * (p11[0] - p10[0]);
+                    const double dyu = (1 - v) * (p10[1] - p00[1]) + v * (p11[1] - p01[1]), dyv = (1 - u) * (p01[1] - p00[1]) + u * (p11[1] - p10[1]);
+                    const double det = dxu * dyv - dxv * dyu;
+                    if (std::fabs(det) < 1e-12) break;
+                    const double du = (ex * dyv - ey * dxv) / det, dv = (dxu * ey - dyu * ex) / det;
+                    u -= du;
+                    v -= dv;
+                    if (std::fabs(du) < 1e-6 && std::fabs(dv) < 1e-6) {
+                        ok = true;
+                        break;
+                    }
+                }
+                if (!ok || u < -1e-6 || u > 1 + 1e-6 || v < -1e-6 || v > 1 + 1e-6) continue;
+                done[di] = 1;
+                u = (m + u) / sub, v = (n + v) / sub;
+                for (int it = 0; it < 4; ++it) {
+                    const gridwarp::P2 at = dp.at(u, v);
+                    const double ex = at[0] - px, ey = at[1] - py;
+                    if (ex * ex + ey * ey < 1e-8) break;
+                    gridwarp::P2 a, b;
+                    dp.slopes(u, v, a, b);
+                    const double det = a[0] * b[1] - b[0] * a[1];
+                    if (std::fabs(det) < 1e-9) break;
+                    const double du = (ex * b[1] - ey * b[0]) / det, dv = (a[0] * ey - a[1] * ex) / det;
+                    if (std::fabs(du) > 0.25 || std::fabs(dv) > 0.25) break;  // a fold: the first guess is as good
+                    u -= du, v -= dv;
+                }
+                const gridwarp::P2 from = sp.at(u, v);
+                sample(src, from[0], from[1], flt, out.px(x, y), map);
+            }
     }
 };
 }  // namespace

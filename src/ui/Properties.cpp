@@ -1956,7 +1956,12 @@ void knobBody(Ctx& c, const KnobDef& k) {
             if (idx < k.options.size()) cur = k.options[idx];
         }
         std::vector<std::string> opts = k.options.empty() ? c.node->knobChoices(k.name) : k.options;
-        if (c.node->type == "Cryptomatte" && k.name == "layer") {
+        if (c.node->type == "PassRemainder" && k.name == "view_layer") {
+            if (Node* in = c.node->input(0)) opts = cgpasses::viewLayers(c.app.channelsOf(in->name));
+            if (cur.empty() && !opts.empty()) cur = opts.front();  // (what it uses)
+            if (!cur.empty() && std::find(opts.begin(), opts.end(), cur) == opts.end()) opts.push_back(cur);
+        }
+        if (c.node->type == "Cryptomatte" && (k.name == "layer" || k.name == "pick_by")) {
             // the layers the input has, under whatever name its renderer gave them (Redshift: cryptoMesh, #120)
             if (Node* in = c.node->input(0))
                 for (auto& l : crypto::layerNames(c.app.channelsOf(in->name))) {
@@ -2013,39 +2018,46 @@ void knobBody(Ctx& c, const KnobDef& k) {
         // the classic format menu: the project's (root.format), the named formats, or a size of its own
         const json* fv = findParam(c.node, k.name);
         const Format& rf = c.node->comp->format;
-        int w = rf.width, h = rf.height;
-        bool root = !fv;
+        NamedFormat now{"", rf.width, rf.height, rf.pixelAspect};
+        const bool root = !fv;
         if (fv && fv->is_array() && fv->size() >= 2) {
-            w = (int)(*fv)[0].get<double>();
-            h = (int)(*fv)[1].get<double>();
+            now.w = (int)(*fv)[0].get<double>();
+            now.h = (int)(*fv)[1].get<double>();
         }
-        std::string curName;
-        if (root) curName = "root.format " + std::to_string(w) + "x" + std::to_string(h);
-        else {
+        if (const double p = c.node->params.num("pixel_aspect", c.frame, 0); p > 0) now.par = p;
+        const int w = now.w, h = now.h;
+        std::string curName = std::to_string(w) + "x" + std::to_string(h);
+        if (root) curName = "root.format " + curName;
+        else
             for (auto& nf : namedFormats())
-                if (nf.w == w && nf.h == h) curName = nf.name + " " + std::to_string(w) + "x" + std::to_string(h);
-            if (curName.empty()) curName = std::to_string(w) + "x" + std::to_string(h);
-        }
+                if (nf.w == w && nf.h == h && std::fabs(nf.par - now.par) < 1e-3) {
+                    curName = nf.name + " " + curName;
+                    break;
+                }
         ImGui::SetNextItemWidth(std::min(avail - 150, 240.0f));
         if (kit::beginComboFlat("##fmt", curName.c_str(), ImGuiComboFlags_HeightLarge)) {
+            const std::string name = c.node->name, key = k.name;
             if (ImGui::Selectable(("root.format " + std::to_string(rf.width) + "x" + std::to_string(rf.height)).c_str(), root)) {
                 c.app.checkpoint();
-                std::string name = c.node->name, key = k.name;
                 c.app.edit([name, key](Comp& comp) {
                     if (Node* m = comp.find(name)) {
                         resetParam(m, key);
+                        resetParam(m, "pixel_aspect");
                         m->paramsChanged();
                     }
                 });
             }
             ImGui::Separator();
-            for (auto& nf : namedFormats()) {
-                std::string l = nf.name + "  " + std::to_string(nf.w) + "x" + std::to_string(nf.h);
-                if (ImGui::Selectable(l.c_str(), !root && nf.w == w && nf.h == h)) {
-                    c.app.checkpoint();
-                    int nw = nf.w, nh = nf.h;
-                    change(c, k.name, [nw, nh](json& j) { j = json::array({nw, nh}); });
-                }
+            NamedFormat nf;
+            if (formatItems(c.app, root ? NamedFormat{} : now, nf)) {
+                c.app.checkpoint();
+                c.app.edit([name, key, nf](Comp& comp) {
+                    if (Node* m = comp.find(name)) {
+                        m->params.data[key] = json::array({nf.w, nf.h});
+                        m->params.data["pixel_aspect"] = nf.par;
+                        m->paramsChanged();
+                    }
+                });
             }
             ImGui::EndCombo();
         }
@@ -2422,6 +2434,20 @@ void blenderReadRows(Ctx& c) {
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Puts the passes of another view layer together. This builds the inside again.");
+    }
+    if (Node* sw = cgpasses::viewLayerSwitch(n)) {
+        bool pass = sw->params.flag("disable", false);
+        const std::string sname = sw->name;
+        if (kit::checkbox("pass the other view layers too", &pass)) {
+            app->checkpoint();
+            app->edit([sname, pass](Comp& comp) {
+                if (Node* x = comp.find(sname)) {
+                    x->params.data["disable"] = pass;
+                    x->paramsChanged();
+                }
+            });
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Off: only this view layer's passes, depth and Cryptomatte come out, which is quicker.\nOn: every layer in the file does.");
     }
     const auto changed = ready ? cgpasses::changedPasses(n, cs) : std::vector<std::string>{};
     if (!changed.empty()) {
@@ -3443,19 +3469,35 @@ void buttonAction(Ctx& c, const std::string& action) {
         else c.app.startCurveTool(c.node->name);
         return;
     }
+    if (action == "gridwarp_smooth") {  // GridWarp: the selected points' tangents (or all) back to automatic
+        const std::string name = c.node->name, key = c.node->params.str("edit", "destination") == "source" ? "source" : "destination";
+        const Transform2DState& st = c.ui.xform2d;
+        const std::set<int> sel = st.gridNode == name && st.gridKey == key ? st.gridSel : std::set<int>();
+        c.app.checkpoint();
+        c.app.edit([name, key, sel](Comp& comp) {
+            Node* n = comp.find(name);
+            if (!n || !n->params.has(key + "_tangents")) return;
+            json& t = n->params.data[key + "_tangents"];
+            if (sel.empty() || !t.is_array()) n->params.data.erase(key + "_tangents");
+            else
+                for (int k : sel)
+                    if (k < (int)t.size()) t[k] = nullptr;
+            n->paramsChanged();
+        });
+        return;
+    }
     if (action == "gridwarp_reset" || action == "gridwarp_copy") {  // GridWarp: regular grids / destination = source
         const bool reset = action == "gridwarp_reset";
         std::string name = c.node->name;
         c.app.checkpoint();
         c.app.edit([name, reset](Comp& comp) {
             if (Node* n = comp.find(name)) {
-                if (reset) {
-                    n->params.data.erase("source");
-                    n->params.data.erase("destination");
-                } else if (n->params.has("source"))
-                    n->params.data["destination"] = n->params.data["source"];
-                else
-                    n->params.data.erase("destination");
+                for (const char* t : {"", "_tangents"}) {
+                    const std::string s = std::string("source") + t, d = std::string("destination") + t;
+                    if (reset) n->params.data.erase(s), n->params.data.erase(d);
+                    else if (n->params.has(s)) n->params.data[d] = n->params.data[s];
+                    else n->params.data.erase(d);
+                }
                 n->paramsChanged();
             }
         });
@@ -4141,7 +4183,7 @@ static void nodePanelBody(App& app, UiState& ui, Node* n, bool* keepOpen) {
                 });
             }
             // names from the manifests read so far
-            auto names = crypto::knownNames(n->params.str("layer", "cryptoobject"));
+            auto names = crypto::knownNames(n->params.str("layer", "cryptoobject") == "all" ? n->params.str("pick_by", "cryptoobject") : n->params.str("layer", "cryptoobject"));
             if (!names.empty()) {
                 ImGui::SetNextItemWidth(220.0f * theme().uiScale);
                 if (kit::beginComboFlat("##addname", "add by name...")) {

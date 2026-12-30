@@ -775,6 +775,26 @@ bool completeFor(const fs::path& d, const std::string& id, const json& info) {
     return j.contains("repo") && j["repo"] == info.value("repo", json());
 }
 
+// A model that is code and weights together lists its "parts": {pattern: what it is}, the pattern "*.pth"
+// (such a file anywhere inside) or "configs/*.py" (one in a folder of that name). What of them d hasn't got.
+std::vector<std::string> partsMissing(const fs::path& d, const json& info) {
+    std::vector<std::string> out;
+    const json parts = info.value("parts", json::object());
+    std::vector<std::pair<std::string, std::string>> have;  // folder name, extension
+    std::error_code ec;
+    for (fs::recursive_directory_iterator it(d, fs::directory_options::skip_permission_denied, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it.depth() >= 4) it.disable_recursion_pending();
+        if (it->is_regular_file(ec)) have.push_back({S(it->path().parent_path().filename()), S(it->path().extension())});
+    }
+    for (auto& [pat, what] : parts.items()) {
+        const size_t cut = pat.rfind('/');
+        const std::string folder = cut == std::string::npos ? "" : pat.substr(0, cut), ext = pat.substr(pat.rfind('.'));
+        if (std::none_of(have.begin(), have.end(), [&](auto& h) { return h.second == ext && (folder.empty() || h.first == folder); }))
+            out.push_back(what.is_string() ? what.get<std::string>() : pat);
+    }
+    return out;
+}
+
 // The ready model in folder d ("" = not there, or not whole). `own`: d is the model's own folder
 // (<models>/<id>); a folder the user picked may hold other models too, so its subfolders don't count.
 std::string readyIn(const fs::path& d, const std::string& id, const json& info, bool own) {
@@ -793,6 +813,7 @@ std::string readyIn(const fs::path& d, const std::string& id, const json& info, 
                 if (e.is_directory(ec) && marked(e.path())) return S(e.path());
         return "";
     }
+    if (info.contains("parts")) return own && partsMissing(d, info).empty() ? S(d) : "";
     const json files = info.value("files", json::array());
     if (files.empty()) return "";
     for (auto& f : files)
@@ -1184,6 +1205,19 @@ std::string strayModelFile(const std::string& id) {
         }
     }
     return "";
+}
+
+std::string missingParts(const std::string& id) {
+    const json info = modelInfo(id);
+    if (!info.contains("parts")) return "";
+    const fs::path d = P(handInstallTarget(id));
+    std::error_code ec;
+    bool any = false;  // (nothing put there yet: no complaint)
+    for (auto& e : fs::directory_iterator(d, ec)) any = any || S(e.path().filename()) != "PUT_FILES_HERE.txt";
+    std::string out;
+    if (any)
+        for (auto& m : partsMissing(d, info)) out += (out.empty() ? "" : " and ") + m;
+    return out;
 }
 
 bool openFolder(const std::string& dir) {

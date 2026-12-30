@@ -464,7 +464,7 @@
    "files": [
     "config.json",
     "preprocessor_config.json",
-    "model.safetensors"
+    "pytorch_model.bin"
    ],
    "size_gb": 0.4,
    "gated": false,
@@ -474,14 +474,18 @@
   },
   "mematte": {
    "label": "MEMatte (TrackMask: refine edges, large plates)",
-   "repo": "linyiheng123/MEMatte",
+   "repo": "github.com/linyiheng123/MEMatte",
    "files": [],
    "size_gb": 0.3,
    "gated": false,
    "manual": true,
    "license": "MIT (code); check the checkpoint's terms before use",
    "license_url": "https://github.com/linyiheng123/MEMatte",
-   "install_note": "MEMatte isn't a Hugging Face download. By hand: clone https://github.com/linyiheng123/MEMatte into this folder (so it holds its configs/ folder), put its released .pth checkpoint anywhere inside it, install detectron2 into the ML environment's Python, then create an empty file named .complete here. TrackMask shows Guided Smooth until then."
+   "parts": {
+    "configs/*.py": "MEMatte's code (the folder that holds configs/, from its GitHub page)",
+    "*.pth": "its checkpoint (a .pth file, from the GoogleDrive links on that page)"
+   },
+   "install_note": "MEMatte is code plus a checkpoint, so one download isn't enough:\n1. Its code: on https://github.com/linyiheng123/MEMatte click Code > Download ZIP and unzip it in this folder.\n2. A checkpoint: a .pth file from the GoogleDrive links on that page, anywhere in this folder. (Copies of it on Hugging Face hold only this part.)\n3. detectron2, installed into the ML environment's Python: https://detectron2.readthedocs.io\nTrackMask shows Guided Smooth until then."
   },
   "flux2-klein-4b": {
    "label": "FLUX.2 [klein] 4B (smallest, Apache 2.0)",

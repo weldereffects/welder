@@ -411,7 +411,9 @@ static void pickSpecial(App& app, PickerState& pk, int x, int y) {
         app.message(msg);
         return;
     }
-    crypto::Layer L = crypto::findLayer(im->channels, n->params.str("layer", "cryptoobject"));
+    std::string by = n->params.str("layer", "cryptoobject");
+    if (by == "all") by = n->params.str("pick_by", "cryptoobject");
+    crypto::Layer L = crypto::findLayer(im->channels, by);
     float id;
     if (L.id.empty() || !crypto::topId(px, L, id)) { app.message(name + ": no cryptomatte id there"); return; }
     std::string entry = crypto::nameFor(id);

@@ -339,7 +339,8 @@ bool givesValue(const Node* n) {
 
 bool Comp::setInput(Node* n, int idx, Node* src, std::string* err) {
     if (!n || idx < 0) return false;
-    if (src && givesValue(src) && !Node::isKnobIndex(idx) && !givesValue(n) && n->type != "Dot") {
+    if (src && givesValue(src) && !Node::isKnobIndex(idx) && !givesValue(n) && n->type != "Dot" &&
+        n->type != "Viewer") {  // (a Viewer shows the number as a grey, or a colour)
         if (err) *err = src->name + " gives a value: connect it to an exposed knob (right-click a knob > Expose as input)";
         return false;
     }

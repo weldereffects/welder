@@ -1,6 +1,7 @@
 // Panels of the editor window. Each draw* function renders one dockable window.
 #pragma once
 
+#include <array>
 #include <functional>
 #include <map>
 #include <set>
@@ -350,12 +351,17 @@ struct TrackerState {
 // PlanarTracker tools in the viewer.
 // 2D transform handles in the viewer (Transform, Position, FourPoint).
 struct Transform2DState {
-    enum class Drag { None, Move, Centre, Rotate, Scale, ScaleX, ScaleY, Corner } drag = Drag::None;
+    enum class Drag { None, Move, Centre, Rotate, Scale, ScaleX, ScaleY, Corner, Tangent, Box } drag = Drag::None;
     std::string node;
     int corner = -1;
     ImVec2 startImg;
     double t0[2] = {0, 0}, c0[2] = {0, 0}, s0[2] = {1, 1}, r0 = 0, k0[2] = {0, 0};
     bool changed = false;
+    // GridWarp: the selected points (of which node and grid), where they all were when a drag began, the tangent dragged
+    std::set<int> gridSel;
+    std::string gridNode, gridKey;
+    std::vector<std::array<double, 2>> gridStart;
+    int handle = 0;
 };
 
 struct PlanarState {
@@ -692,7 +698,12 @@ void graphSnapToGrid(App& app, bool selectedOnly);
 void graphVersion(App& app, int delta);
 // Project settings panel and named formats
 struct NamedFormat { std::string name; int w, h; double par; };
-const std::vector<NamedFormat>& namedFormats();
+const std::vector<NamedFormat>& namedFormats();  // the built-in ones, then the user's
+std::string formatLabel(const NamedFormat& f);
+// The formats to pick from inside an open combo, and "New format..." (#256). True when one was picked.
+bool formatItems(App& app, const NamedFormat& now, NamedFormat& out);
+json userFormatsJson();
+void setUserFormats(const json& j);
 void drawProjectPanel(App& app, UiState& ui, bool* keepOpen);
 // Roto: viewer tools and overlay, hotkeys over the viewer, properties panel.
 struct ViewXf {

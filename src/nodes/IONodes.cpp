@@ -536,9 +536,12 @@ public:
         return f ? f->image->channels : rgbaChannels();
     }
     Format format(Engine& e, double frame) override {
-        if (auto h = peek(frame, e.scale())) return h->format;
-        auto f = load(frame, e.scale());
-        return f ? f->format : scaledFormat(comp ? comp->format : Format(), e.scale());
+        Format r = scaledFormat(comp ? comp->format : Format(), e.scale());
+        if (auto h = peek(frame, e.scale())) r = h->format;
+        else if (auto f = load(frame, e.scale())) r = f->format;
+        // files that don't say (PNG, most plates) or say it wrong: the knob (0: as the file has it)
+        if (const double par = params.num("pixel_aspect", frame, 0); par > 0.01 && par < 100) r.pixelAspect = par;
+        return r;
     }
     // The frame's metadata (#99), as the Metadata tab lists it: input/... facts about the file and,
     // for EXRs, its header attributes as exr/<name> (from the header alone: no pixels are decoded).
@@ -1018,13 +1021,7 @@ public:
     int maxInputs() const override { return 0; }
     // Format at full resolution.
     Format baseFormat(double frame) const {
-        Format f = comp ? comp->format : Format();
-        if (params.has("format")) {
-            auto wh = params.vec<2>("format", frame, {(double)f.width, (double)f.height});
-            f.width = std::max(1, (int)wh[0]);
-            f.height = std::max(1, (int)wh[1]);
-        }
-        return f;
+        return formatKnob(params, frame, comp ? comp->format : Format());
     }
     Format format(Engine& e, double frame) override { return scaledFormat(baseFormat(frame), e.scale()); }
     Box dod(Engine& e, double frame) override { return format(e, frame).box(); }

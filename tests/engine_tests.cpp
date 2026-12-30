@@ -2551,6 +2551,16 @@ int main(int argc, char** argv) {
         ml::setModelPaths(p);  // (forgets the cached answer)
         CHECK(same(ml::modelLocation("dwpose"), root / "pose" / "dwpose"));
 
+        // code and weights together (#245): ready once both are there, wherever a downloaded ZIP put them
+        const fs::path me = ml::fsPath(ml::handInstallTarget("mematte"));
+        put(me / "MEMatte.pth");
+        ml::setModelPaths(p);
+        CHECK(!ml::modelReady("mematte") && ml::missingParts("mematte").find("code") != std::string::npos && ml::missingParts("mematte").find(".pth") == std::string::npos);
+        put(me / "MEMatte-main" / "configs" / "MEMatte_S.py");
+        ml::setModelPaths(p);
+        CHECK(ml::modelReady("mematte") && ml::missingParts("mematte").empty());
+        fs::remove_all(me);
+
         // moving what's in the old place
         put(root / "models" / "sam2.1-hiera-tiny" / "sam2.1_hiera_tiny.pt", std::string(100000, 'w'));
         CHECK(ml::modelsToMove().size() == 2);
@@ -5071,7 +5081,8 @@ int main(int argc, char** argv) {
         CHECK(read != nullptr);
         auto worst = [&](const std::string& layer) {
             ImagePtr a = render(*c, g->name), b = render(*c, read->name);
-            CHECK(a->ch("A.Depth.Z") >= 0);  // the other layers come along
+            CHECK((a->ch("A.Depth.Z") >= 0) == (layer == "A"));  // the view layer's other layers come along, not the other's (#245)
+            CHECK((a->ch("B.Combined.R") >= 0) == (layer == "B"));
             double w = 0;
             for (int y = 0; y < 16; ++y)
                 for (int x = 0; x < 32; ++x)
@@ -15049,6 +15060,159 @@ Connections:  {
         CHECK(worstAfter < 2e-3);
         gpu::setRoute(gpu::RouteMode::Auto);
     });
+    test("sweep 24: pixel aspect in blurs, rotations and Reformat (#255, #256)", [] {
+        auto par2 = [](const json& nodes) {
+            return Comp::fromJson({{"strata", 1}, {"format", {{"width", 100}, {"height", 100}, {"pixel_aspect", 2}}}, {"frame_range", {1, 10}}, {"fps", 24}, {"nodes", nodes}},
+                                  std::filesystem::temp_directory_path());
+        };
+        auto c = par2(json::array({
+            {{"name", "W"}, {"type", "Constant"}, {"params", {{"color", {1, 1, 1, 1}}}}},
+            {{"name", "Pt"}, {"type", "Crop"}, {"inputs", {"W"}}, {"params", {{"box", {49, 49, 51, 51}}}}},
+            {{"name", "Bl"}, {"type", "Blur"}, {"inputs", {"Pt"}}, {"params", {{"size", 24}}}},
+            {{"name", "Bar"}, {"type", "Crop"}, {"inputs", {"W"}}, {"params", {{"box", {40, 46, 60, 54}}}}},
+            {{"name", "Rot"}, {"type", "Transform"}, {"inputs", {"Bar"}}, {"params", {{"rotate", 90}}}},
+            {{"name", "Sq"}, {"type", "Reformat"}, {"inputs", {"Bar"}}, {"params", {{"type", "to box"}, {"box_width", 200}, {"box_height", 100}, {"pixel_aspect", 1}, {"resize", "fit"}}}},
+        }));
+        // how far the picture spreads each way
+        auto spread = [&](const ImagePtr& im) {
+            double s = 0, xx = 0, yy = 0;
+            for (int y = im->bounds.y1; y < im->bounds.y2; ++y)
+                for (int x = im->bounds.x1; x < im->bounds.x2; ++x) {
+                    const double a = im->at(x, y, im->ch("A")), dx = x + 0.5 - im->bounds.width() / 2.0, dy = y + 0.5 - im->bounds.height() / 2.0;
+                    s += a, xx += a * dx * dx, yy += a * dy * dy;
+                }
+            return std::array<double, 2>{std::sqrt(xx / s), std::sqrt(yy / s)};
+        };
+        const auto b = spread(render(*c, "Bl"));
+        CHECK(std::fabs(b[1] / b[0] - 2) < 0.15);  // round on screen: half as many pixels across
+        // 40 wide and 8 high as shown, stood up: 8 wide (4 px) and 40 high
+        auto r = render(*c, "Rot");
+        CHECK_NEAR(px(r, 50, 32, "A"), 1, 0.01);
+        CHECK_NEAR(px(r, 50, 27, "A"), 0, 0.01);
+        CHECK_NEAR(px(r, 49, 50, "A"), 1, 0.01);
+        CHECK_NEAR(px(r, 45, 50, "A"), 0, 0.01);
+        // to square pixels: twice as wide, as high
+        auto q = render(*c, "Sq");
+        Engine e;
+        CHECK_NEAR(c->find("Sq")->format(e, 1).pixelAspect, 1, 0);
+        CHECK(q->bounds.width() == 200 && q->bounds.height() == 100);
+        CHECK_NEAR(px(q, 84, 50, "A"), 1, 0.02);
+        CHECK_NEAR(px(q, 76, 50, "A"), 0, 0.02);
+        CHECK_NEAR(px(q, 100, 43, "A"), 0, 0.02);
+        CHECK_NEAR(px(q, 100, 47, "A"), 1, 0.02);
+    });
+
+    test("sweep 24: Grade with lift before gain, and back (#263); a value node into the Viewer (#261)", [] {
+        const json p = {{"multiply", 2}, {"gain", 3}, {"lift", 0.25}, {"offset", 0.1}};
+        json q = p;
+        q["order"] = "lift, then gain";
+        json inv = q;
+        inv["reverse"] = true;
+        auto c = comp(json::array({
+            {{"name", "K"}, {"type", "Constant"}, {"params", {{"color", {0.2, 0.4, 0.8, 1}}}}},
+            {{"name", "A"}, {"type", "Grade"}, {"inputs", {"K"}}, {"params", p}},
+            {{"name", "B"}, {"type", "Grade"}, {"inputs", {"K"}}, {"params", q}},
+            {{"name", "I"}, {"type", "Grade"}, {"inputs", {"B"}}, {"params", inv}},
+            {{"name", "V"}, {"type", "Value"}},
+            {{"name", "Viewer1"}, {"type", "Viewer"}},
+        }));
+        const float a = px(render(*c, "A"), 3, 3, "G"), b = px(render(*c, "B"), 3, 3, "G");
+        std::printf("  together %g, lift then gain %g\n", a, b);
+        CHECK(std::fabs(a - b) > 0.01);
+        CHECK_NEAR(px(render(*c, "I"), 3, 3, "G"), 0.4, 1e-5);
+        std::string err;
+        CHECK(c->setInput(c->find("Viewer1"), 0, c->find("V"), &err));
+        CHECK(c->find("Viewer1")->input(0) == c->find("V"));
+    });
+
+    test("sweep 24: GridWarp is smooth, takes tangents, moves whole and is keyed (#257)", [] {
+        json dst = json::array();
+        for (int j = 0; j < 3; ++j)
+            for (int i = 0; i < 3; ++i) dst.push_back({50.0 * i, 50.0 * j + (i == 1 ? 20 : 0)});
+        json tan = json::array();
+        for (int k = 0; k < 9; ++k) tan.push_back(nullptr);
+        json key = dst;
+        for (int j = 0; j < 3; ++j) key[(size_t)(3 * j + 1)][1] = {{"keys", {{1, 50.0 * j}, {11, 50.0 * j + 20}}}, {"interp", "linear"}};
+        for (int j = 0; j < 3; ++j) tan[(size_t)(3 * j)] = {50, 60, 0, 50};
+        auto c = comp(json::array({
+            {{"name", "R"}, {"type", "Expression"}, {"params", {{"expr0", "y"}, {"expr1", "x"}, {"expr3", "1"}}}},
+            {{"name", "G"}, {"type", "GridWarp"}, {"inputs", {"R"}}, {"params", {{"grid_size", {3, 3}}, {"destination", dst}}}},
+            {{"name", "T"}, {"type", "GridWarp"}, {"inputs", {"R"}}, {"params", {{"grid_size", {3, 3}}, {"destination", dst}, {"destination_tangents", tan}}}},
+            {{"name", "M"}, {"type", "GridWarp"}, {"inputs", {"R"}}, {"params", {{"grid_size", {3, 3}}, {"destination_translate", {10, 0}}}}},
+            {{"name", "L"}, {"type", "GridWarp"}, {"inputs", {"R"}}, {"params", {{"grid_size", {3, 3}}, {"link_transforms", true}, {"source_rotate", 20}}}},
+            {{"name", "F"}, {"type", "GridWarp"}, {"inputs", {"R"}}, {"params", {{"grid_size", {3, 3}}, {"destination", key}}}},
+        }), 100, 100);
+        auto base = render(*c, "R"), g = render(*c, "G");
+        auto lift = [&](const ImagePtr& im, int x) { return px(base, x, 60, "R") - px(im, x, 60, "R"); };  // how far the picture came from
+        CHECK_NEAR(std::fabs(lift(g, 50)), 20, 0.5);
+        CHECK(std::fabs(lift(g, 25)) > 11.5);  // (straight between the points it would be 10)
+        double kink = 0;                       // no corner at the middle column
+        for (int x = 44; x < 56; ++x) kink = std::max<double>(kink, std::fabs(lift(g, x - 1) - 2 * lift(g, x) + lift(g, x + 1)));
+        CHECK(kink < 0.1);
+        CHECK(std::fabs(lift(render(*c, "T"), 15) - lift(g, 15)) > 1);
+        auto m = render(*c, "M");
+        CHECK_NEAR(px(m, 60, 40, "G"), px(base, 50, 40, "G"), 0.05);
+        auto l = render(*c, "L");
+        CHECK_NEAR(px(l, 55, 45, "G"), px(base, 55, 45, "G"), 0.05);  // both grids turned alike: nothing moves
+        CHECK_NEAR(std::fabs(lift(render(*c, "F", 1), 50)), 0, 0.05);
+        CHECK_NEAR(std::fabs(lift(render(*c, "F", 6), 50)), 10, 0.3);
+        CHECK_NEAR(std::fabs(lift(render(*c, "F", 11), 50)), 20, 0.5);
+    });
+
+    test("sweep 24: Cryptomatte's own layers, all categories, and two view layers (#245)", [] {
+        const auto dir = std::filesystem::temp_directory_path();
+        const std::string file = (dir / "welder_crypto24.exr").string();
+        const float ball = crypto::idOf("Ball"), cube = crypto::idOf("Cube v.2"), skin = crypto::idOf("Skin");
+        Image im(Box(0, 0, 4, 4), {"R", "G", "B", "A", "V1.CryptoObject00.R", "V1.CryptoObject00.G", "V1.CryptoObject00.B", "V1.CryptoObject00.A", "V1.CryptoMaterial00.R",
+                                   "V1.CryptoMaterial00.G", "V2.CryptoObject00.R", "V2.CryptoObject00.G"});
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x) {
+                const float v[12] = {0.5f, 0.5f, 0.5f, 1, ball, 0.6f, cube, 0.4f, skin, 0.9f, ball, 0.25f};
+                std::copy(v, v + 12, im.px(x, y));
+            }
+        ExrWriteOptions o;
+        o.type = ExrPixelType::Float;
+        writeExr(file, im, Format{4, 4}, o);
+        auto c = comp(json::array({
+            {{"name", "R"}, {"type", "Read"}, {"params", {{"file", file}}}},
+            {{"name", "K1"}, {"type", "Cryptomatte"}, {"inputs", {"R"}}, {"params", {{"matte_list", "Ball"}, {"output", "matte channel"}, {"matte_name", "my ball"}}}},
+            {{"name", "K2"}, {"type", "Cryptomatte"}, {"inputs", {"K1"}}, {"params", {{"matte_list", "Cube v.2"}, {"output", "matte channel"}}}},
+            {{"name", "All"}, {"type", "Cryptomatte"}, {"inputs", {"R"}}, {"params", {{"layer", "all"}, {"matte_list", "Ball, Skin"}}}},
+            {{"name", "Each"}, {"type", "Cryptomatte"}, {"inputs", {"R"}}, {"params", {{"layer", "all"}, {"matte_list", "Ball, Cube v.2, Skin"}, {"output", "a channel each"}}}},
+            {{"name", "V2"}, {"type", "Cryptomatte"}, {"inputs", {"R"}}, {"params", {{"layer", "V2.CryptoObject"}, {"matte_list", "Ball"}}}},
+        }));
+        auto k2 = render(*c, "K2");
+        CHECK_NEAR(px(k2, 1, 1, "my_ball.A"), 0.6, 1e-6);
+        CHECK_NEAR(px(k2, 1, 1, "matte.A"), 0.4, 1e-6);
+        CHECK_NEAR(px(k2, 1, 1, "A"), 1, 0);
+        CHECK_NEAR(px(render(*c, "All"), 1, 1, "A"), 0.9, 1e-6);
+        auto each = render(*c, "Each");
+        CHECK_NEAR(px(each, 1, 1, "matte.Ball"), 0.6, 1e-6);
+        CHECK_NEAR(px(each, 1, 1, "matte.Cube_v_2"), 0.4, 1e-6);
+        CHECK_NEAR(px(each, 1, 1, "matte.Skin"), 0.9, 1e-6);
+        CHECK_NEAR(px(render(*c, "V2"), 1, 1, "A"), 0.25, 1e-6);
+        CHECK(crypto::layerNames(im.channels) == (std::vector<std::string>{"V1.CryptoObject", "CryptoMaterial", "V2.CryptoObject"}));
+        std::filesystem::remove(file);
+    });
+
+    test("sweep 24: a Blender multilayer file with any view layer name shows as rgba (#259)", [] {
+        const std::string file = (std::filesystem::temp_directory_path() / "welder_main259.exr").string();
+        Image im(Box(0, 0, 4, 4), {"main.Combined.R", "main.Combined.G", "main.Combined.B", "main.Combined.A", "main.Depth.Z"});
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x)
+                for (int k = 0; k < 5; ++k) im.px(x, y)[k] = 0.1f * (float)(k + 1);
+        ExrWriteOptions o;
+        o.type = ExrPixelType::Float;
+        writeExr(file, im, Format{4, 4}, o);
+        auto c = comp(json::array({{{"name", "R"}, {"type", "Read"}, {"params", {{"file", file}}}}}));
+        auto r = render(*c, "R");
+        CHECK_NEAR(px(r, 1, 1, "R"), 0.1, 1e-6);
+        CHECK_NEAR(px(r, 1, 1, "B"), 0.3, 1e-6);
+        CHECK_NEAR(px(r, 1, 1, "A"), 0.4, 1e-6);
+        CHECK_NEAR(px(r, 1, 1, "main.Depth.Z"), 0.5, 1e-6);
+        std::filesystem::remove(file);
+    });
+
     std::printf("\n%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

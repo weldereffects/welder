@@ -149,6 +149,13 @@ def load_vitmatte(ctx, model, device=None):
     return run
 
 
+def mematte_config(cfgs, ckpt):
+    """The config of the checkpoint's size: the base network when its name says so (ViTB), else the small one."""
+    name = os.path.basename(ckpt).lower()
+    size = "_b_" if "vitb" in name or "_b_" in name or "_b." in name else "_s_"
+    return next((c for c in cfgs if size in os.path.basename(c).lower()), cfgs[0])
+
+
 def load_mematte(ctx, device=None):
     """MEMatte (MIT) from its own code and checkpoint, put by hand in models/mematte (the repository with a
     .pth checkpoint inside); it needs detectron2 in the worker's Python."""
@@ -160,18 +167,20 @@ def load_mematte(ctx, device=None):
     dev = device or current().torch_device
     key = ("mematte", str(dev))
     if key not in _LOADED:
-        if d not in sys.path:
-            sys.path.insert(0, d)
+        cfgs = sorted(glob.glob(os.path.join(glob.escape(d), "**", "configs", "*.py"), recursive=True))
+        ckpts = sorted(glob.glob(os.path.join(glob.escape(d), "**", "*.pth"), recursive=True))
+        if not cfgs or not ckpts:
+            raise RuntimeError(missing_message("mematte"))
+        cfg_path = mematte_config(cfgs, ckpts[0])
+        code = os.path.dirname(os.path.dirname(cfg_path))  # (a downloaded ZIP unpacks into MEMatte-main/)
+        if code not in sys.path:
+            sys.path.insert(0, code)
         try:
             from detectron2.config import LazyConfig, instantiate
             from detectron2.checkpoint import DetectionCheckpointer
         except ImportError as e:
             raise RuntimeError("MEMatte needs detectron2 in the ML worker's Python") from e
-        cfgs = sorted(glob.glob(os.path.join(d, "configs", "*.py")))
-        ckpts = sorted(glob.glob(os.path.join(d, "**", "*.pth"), recursive=True))
-        if not cfgs or not ckpts:
-            raise RuntimeError(missing_message("mematte"))
-        cfg = LazyConfig.load(cfgs[0])
+        cfg = LazyConfig.load(cfg_path)
         net = instantiate(cfg.model).to(dev).eval()
         DetectionCheckpointer(net).load(ckpts[0])
         _LOADED.clear()
