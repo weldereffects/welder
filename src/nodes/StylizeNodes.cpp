@@ -907,6 +907,7 @@ public:
         if (input(0)) return input(0)->format(e, f);
         return scaledFormat(comp ? comp->format : Format(), e.scale());
     }
+    virtual bool shownShape() const { return true; }  // the pattern keeps its shape on the picture as shown
     Box dod(Engine& e, double f) override {
         Box b = format(e, f).box();
         return input(0) ? b.unite(e.dod(input(0), f)) : b;
@@ -920,6 +921,7 @@ public:
         if (input(0)) out.copyFrom(*a.fetch(input(0), a.region));
         Format fm = format(a.engine, f);
         auto c = params.vec<2>("center", f, {fm.width / sc / 2.0, fm.height / sc / 2.0});
+        const double par = shownShape() ? squareAspect(fm) : 1;
         Painter paint = prepare(a, c[0], c[1]);
         const std::string over = params.str("combine", defaultCombine());
         const float opacity = (float)params.num("opacity", f, 1);
@@ -927,7 +929,7 @@ public:
         for (int y = a.region.y1; y < a.region.y2 && (Engine::cancelPoint(), true); ++y)
             for (int x = a.region.x1; x < a.region.x2; ++x) {
                 // full-resolution coordinates relative to the centre: the pattern doesn't change with proxy
-                const double X = (x + 0.5) / sc - c[0], Y = (y + 0.5) / sc - c[1];
+                const double X = ((x + 0.5) / sc - c[0]) * par, Y = (y + 0.5) / sc - c[1];
                 float rgba[4] = {0, 0, 0, 1};
                 paint(X, Y, rgba);
                 float* o = out.px(x, y);
@@ -1122,6 +1124,7 @@ void bolt(std::vector<Seg>& segs, double ax, double ay, double bx, double by, in
 }
 
 class ZapNode : public GeneratorBase {
+    bool shownShape() const override { return false; }  // (drawn between two points)
 protected:
     const char* defaultCombine() const override { return "add"; }
     Painter prepare(RenderArgs& a, double cx, double cy) override {

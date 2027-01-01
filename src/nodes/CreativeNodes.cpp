@@ -139,7 +139,7 @@ public:
         auto ctr = params.vec<2>("center", f, {full.width / 2.0, full.height / 2.0});
         auto tr = params.vec<2>("translate", f, {0, 0});
         auto drift = params.vec<2>("drift", f, {0, 0});
-        const double rot = params.num("rotate", f, 0) * kPi / 180;
+        const double rot = params.num("rotate", f, 0) * kPi / 180, par = squareAspect(full);
         const double cr = std::cos(rot), sr = std::sin(rot);
         const double ox = ctr[0] + tr[0] + drift[0] * f, oy = ctr[1] + tr[1] + drift[1] * f;
         const double speed = params.num("speed", f, 0), zoff = params.num("zoffset", f, 0);
@@ -180,7 +180,7 @@ public:
         s2.seed = st.seed + 2027;
         for (int y = a.region.y1; y < a.region.y2 && (Engine::cancelPoint(), true); ++y)
             for (int x = a.region.x1; x < a.region.x2; ++x) {
-                double px = (x + 0.5) / sc - ox, py = (y + 0.5) / sc - oy;
+                double px = ((x + 0.5) / sc - ox) * par, py = (y + 0.5) / sc - oy;
                 float u = (float)((cr * px + sr * py) / sx), v = (float)((-sr * px + cr * py) / sy);
                 float n0 = shape(noise::eval(st, u, v, z, phase));
                 float n[3] = {n0, n0, n0};
@@ -225,14 +225,15 @@ public:
         auto c0 = params.vec<4>("color0", f, {0, 0, 0, 0});
         auto c1 = params.vec<4>("color", f, {1, 1, 1, 1});
         std::string type = params.str("type", "linear"), shapeK = params.str("shape", "linear"), rep = params.str("repeat", "none");
-        double dx = p1[0] - p0[0], dy = p1[1] - p0[1], len2 = std::max(1e-9, dx * dx + dy * dy), len = std::sqrt(len2);
+        const double par = squareAspect(full);  // (round, and square to its direction, on the picture as shown)
+        double dx = (p1[0] - p0[0]) * par, dy = p1[1] - p0[1], len2 = std::max(1e-9, dx * dx + dy * dy), len = std::sqrt(len2);
         ImagePtr bg = input(0) ? a.fetch(input(0), a.region) : nullptr;
         std::fill(out.data.begin(), out.data.end(), 0.0f);
         if (bg) out.copyFrom(*bg);
         const int chs[4] = {out.ch("R"), out.ch("G"), out.ch("B"), out.ch("A")};
         for (int y = a.region.y1; y < a.region.y2 && (Engine::cancelPoint(), true); ++y)
             for (int x = a.region.x1; x < a.region.x2; ++x) {
-                double qx = (x + 0.5) / sc - p0[0], qy = (y + 0.5) / sc - p0[1];
+                double qx = ((x + 0.5) / sc - p0[0]) * par, qy = (y + 0.5) / sc - p0[1];
                 double t;
                 if (shapeK == "radial") t = std::sqrt(qx * qx + qy * qy) / len;
                 else if (shapeK == "angular") {

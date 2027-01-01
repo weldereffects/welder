@@ -513,7 +513,7 @@ public:
     Mat3 matrixAt(Engine& e, double f) override {
         Mat3 M;
         if (mode() == "none") return M;
-        return toRenderScale(track::trackerMatrix(params.data, f), e.scale());
+        return toRenderScale(track::trackerMatrix(params.data, f, pixelAspect(e, this, f)), e.scale());
     }
     // A full-resolution 3x3 at render scale: S H S^-1.
     static Mat3 toRenderScale(const track::H9& H, double sc) {
@@ -542,12 +542,12 @@ public:
     double defaultRef() const { return comp ? comp->firstFrame : 1.0; }
     Mat3 matrixAt(Engine& e, double f) override {
         double m[9];
-        if (!aitrack::outputMatrix(params.data, f, m, defaultRef())) return Mat3();
+        if (!aitrack::outputMatrix(params.data, f, m, defaultRef(), pixelAspect(e, this, f))) return Mat3();
         track::H9 H;
         for (int i = 0; i < 9; ++i) H.m[i] = m[i];
         return TrackerNode::toRenderScale(H, e.scale());
     }
-    json info(Engine&, double f) override { return aitrack::nodeInfo(params.data, f, defaultRef()); }
+    json info(Engine& e, double f) override { return aitrack::nodeInfo(params.data, f, defaultRef(), pixelAspect(e, this, f)); }
 };
 
 // WarpStabilize: the camera's motion measured through the shot (Analyse: see
@@ -785,15 +785,15 @@ public:
 
     // The motion of `n` from frame `ref` to frame `f` (render scale), if it has any.
     static std::optional<Mat3> motion(Engine& e, Node* n, double ref, double f) {
-        const double sc = e.scale();
+        const double sc = e.scale(), par = pixelAspect(e, n, f);
         if (n->type == "Tracker") {  // whatever the tracker itself is set to do
             if (!n->params.has("tracks")) return std::nullopt;
             if (track::isPinMode(n->params.str("transform", "none"))) {  // the tracker's corner pin
-                track::Fit fit = track::pinSolve(n->params.data["tracks"], ref, f);
+                track::Fit fit = track::pinSolve(n->params.data["tracks"], ref, f, nullptr, 0, par);
                 if (!fit.ok) return std::nullopt;
                 return TrackerNode::toRenderScale(fit.H, sc);
             }
-            track::Solve so = track::solve(n->params.data["tracks"], ref, f);
+            track::Solve so = track::solve(n->params.data["tracks"], ref, f, false, par);
             if (!so.ok) return std::nullopt;
             track::Affine A = so.matrix();
             Mat3 M;
@@ -806,7 +806,7 @@ public:
             p["output"] = "MatchMove";
             p["reference_frame"] = ref;
             double m[9];
-            if (!aitrack::outputMatrix(p, f, m)) return std::nullopt;
+            if (!aitrack::outputMatrix(p, f, m, 1, par)) return std::nullopt;
             track::H9 H;
             for (int i = 0; i < 9; ++i) H.m[i] = m[i];
             return TrackerNode::toRenderScale(H, sc);
@@ -1939,7 +1939,7 @@ public:
             for (size_t k = 0; k < d.size(); ++k)
                 for (int c = 0; c < 2; ++c) d[k][c] = (s[k][c] + (d[k][c] - s[k][c]) * amt) * sc, s[k][c] *= sc;
         };
-        blend(src.p, dst.p), blend(src.u, dst.u), blend(src.v, dst.v), blend(src.uv, dst.uv);
+        blend(src.p, dst.p), blend(src.u, dst.u), blend(src.v, dst.v), blend(src.u2, dst.u2), blend(src.v2, dst.v2), blend(src.uv, dst.uv);
     }
     Box dod(Engine& e, double f) override {
         gridwarp::Grid s, d;
@@ -2055,28 +2055,28 @@ void registerTransformNodes() {
     NodeRegistry::instance().add("Tracker", [] { return std::make_unique<TrackerNode>(); });
     NodeRegistry::instance().add(aitrack::kType, [] { return std::make_unique<AITrackerNode>(); });
     NodeRegistry::instance().add("PlanarTracker", [] { return std::make_unique<PlanarTrackerNode>(); });
-    NodeRegistry::instance().add("Plane3D", [] { return std::make_unique<Card3DNode>(); });
-    NodeRegistry::instance().add("FourPoint", [] { return std::make_unique<CornerPin2DNode>(); });
+    NodeRegistry::instance().add("Plane3D", [] { return masked<Card3DNode>("Plane3D"); });
+    NodeRegistry::instance().add("FourPoint", [] { return masked<CornerPin2DNode>("FourPoint"); });
     auto& r = NodeRegistry::instance();
-    r.add("Transform", [] { return std::make_unique<TransformNode>(); });
+    r.add("Transform", [] { return masked<TransformNode>("Transform"); });
     r.add("TransformMasked", [] { return masked<TransformMaskedNode>("TransformMasked"); });
     r.add("CameraShake", [] { return masked<CameraShakeNode>("CameraShake"); });
-    r.add("MotionBlur2D", [] { return std::make_unique<MotionBlur2DNode>(); });
+    r.add("MotionBlur2D", [] { return masked<MotionBlur2DNode>("MotionBlur2D"); });
     r.add("AdjustBBox", [] { return std::make_unique<AdjustBBoxNode>(); });
     r.add("BlackOutside", [] { return std::make_unique<BlackOutsideNode>(); });
     r.add("Tile", [] { return masked<TileNode>("Tile"); });
-    r.add("SphericalTransform", [] { return std::make_unique<SphericalTransformNode>(); });
-    r.add("SmartUpscale", [] { return std::make_unique<TVIScaleNode>(); });
+    r.add("SphericalTransform", [] { return masked<SphericalTransformNode>("SphericalTransform"); });
+    r.add("SmartUpscale", [] { return masked<TVIScaleNode>("SmartUpscale"); });
     r.add("GridWarp", [] { return masked<GridWarpNode>("GridWarp"); });
-    r.add("ReferenceLink", [] { return std::make_unique<ReferenceLinkNode>(); });
-    r.add("CardTransform", [] { return std::make_unique<CardTransformNode>(); });
-    r.add("Position", [] { return std::make_unique<PositionNode>(); });
-    r.add("Reformat", [] { return std::make_unique<ReformatNode>(); });
-    r.add("MatchSize", [] { return std::make_unique<MatchSizeNode>(); });
-    r.add("Crop", [] { return std::make_unique<CropNode>(); });
+    r.add("ReferenceLink", [] { return masked<ReferenceLinkNode>("ReferenceLink"); });
+    r.add("CardTransform", [] { return masked<CardTransformNode>("CardTransform"); });
+    r.add("Position", [] { return masked<PositionNode>("Position"); });
+    r.add("Reformat", [] { return masked<ReformatNode>("Reformat"); });
+    r.add("MatchSize", [] { return masked<MatchSizeNode>("MatchSize"); });
+    r.add("Crop", [] { return masked<CropNode>("Crop"); });
     r.add("LensDistortion", [] { return masked<LensDistortionNode>("LensDistortion"); });
     r.add("STMap", [] { return masked<STMapNode>("STMap"); });
-    r.add("WarpStabilize", [] { return std::make_unique<WarpStabilizeNode>(); });
+    r.add("WarpStabilize", [] { return masked<WarpStabilizeNode>("WarpStabilize"); });
 }
 
 }  // namespace strata

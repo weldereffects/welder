@@ -321,7 +321,9 @@ int main(int argc, char** argv) {
         // a few whose defaults change nothing
         const std::map<std::string, json> tweak = {
             {"CameraShake", {{"amplitude", 6}}}, {"Dilate", {{"size", 2}}}, {"Twirl", {{"radius", 40}, {"angle", 90}}},
-            {"HueShift", {{"hue_rotation", 90}}}, {"Kaleidoscope", {{"segments", 5}}}, {"Denoise", {{"channels", "rgba"}}}, {"Repeat", {{"rows", 2}}}, {"ChromaticAberration", {{"amount", 3}}}};
+            {"HueShift", {{"hue_rotation", 90}}}, {"Kaleidoscope", {{"segments", 5}}}, {"Denoise", {{"channels", "rgba"}}}, {"Repeat", {{"rows", 2}}}, {"ChromaticAberration", {{"amount", 3}}},
+            // (transforms that move the picture; the latlong one would change its size too)
+            {"Transform", {{"translate", {5, 3}}}}, {"Position", {{"translate", {5, 3}}}}, {"SphericalTransform", {{"format", {96, 64}}, {"rotate", {0, 40, 0}}}}};
         int masked = 0, layered = 0, acting = 0;
         std::vector<std::string> idle;
         for (auto& type : NodeRegistry::instance().types()) {
@@ -346,7 +348,7 @@ int main(int argc, char** argv) {
             {
                 // (a second input only where the node has one of its own)
                 auto n = NodeRegistry::instance().create(type);
-                CHECK(n->inputLabel(n->maxInputs() - 1) == "mask" || (f & kMaskedKeyer));  // (garbage and core are their masks)
+                CHECK(!(f & kMaskedMask) || n->inputLabel(n->maxInputs() - 1) == "mask");
                 if (n->maxInputs() < 3 || type == "Defocus" || type == "LightWrap") {
                     for (auto& j : nodes)
                         if (j.contains("inputs")) j["inputs"] = json::array({"S"});
@@ -15330,6 +15332,230 @@ Connections:  {
         e.focus({}, "", 1);
         CHECK(e.hash(G, 1) == all && e.channels(G, 1) == every && !e.lean(G, 1));
         std::filesystem::remove(file);
+    });
+
+    // ---- sweep 25
+    test("sweep 25: a node with nothing set does what its panel shows (#267)", [] {
+        // Sharpen read size 0 where the panel said 3, and did nothing until the knob was touched.
+        auto c = comp(json::array({
+            {{"name", "E"}, {"type", "Expression"}, {"params", {{"channel0", "rgb"}, {"expr0", "x < 24 ? 0.2 : 0.7"}, {"expr3", "1"}}}},
+            {{"name", "S"}, {"type", "Sharpen"}, {"inputs", {"E"}}},
+            {{"name", "T"}, {"type", "Sharpen"}, {"inputs", {"E"}}, {"params", {{"size", {3, 3}}}}},
+            {{"name", "Z"}, {"type", "Sharpen"}, {"inputs", {"E"}}, {"params", {{"size", 0}}}},
+        }), 48, 32);
+        auto e = render(*c, "E"), s = render(*c, "S"), t = render(*c, "T"), z = render(*c, "Z");
+        CHECK(px(s, 24, 16, "R") > px(e, 24, 16, "R") + 0.05f);
+        for (int x = 15; x < 33; ++x) {
+            CHECK_NEAR(px(s, x, 16, "R"), px(t, x, 16, "R"), 1e-6);
+            CHECK_NEAR(px(z, x, 16, "R"), px(e, x, 16, "R"), 1e-6);
+        }
+        // the same for every node: its picture with no params against the one with the schema's defaults written out
+        std::string differ;
+        for (const std::string& type : NodeRegistry::instance().types()) {
+            const ui::NodeDef* d = ui::nodeDef(type);
+            if (!d || ui::usesAI(type) || type == "BlenderRender" || type == "BlenderRead" || type == "Viewer") continue;
+            json all = json::object();
+            for (auto& k : d->knobs) {
+                if (k.name.empty() || k.def.is_null() || (k.def.is_string() && k.def.get<std::string>().rfind("$", 0) == 0)) continue;
+                if (k.def.is_number() || k.def.is_boolean() || (k.type == ui::Knob::Choice && k.def.is_string()) || (k.def.is_array() && !k.def.empty() && k.def[0].is_number()))
+                    all[k.name] = k.def;
+            }
+            // (at 1920 x 1080, which the places in the schema are for, and only a small part of it)
+            auto make = [&](const json& p) -> ImagePtr {
+                try {
+                    auto c2 = comp(json::array({
+                        {{"name", "In"}, {"type", "Expression"}, {"params", {{"expr0", "0.2 + 0.6 * abs(sin(x * 0.4 + y * 0.1))"}, {"expr1", "0.1 + 0.0005 * y"}, {"expr2", "x < 964 ? 0.3 : 0.6"}, {"expr3", "x > 950 ? 1 : 0.5"}}}},
+                        {{"name", "N"}, {"type", type}, {"inputs", {"In"}}, {"params", p}},
+                    }), 1920, 1080);
+                    Engine e;
+                    return e.renderRegion(c2->find("N"), 2, Box(940, 520, 988, 552));
+                } catch (const std::exception&) {
+                    return nullptr;
+                }
+            };
+            auto apart = [](const ImagePtr& a, const ImagePtr& b) {
+                if (!a || !b) return a == b ? 0.0 : 1.0;
+                if (a->channels != b->channels || a->data.size() != b->data.size()) return 1.0;
+                double most = 0;
+                for (size_t k = 0; k < a->data.size(); ++k)
+                    if (std::isfinite(a->data[k]) && std::isfinite(b->data[k])) most = std::max(most, std::fabs((double)a->data[k] - b->data[k]));
+                return most;
+            };
+            const ImagePtr bare = make(json::object());
+            if (apart(bare, make(all)) <= 1e-4) continue;
+            differ += type + ":";
+            for (auto& [k, v] : all.items())
+                if (apart(bare, make({{k, v}})) > 1e-4) differ += " " + k;
+            differ += "; ";
+        }
+        if (!differ.empty()) std::printf("  differ: %s\n", differ.c_str());
+        CHECK(differ.empty());
+    });
+
+    test("sweep 25: trackers turn and scale the picture as it's shown, at any pixel aspect (#245)", [] {
+        // two points on a shape turned 30 degrees and scaled 1.5 on a picture whose pixels are twice as wide as high
+        const double par = 2, a = 30 * M_PI / 180, k = 1.5;
+        auto moved = [&](double x, double y) {
+            const double X = (x - 50) * par, Y = y - 50;
+            return std::array<double, 2>{50 + k * (std::cos(a) * X - std::sin(a) * Y) / par + 4, 50 + k * (std::sin(a) * X + std::cos(a) * Y) - 3};
+        };
+        json tracks = json::array();
+        for (auto [x, y] : std::vector<std::pair<double, double>>{{40, 45}, {65, 60}}) {
+            json t = {{"name", "t"}, {"T", true}, {"R", true}, {"S", true}};
+            const auto q = moved(x, y);
+            track::setKey(t, {1, x, y, 1, true});
+            track::setKey(t, {2, q[0], q[1], 1, false});
+            tracks.push_back(t);
+        }
+        const auto s = track::solve(tracks, 1, 2, false, par);
+        CHECK_NEAR(s.rotate, 30, 1e-3);
+        CHECK_NEAR(s.scale, 1.5, 1e-4);
+        const auto m = s.matrix();
+        for (const auto& p : {std::array<double, 2>{10, 20}, {80, 30}, {50, 90}}) {  // a third point goes where the shape does
+            const auto q = moved(p[0], p[1]);
+            double x = 0, y = 0;
+            m.apply(p[0], p[1], x, y);
+            CHECK_NEAR(x, q[0], 1e-3);
+            CHECK_NEAR(y, q[1], 1e-3);
+        }
+        CHECK(std::fabs(track::solve(tracks, 1, 2).rotate - 30) > 2);  // (in pixels it isn't a rotation)
+    });
+
+    auto wide = [](json nodes) {
+        return Comp::fromJson({{"strata", 1}, {"format", {{"width", 100}, {"height", 100}, {"pixel_aspect", 2}}}, {"frame_range", {1, 10}}, {"fps", 24}, {"nodes", nodes}}, ".");
+    };
+    test("sweep 25: generators and brushes keep their shape at a pixel aspect of 2 (#245)", [&] {
+        json dab = {{"name", "D"}, {"kind", "stroke"}, {"tool", "paint"}, {"size", 40}, {"hardness", 1}, {"color", {1, 1, 1, 1}}, {"points", json::array({json::array({50, 50, 1})})}};
+        json old = dab;
+        dab["aspect"] = 2;
+        auto c = wide(json::array({
+            {{"name", "C"}, {"type", "CheckerBoard"}, {"params", {{"size", 20}}}},
+            {{"name", "K"}, {"type", "Constant"}, {"params", {{"color", {0, 0, 0, 1}}}}},
+            {{"name", "New"}, {"type", "RotoPaint"}, {"inputs", {"K"}}, {"params", {{"shapes", json::array({dab})}}}},
+            {{"name", "Old"}, {"type", "RotoPaint"}, {"inputs", {"K"}}, {"params", {{"shapes", json::array({old})}}}},
+        }));
+        auto run = [&](const ImagePtr& im, bool across) {  // the longest stretch of one value on the middle line
+            int best = 0, n = 0;
+            for (int i = 1; i < 100; ++i) {
+                const float p = across ? px(im, i - 1, 51, "R") : px(im, 51, i - 1, "R"), q = across ? px(im, i, 51, "R") : px(im, 51, i, "R");
+                n = std::fabs(p - q) < 1e-4 ? n + 1 : 0;
+                best = std::max(best, n + 1);
+            }
+            return best;
+        };
+        auto board = render(*c, "C");
+        CHECK_NEAR(run(board, true), 10, 1);
+        CHECK_NEAR(run(board, false), 20, 1);
+        auto reach = [&](const char* n, bool across) {
+            auto im = render(*c, n);
+            int k = 0;
+            for (int i = 0; i < 100; ++i) k += (across ? px(im, i, 50, "R") : px(im, 50, i, "R")) > 0.5f;
+            return k;
+        };
+        CHECK_NEAR(reach("New", true), 20, 2);
+        CHECK_NEAR(reach("New", false), 40, 2);
+        CHECK_NEAR(reach("Old", true), 40, 2);  // strokes painted before keep their look
+    });
+
+    test("sweep 25: Cryptomatte picks a view layer, and a channel each has all of them together (#245)", [] {
+        const std::string file = (std::filesystem::temp_directory_path() / "welder_crypto25.exr").string();
+        const float ball = crypto::idOf("Ball"), cube = crypto::idOf("Cube");
+        Image im(Box(0, 0, 2, 2), {"R", "G", "B", "A", "V1.CryptoObject00.R", "V1.CryptoObject00.G", "V1.CryptoObject00.B", "V1.CryptoObject00.A", "V2.CryptoObject00.R", "V2.CryptoObject00.G"});
+        for (int k = 0; k < 4; ++k) {
+            const float v[10] = {0.5f, 0.5f, 0.5f, 1, ball, 0.5f, cube, 0.3f, ball, 0.25f};
+            std::copy(v, v + 10, im.px(k % 2, k / 2));
+        }
+        ExrWriteOptions o;
+        o.type = ExrPixelType::Float;
+        writeExr(file, im, Format{2, 2}, o);
+        auto node = [](const char* n, const char* view, const char* out) {
+            return json{{"name", n}, {"type", "Cryptomatte"}, {"inputs", {"R"}}, {"params", {{"layer", "CryptoObject"}, {"view_layer", view}, {"matte_list", "Ball, Cube"}, {"output", out}}}};
+        };
+        auto c = comp(json::array({{{"name", "R"}, {"type", "Read"}, {"params", {{"file", file}}}}, node("Any", "any", "alpha"), node("V2", "V2", "alpha"), node("Each", "V1", "a channel each")}));
+        CHECK_NEAR(px(render(*c, "Any"), 1, 1, "A"), 0.8, 1e-6);
+        CHECK_NEAR(px(render(*c, "V2"), 1, 1, "A"), 0.25, 1e-6);
+        auto each = render(*c, "Each");
+        CHECK_NEAR(px(each, 1, 1, "matte.Ball"), 0.5, 1e-6);
+        CHECK_NEAR(px(each, 1, 1, "matte.Combined"), 0.8, 1e-6);
+        CHECK(crypto::viewLayers(im.channels) == (std::vector<std::string>{"V1", "V2"}));
+        std::filesystem::remove(file);
+    });
+
+    test("sweep 25: the layer menu on transforms moves only the layer picked (#245)", [] {
+        auto c = comp(json::array({
+            {{"name", "E"}, {"type", "Expression"}, {"params", {{"expr0", "x"}, {"expr1", "x"}, {"expr2", "x"}, {"expr3", "1"}}}},
+            {{"name", "S"}, {"type", "Shuffle"}, {"inputs", {"E"}}, {"params", {{"mapping", {{"R", "R"}, {"G", "G"}, {"B", "B"}, {"A", "A"}, {"aux.R", "R"}, {"aux.G", "G"}, {"aux.B", "B"}}}}}},
+            {{"name", "All"}, {"type", "Transform"}, {"inputs", {"S"}}, {"params", {{"translate", {5, 0}}}}},
+            {{"name", "Aux"}, {"type", "Transform"}, {"inputs", {"S"}}, {"params", {{"translate", {5, 0}}, {"channels", "aux"}}}},
+            {{"name", "Main"}, {"type", "Transform"}, {"inputs", {"S"}}, {"params", {{"translate", {5, 0}}, {"channels", "rgba"}}}},
+            {{"name", "Crop"}, {"type", "Crop"}, {"inputs", {"S"}}, {"params", {{"box", {0, 0, 10, 10}}, {"channels", "aux"}}}},
+        }), 40, 20);
+        auto at = [&](const char* n, const char* ch, int x = 20) { return px(render(*c, n), x, 5, ch); };
+        CHECK_NEAR(at("All", "R"), 15, 1e-3);
+        CHECK_NEAR(at("All", "aux.R"), 15, 1e-3);
+        CHECK_NEAR(at("Aux", "R"), 20, 1e-3);
+        CHECK_NEAR(at("Aux", "aux.R"), 15, 1e-3);
+        CHECK_NEAR(at("Main", "R"), 15, 1e-3);
+        CHECK_NEAR(at("Main", "aux.R"), 20, 1e-3);
+        CHECK_NEAR(at("Crop", "R"), 20, 1e-3);
+        CHECK_NEAR(at("Crop", "aux.R"), 0, 1e-3);
+    });
+
+    test("sweep 25: GridWarp's broken tangents bend one side only (#245)", [] {
+        json one = json::array(), two = json::array();
+        for (int k = 0; k < 9; ++k) one.push_back(nullptr), two.push_back(nullptr);
+        for (int j = 0; j < 3; ++j) {  // the middle column: its right side leaves steeply
+            one[(size_t)(3 * j + 1)] = {50, 60, 0, 50};
+            two[(size_t)(3 * j + 1)] = {50, 60, 0, 50, 50, 0, 0, 50};
+        }
+        auto node = [](const char* n, const json& t) { return json{{"name", n}, {"type", "GridWarp"}, {"inputs", {"R"}}, {"params", {{"grid_size", {3, 3}}, {"destination_tangents", t}}}}; };
+        auto c = comp(json::array({{{"name", "R"}, {"type", "Expression"}, {"params", {{"expr0", "y"}, {"expr3", "1"}}}}, node("One", one), node("Two", two)}), 100, 100);
+        auto base = render(*c, "R"), a = render(*c, "One"), b = render(*c, "Two");
+        auto off = [&](const ImagePtr& im, int x) { return std::fabs(px(im, x, 50, "R") - px(base, x, 50, "R")); };
+        CHECK(off(a, 35) > 2 && off(a, 65) > 2);
+        CHECK(off(b, 35) < 0.3 && off(b, 65) > 2);
+    });
+
+    test("sweep 25: layers built by Shuffles are left out of the view too (PR #266's notes)", [] {
+        json nodes = json::array({{{"name", "N0"}, {"type", "CheckerBoard"}}});
+        std::string last = "N0";
+        for (int i = 1; i <= 6; ++i) {
+            const std::string l = "pass" + std::to_string(i), g = "G" + std::to_string(i), n = "S" + std::to_string(i);
+            nodes.push_back({{"name", g}, {"type", "Constant"}, {"params", {{"color", {0.1 * i, 0.2, 0.3, 1}}}}});
+            nodes.push_back({{"name", n}, {"type", "Shuffle"}, {"inputs", {last, g}},
+                             {"params", {{"mapping", {{"R", "R"}, {"G", "G"}, {"B", "B"}, {"A", "A"}, {l + ".R", "in2:R"}, {l + ".G", "in2:G"}, {l + ".B", "in2:B"}, {l + ".A", "in2:A"}}}}}});
+            last = n;
+        }
+        nodes.push_back({{"name", "B"}, {"type", "Blur"}, {"inputs", {last}}, {"params", {{"size", 4}, {"channels", "all"}}}});
+        auto c = comp(nodes, 64, 48);
+        Engine e;
+        Node* B = c->find("B");
+        const size_t all = e.channels(B, 1).size();
+        CHECK(all >= 28);
+        for (int k = 0; k < 3; ++k) {  // looked at again after an edit: still on
+            e.focus({B}, "rgba", 1);
+            CHECK(e.channels(B, 1).size() <= 4);
+            c->find("G1")->params.data["color"][0] = 0.2 + 0.1 * k;
+            Engine::graphChanged();
+        }
+        e.focus({B}, "pass3", 1);
+        auto im = e.renderRegion(B, 1, Box(0, 0, 64, 48));
+        CHECK_NEAR(im->at(30, 20, im->ch("pass3.R")), 0.3, 1e-5);
+    });
+
+    test("sweep 25: a render's tile cache lets go of frames it's past (#245)", [] {
+        TileCache tc(size_t(64) << 20);
+        auto tile = [] { return std::make_shared<Image>(Box(0, 0, 256, 256), rgbaChannels()); };  // 1 MB
+        const size_t keep = size_t(4) << 20;
+        for (int f = 0; f < 40; ++f) {
+            for (int t = 0; t < 4; ++t) tc.put({hashString("frame" + std::to_string(f)), t, 0}, tile(), 5);
+            if (f == 0) tc.put({hashString("still"), 0, 0}, tile(), 5);
+            CHECK(tc.get({hashString("still"), 0, 0}) != nullptr);                                     // used by every frame: stays
+            if (f > 0) CHECK(tc.get({hashString("frame" + std::to_string(f - 1)), 3, 0}) != nullptr);  // the one before too
+            tc.frameDone(keep);
+            CHECK(tc.bytes() <= size_t(14) << 20);
+        }
+        CHECK(!netpath::onNetwork(std::filesystem::temp_directory_path().string()));
     });
 
     std::printf("\n%d checks, %d failed\n", g_checks, g_failed);

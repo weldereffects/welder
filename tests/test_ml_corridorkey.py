@@ -61,11 +61,15 @@ class RuntimePaths:
     def from_package(cls, root, weights=None):
         p = cls(); p.package_root = Path(root); return p
 
+class Model(dict):
+    def named_modules(self):
+        return []
+
 def load_model(paths, device="cuda"):
     assert (paths.package_root / "weights" / "corridorkey_v2.safetensors").exists()
     if os.environ.get("FAKE_CK_GPU_FAILS") and str(device) != "cpu":
         raise RuntimeError("Catastrophic failure")  # (#113: a Radeon 8060S on DirectML)
-    return {"device": str(device)}
+    return Model(device=str(device))
 
 def run_inference(model, input_path, output_dir, cfg, writer_cfg, *, initial_hint_path, hint_video_path):
     CALLS.append(dict(input=input_path, cfg=cfg, first=initial_hint_path, video=hint_video_path, device=model["device"]))
@@ -197,6 +201,30 @@ class CorridorKeyTask(unittest.TestCase):
         self.assertIsNone(c["first"])
         self.assertIsNone(c["video"])
         self.assertFalse(os.path.exists(os.path.join(jd, "corridorkey")))  # the EXR copies are cleaned up
+
+    def test_scratch_folder_off_the_network(self):
+        import unittest.mock as mock
+        scratch = os.path.join(self.home, "scratch")
+        with mock.patch.dict(os.environ, {"WELDER_ML_SCRATCH": scratch}):
+            jd, r = self.run_core("net", [1, 2, 3], [green_plate()] * 3)
+        self.assertTrue(self.calls()[-1]["input"].startswith(scratch))
+        self.assertEqual(r["outputs"]["rgba"]["frames"], [1, 2, 3])
+        self.assertEqual(os.listdir(scratch), [])  # cleaned up
+        self.assertEqual(self.out(jd, "rgba", 3).shape, (64, 96, 4))
+        # a cache folder on a share, and no room on this machine's disk: in the job's folder after all
+        with mock.patch.object(self.ck, "on_network", lambda p: p.startswith(self.home)), \
+                mock.patch.object(self.ck.shutil, "disk_usage", lambda p: mock.Mock(free=1e9)):
+            self.run_core("net2", [1], [green_plate()])
+        self.assertTrue(self.calls()[-1]["input"].startswith(os.path.join(self.home, "jobs", "net2")))
+
+    def test_frames_named_by_a_full_path(self):
+        d = os.path.join(self.home, "100% local")
+        os.makedirs(d)
+        jd = write_job(self.home, "abs", [4], [green_plate()])
+        shutil.move(os.path.join(jd, "in", "src.4.npy"), os.path.join(d, "src.4.npy"))
+        from strata_ml.util import FrameSeq
+        q = FrameSeq(jd, {"frames": [4], "pattern": d.replace("%", "%%") + "/src.%d.npy", "width": 96, "height": 64})
+        self.assertEqual(q.read(4).shape, (64, 96, 4))
 
     def test_hint_every_frame_luminance_and_window(self):
         frames = [1, 2]
@@ -410,7 +438,7 @@ class CorridorKeyFrameIO(unittest.TestCase):
         from strata_ml.tasks.corridorkey import exr_flags
         d = tempfile.mkdtemp()
         try:
-            a = np.random.rand(8, 6, 3).astype(np.float32) * 4.0
+            a = (np.random.rand(8, 6, 3) * 4.0).astype(np.float16).astype(np.float32)  # (Welder's frames are half)
             path = os.path.join(d, "p.exr")
             self.assertTrue(cv2.imwrite(path, a, exr_flags(cv2)))
             np.testing.assert_array_equal(cv2.imread(path, cv2.IMREAD_UNCHANGED), a)

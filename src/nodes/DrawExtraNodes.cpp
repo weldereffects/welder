@@ -144,7 +144,9 @@ public:
         L.xjustify = params.str("xjustify", "left");
         L.yjustify = params.str("yjustify", "top");
         auto bx = params.vec<4>("box", f, {fm.width * 0.1, fm.height * 0.1, fm.width * 0.9, fm.height * 0.9});
-        for (int k = 0; k < 4; ++k) L.box[k] = bx[k];
+        // laid out on the picture as shown, where the letters have their shape; the transform takes it to pixels
+        const double par = squareAspect(genFormat(const_cast<TextNode*>(this), e, f));
+        for (int k = 0; k < 4; ++k) L.box[k] = k % 2 ? bx[k] : bx[k] * par;
         L.wrap = params.flag("wrap", true);
         // transform about the centre, in full-res pixels, then to render scale
         auto t = params.vec<2>("translate", f, {0, 0});
@@ -152,12 +154,12 @@ public:
         auto c = params.vec<2>("center", f, {fm.width / 2.0, fm.height / 2.0});
         const double r = params.num("rotate", f, 0) * kPi / 180, cs = std::cos(r), sn = std::sin(r);
         // p' = T + C + R S (p - C), all x sc
-        X.a = sc * cs * s[0];
-        X.b = -sc * sn * s[1];
+        X.a = sc * cs * s[0] / par;
+        X.b = -sc * sn * s[1] / par;
         X.c = sc * sn * s[0];
         X.d = sc * cs * s[1];
-        X.tx = sc * (t[0] + c[0]) - (X.a * c[0] + X.b * c[1]);
-        X.ty = sc * (t[1] + c[1]) - (X.c * c[0] + X.d * c[1]);
+        X.tx = sc * (t[0] + c[0]) - (X.a * c[0] * par + X.b * c[1]);
+        X.ty = sc * (t[1] + c[1]) - (X.c * c[0] * par + X.d * c[1]);
         return true;
     }
 
@@ -495,13 +497,13 @@ public:
     ChannelSet channels(Engine&, double) override { return rgbaChannels(); }
     void render(RenderArgs& a, Image& out) override {
         Format fm = format(a.engine, a.frame);
-        const double R = std::min(fm.width, fm.height) / 2.0, cx = fm.width / 2.0, cy = fm.height / 2.0;
+        const double par = squareAspect(fm), R = std::min(fm.width * par, (double)fm.height) / 2.0, cx = fm.width / 2.0, cy = fm.height / 2.0;
         const double rot = params.num("rotate", a.frame, 0) / 360, val = params.num("value", a.frame, 1);
         const double gamma = std::max(0.05, params.num("gamma", a.frame, 1));
         for (int y = out.bounds.y1; y < out.bounds.y2; ++y)
             for (int x = out.bounds.x1; x < out.bounds.x2; ++x) {
                 float* o = out.px(x, y);
-                const double dx = x + 0.5 - cx, dy = y + 0.5 - cy, d = std::hypot(dx, dy) / R;
+                const double dx = (x + 0.5 - cx) * par, dy = y + 0.5 - cy, d = std::hypot(dx, dy) / R;
                 const double edge = std::clamp((1 - d) * R, 0.0, 1.0);  // antialiased rim
                 if (edge <= 0) {
                     o[0] = o[1] = o[2] = o[3] = 0;

@@ -544,10 +544,12 @@ void TrackingWorker::run(TrackJob job, FrameSource source, ModelFactory makeMode
                 w[q] = vis[q] >= job.hiddenBelow ? vis[q] : 0.0;
             }
             std::vector<bool> polished(seedPos.size(), false);
-            auto solve = [&](const std::vector<Vec2>& pos, size_t i, Sim2& sim) {
+            auto solve = [&](const std::vector<Vec2>& pos, size_t i, Sim2& sim, double par = 1) {
                 std::vector<Vec2> a(seedPos.begin() + i * per, seedPos.begin() + (i + 1) * per);
                 std::vector<Vec2> b(pos.begin() + i * per, pos.begin() + (i + 1) * per);
                 std::vector<double> ww(w.begin() + i * per, w.begin() + (i + 1) * per);
+                for (auto* v : {&a, &b})
+                    for (Vec2& q : *v) q.x *= par;
                 return solveSimilarity(a, b, ww, true, sim);
             };
             const auto tRefine = std::chrono::steady_clock::now();
@@ -615,7 +617,7 @@ void TrackingWorker::run(TrackJob job, FrameSource source, ModelFactory makeMode
                 s.position = !(job.pauseWhenHidden && vis[q] < job.hiddenBelow);
                 s.refined = polished[q];
                 Sim2 sim;
-                if (job.trackScale && solve(pos, i, sim)) {
+                if (job.trackScale && solve(pos, i, sim, job.par)) {
                     s.rotScale = s.position;
                     s.rotate = baseRot[i] + sim.rotateDeg();
                     s.scale = baseScl[i] * sim.scale();

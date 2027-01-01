@@ -37,6 +37,8 @@ inline double pixelAspect(Engine& e, const Node* self, double frame) {
     const double p = nodeFormat(e, const_cast<Node*>(self), self->input(0), frame).pixelAspect;
     return p > 0.01 && p < 100 ? p : 1.0;
 }
+// The same of a generator's own format.
+inline double squareAspect(const Format& f) { return f.pixelAspect > 0.01 && f.pixelAspect < 100 ? f.pixelAspect : 1.0; }
 // How much further than its size something reaches in pixels (pixels narrower than high).
 inline double aspectReach(double par) { return std::max(1.0, 1.0 / par); }
 

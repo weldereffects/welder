@@ -163,16 +163,18 @@ struct Solve {
     double tx = 0, ty = 0;    // translation
     double rotate = 0;        // degrees, counter-clockwise
     double scale = 1;
+    double par = 1;           // the pixel aspect rotate and scale are measured at: on the picture as shown
     Affine matrix() const;    // p -> pivot + t + R S (p - pivot)
 };
-// onePoint: translation only, from the first enabled track (the "1pt" modes).
-Solve solve(const json& tracks, double ref, double frame, bool onePoint = false);
+// onePoint: translation only, from the first enabled track (the "1pt" modes). par: the picture's pixel
+// aspect; positions are in pixels, rotation and scale are the ones seen on the picture as shown (#255).
+Solve solve(const json& tracks, double ref, double frame, bool onePoint = false, double par = 1);
 
 // The Tracker node's transform (Transform tab): mode none | stabilize | stabilize 1pt |
 // match-move | match-move 1pt | remove jitter | add jitter, with smoothing (smooth t / r / s:
 // frames averaged) and the jitter period. `shown` gets the translate / rotate / scale /
 // center the tab shows.
-Affine trackerTransform(const json& params, double frame, Solve* shown = nullptr);
+Affine trackerTransform(const json& params, double frame, Solve* shown = nullptr, double par = 1);
 double referenceFrame(const json& params, double frame);
 
 // Homography mapping 4 source points to 4 destination points (x1 y1 ... x4 y4).
@@ -215,12 +217,12 @@ inline bool isPinMode(const std::string& mode) { return mode.rfind("corner pin",
 // track with a position on both frames is a point (smooth > 1: each position averaged over
 // that many frames). Four or more tracks give the full perspective; when some are lost on
 // `frame` it carries on with what's left (affine from 3, similarity from 2, then translation).
-Fit pinSolve(const json& tracks, double ref, double frame, const std::vector<int>* which = nullptr, int smooth = 0);
+Fit pinSolve(const json& tracks, double ref, double frame, const std::vector<int>* which = nullptr, int smooth = 0, double par = 1);
 
 // The Tracker node's whole transform on `frame` (reference -> frame pixels, full resolution):
 // trackerTransform for the 2D modes; for "corner pin match-move" / "corner pin stabilize"
 // the corner pin (or its inverse). Identity for "none" or when nothing solves.
-H9 trackerMatrix(const json& params, double frame);
+H9 trackerMatrix(const json& params, double frame, double par = 1);
 
 // ------------------------------------------------------------------ gap filling
 // Fill frames where a track lost its feature: gaps between tracked frames, and (optionally)

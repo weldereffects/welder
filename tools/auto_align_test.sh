@@ -46,6 +46,12 @@ save("inside", [
     node("Constant4", "Constant", [], 130, 160, col), node("Checkerboard3", "CheckerBoard", [], 330, 300), node("G1", "Grade", ["Constant4"], 240, 220),
     node("M1", "Merge", ["G1", "Checkerboard3"], 180, 300), node("Bl", "Blur", ["M1"], 330, 400), node("M2", "Merge", ["Bl", "G1"], 150, 460),
     node("Out", "Grade", ["M2"], 520, 560), node("Near", "Constant", [], 500, 150, col), node("Far", "Grade", ["Near"], 520, 330)])
+save("fed", [
+    node("Box", "Backdrop", [], 100, 60, {"label": "group"}, w=720, h=640),
+    node("In", "Constant", [], 250, 110, col), node("PG", "Grade", ["In"], 200, 300), node("PM", "Merge", ["PG", "Ext"], 200, 400),
+    node("Pre", "Precomp", ["PM", "In"], 150, 230, {"label": "pre"}, w=220, h=240), node("Ext", "Constant", [], 430, 300, col),
+    node("Ro", "Radial", [], 640, 400), node("After", "Grade", ["Pre", "Ro"], 330, 560), node("M", "Merge", ["After", "Side"], 200, 630),
+    node("Side", "CheckerBoard", [], 560, 300), node("Out", "Grade", ["M"], 800, 760)])
 PY
 
 run() {  # <comp> <keys> <saved as>: a copy of the comp after the keys and Ctrl+S
@@ -60,6 +66,9 @@ run main "key=alt+shift+a;key=ctrl+z" undone
 run main "sel=Bg,G1,G2,M1,Named;key=alt+shift+a" part
 run boxes "key=alt+shift+a" boxed
 run inside "sel=Box,Constant4,Checkerboard3,G1,M1,Bl,M2;gat=250,60;key=alt+shift+a" inside1
+run fed "gat=20,300;key=alt+shift+a" fed1
+run fed "leftright=1;gat=20,300;key=alt+shift+a" across
+run fed "leftright=1;gat=20,300;key=alt+shift+a;key=alt+shift+a" across2
 
 python3 - "$WORK" <<'PY'
 import json, sys
@@ -106,5 +115,20 @@ names = [n for n, x in i.items() if x["type"] not in ("Backdrop", "Viewer") and 
 ok("a backdrop aligned with its nodes stays where it was", pos(i, "Box") == pos(w, "Box") and pos(i, "M1") != pos(w, "M1"))
 ok("and holds them all, the corner Dots too", len(names) > 6 and all(inside(i, "Box", n) for n in names))
 ok("and nothing that wasn't on it", not any(inside(i, "Box", n) for n in ("Out", "Near", "Far")))
+w, f = load("fed"), load("fed1")
+fed = lambda c, n: c[n]["inputs"][1]  # the Dot a side pipe comes from
+ok("fed: the wiring is what it was", {n: i for n, i in wiring(f).items() if n in w} == wiring(w))
+ok("what feeds a node inside a Precomp stands beside it, its pipe level",
+   f[fed(f, "PM")]["type"] == "Dot" and mid(f, fed(f, "PM")) == mid(f, "Ext") < pos(f, "Pre")[0] and pos(f, "Pre")[1] < pos(f, "Ext")[1] < pos(f, "PM")[1]
+   and 0 <= pos(f, fed(f, "PM"))[1] + 6 - pos(f, "PM")[1] <= 34)
+a = load("across")
+row = lambda n: a[n]["ui"]["y"] + (120 if n == "Pre" else 17 if n == "M" else 11)
+ok("left to right: the wiring is what it was", {n: i for n, i in wiring(a).items() if n in w} == wiring(w))
+ok("left to right: the main pipe is one level line", max(row(n) for n in ["In", "Pre", "After", "M", "Out", "Viewer1"]) - min(row(n) for n in ["In", "Pre", "After", "M", "Out", "Viewer1"]) <= 1)
+along = [pos(a, n)[0] for n in ["In", "Pre", "After", "M", "Out", "Viewer1"]]
+ok("and runs to the right", along == sorted(along) and len(set(along)) == 6)
+ok("A comes from above, a mask from below", pos(a, "Side")[1] < pos(a, "M")[1] and pos(a, "Ro")[1] > pos(a, "After")[1])
+ok("the backdrop holds them", all(inside(a, "Box", n) for n in ["In", "Pre", "After", "M", "Side", "Ro", "Ext"]) and not inside(a, "Box", "Out"))
+ok("and again changes nothing", load("across2") == a)
 sys.exit(fail)
 PY

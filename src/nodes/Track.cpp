@@ -664,16 +664,17 @@ Affine Solve::matrix() const {
     Affine m;
     double r = rotate * M_PI / 180.0;
     m.a = std::cos(r) * scale;
-    m.b = -std::sin(r) * scale;
-    m.c = std::sin(r) * scale;
+    m.b = -std::sin(r) * scale / par;  // (turned on the picture as shown)
+    m.c = std::sin(r) * scale * par;
     m.d = std::cos(r) * scale;
     m.tx = cx + tx - (m.a * cx + m.b * cy);
     m.ty = cy + ty - (m.c * cx + m.d * cy);
     return m;
 }
 
-Solve solve(const json& tracks, double ref, double frame, bool onePoint) {
+Solve solve(const json& tracks, double ref, double frame, bool onePoint, double par) {
     Solve s;
+    s.par = par;
     if (!tracks.is_array()) return s;
     struct P {
         double rx, ry, cx, cy;
@@ -734,7 +735,7 @@ Solve solve(const json& tracks, double ref, double frame, bool onePoint) {
         ccy /= rs.size();
         double cr = 0, dt = 0, lr = 0, lc = 0;
         for (auto& p : rs) {
-            double ax = p.rx - crx, ay = p.ry - cry, bx = p.cx - ccx, by = p.cy - ccy;
+            double ax = (p.rx - crx) * par, ay = p.ry - cry, bx = (p.cx - ccx) * par, by = p.cy - ccy;
             cr += ax * by - ay * bx;
             dt += ax * bx + ay * by;
             lr += std::hypot(ax, ay);
@@ -773,8 +774,8 @@ double referenceFrame(const json& p, double frame) {
 
 namespace {
 // The solve averaged over a window of frames per component (n frames, centred; 0 or 1 = none).
-Solve averaged(const json& tracks, double ref, double f, bool one, int nt, int nr, int ns) {
-    Solve base = solve(tracks, ref, f, one);
+Solve averaged(const json& tracks, double ref, double f, bool one, int nt, int nr, int ns, double par) {
+    Solve base = solve(tracks, ref, f, one, par);
     if (!base.ok) return base;
     auto avg = [&](int n, auto get) {
         if (n <= 1) return get(base);
@@ -782,7 +783,7 @@ Solve averaged(const json& tracks, double ref, double f, bool one, int nt, int n
         int cnt = 0;
         const int lo = -(n - 1) / 2, hi = n / 2;
         for (int k = lo; k <= hi; ++k) {
-            Solve s = solve(tracks, ref, f + k, one);
+            Solve s = solve(tracks, ref, f + k, one, par);
             if (!s.ok) continue;
             sum += get(s);
             ++cnt;
@@ -798,7 +799,7 @@ Solve averaged(const json& tracks, double ref, double f, bool one, int nt, int n
 }
 }  // namespace
 
-Affine trackerTransform(const json& p, double f, Solve* shown) {
+Affine trackerTransform(const json& p, double f, Solve* shown, double par) {
     Affine A;
     if (shown) *shown = Solve();
     if (!p.is_object() || !p.contains("tracks") || !p["tracks"].is_array()) return A;
@@ -813,11 +814,11 @@ Affine trackerTransform(const json& p, double f, Solve* shown) {
         sr = (int)std::lround(p["smooth"][1].get<double>());
         ss = (int)std::lround(p["smooth"][2].get<double>());
     }
-    Solve cur = averaged(tracks, ref, f, one, st, sr, ss);
+    Solve cur = averaged(tracks, ref, f, one, st, sr, ss, par);
     if (!cur.ok) return A;
     if (mode == "remove jitter" || mode == "add jitter") {
         const int jp = std::max(1, (int)std::lround(p.value("jitter_period", 10.0)));
-        Solve smooth = averaged(tracks, ref, f, false, jp, jp, jp);
+        Solve smooth = averaged(tracks, ref, f, false, jp, jp, jp, par);
         A = mode == "remove jitter" ? smooth.matrix() * cur.matrix().inverse() : cur.matrix() * smooth.matrix().inverse();
     } else {
         A = cur.matrix();
@@ -832,8 +833,9 @@ Affine trackerTransform(const json& p, double f, Solve* shown) {
         A.apply(cur.cx, cur.cy, x, y);
         s.tx = x - cur.cx;
         s.ty = y - cur.cy;
-        s.rotate = std::atan2(A.c, A.a) * 180.0 / M_PI;
-        s.scale = std::hypot(A.a, A.c);
+        s.rotate = std::atan2(A.c / par, A.a) * 180.0 / M_PI;
+        s.scale = std::hypot(A.a, A.c / par);
+        s.par = par;
         *shown = s;
     }
     return A;
@@ -1087,7 +1089,7 @@ std::optional<std::pair<double, double>> trackedAt(const json& t, double f) {
     return std::nullopt;
 }
 
-Fit pinSolve(const json& tracks, double ref, double frame, const std::vector<int>* which, int smooth) {
+Fit pinSolve(const json& tracks, double ref, double frame, const std::vector<int>* which, int smooth, double par) {
     const std::vector<int> ids = which ? *which : pinTracks(tracks);
     auto pos = [&](const json& t, double f) -> std::optional<std::pair<double, double>> {
         auto c = trackedAt(t, f);
@@ -1105,20 +1107,25 @@ Fit pinSolve(const json& tracks, double ref, double frame, const std::vector<int
     for (int i : ids) {
         if (!tracks.is_array() || i < 0 || i >= (int)tracks.size()) continue;
         auto a = pos(tracks[i], ref), b = pos(tracks[i], frame);
-        if (a && b) pts.push_back({a->first, a->second, b->first, b->second});
+        if (a && b) pts.push_back({a->first * par, a->second, b->first * par, b->second});
     }
-    return fitPoints(pts, 4);
+    Fit f = fitPoints(pts, 4);
+    if (par != 1) {  // fitted on the picture as shown (what's left of the pin turns and scales there), back to pixels
+        f.H.m[1] /= par, f.H.m[2] /= par;
+        f.H.m[3] *= par, f.H.m[6] *= par;
+    }
+    return f;
 }
 
-H9 trackerMatrix(const json& p, double frame) {
+H9 trackerMatrix(const json& p, double frame, double par) {
     if (!p.is_object()) return H9();
     const std::string mode = p.value("transform", std::string("none"));
-    if (!isPinMode(mode)) return H9::of(trackerTransform(p, frame));
+    if (!isPinMode(mode)) return H9::of(trackerTransform(p, frame, nullptr, par));
     if (!p.contains("tracks") || !p["tracks"].is_array()) return H9();
     int smooth = 0;
     if (p.contains("smooth") && p["smooth"].is_array() && !p["smooth"].empty() && p["smooth"][0].is_number())
         smooth = (int)std::lround(p["smooth"][0].get<double>());
-    Fit f = pinSolve(p["tracks"], referenceFrame(p, frame), frame, nullptr, smooth);
+    Fit f = pinSolve(p["tracks"], referenceFrame(p, frame), frame, nullptr, smooth, par);
     if (!f.ok) return H9();
     return mode == "corner pin stabilize" ? f.H.inverse() : f.H;
 }

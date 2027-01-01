@@ -677,6 +677,7 @@ static bool trackFrom(App& app, Node* n, int dir, double seed, std::pair<double,
     job.direction = dir;
     const Format fmt = nodeFormatUI(app, n, seed);
     job.W = fmt.width, job.H = fmt.height;
+    job.par = fmt.pixelAspect > 0.01 && fmt.pixelAspect < 100 ? fmt.pixelAspect : 1;
     const int size = aitrack::qualitySize(P.value("quality", std::string("Fast 256")));
     job.pauseWhenHidden = P.value("when_hidden", std::string("Keep Tracking")) == "Pause";
     job.refine = P.value("neural_refine", true);

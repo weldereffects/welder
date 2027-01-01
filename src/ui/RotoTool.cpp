@@ -509,6 +509,7 @@ json newStrokeJson(const RotoState& r, const json& items, double frame, bool nam
     std::string base = toolName(r.tool);
     json s = {{"name", named ? uniqueName(items, base) : base}, {"kind", "stroke"}, {"tool", tool}, {"points", pts},
               {"size", r.brushSize}, {"hardness", r.brushHardness}, {"opacity", r.brushOpacity}, {"spacing", r.brushSpacing}};
+    if (std::fabs(r.brushAspect - 1) > 1e-6) s["aspect"] = r.brushAspect;  // round on the picture as shown
     if (r.tool == Tool::Brush) s["color"] = {r.brushColor[0], r.brushColor[1], r.brushColor[2], r.brushColor[3]};
     if (r.tool == Tool::Clone) s["offset"] = {std::round(r.cloneOffset.x * 100) / 100, std::round(r.cloneOffset.y * 100) / 100};
     if (r.tool == Tool::Clone || r.tool == Tool::Reveal) {  // where it takes its pixels from
@@ -563,7 +564,7 @@ void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, cons
     const double reach = size + 2;  // (pressure can double a dab)
     double x1 = 1e30, y1 = 1e30, x2 = -1e30, y2 = -1e30;
     for (auto& q : pts) x1 = std::min(x1, q.x), y1 = std::min(y1, q.y), x2 = std::max(x2, q.x), y2 = std::max(y2, q.y);
-    x1 -= reach, y1 -= reach, x2 += reach, y2 += reach;
+    x1 -= reach / brush.aspect, y1 -= reach, x2 += reach / brush.aspect, y2 += reach;
     // the coverage grid: a vertex every ~1.5 screen pixels (coarser for a huge stroke). At 3 px a hard
     // brush's edge was stepped while it was painted and turned smooth when the render landed (#225).
     double g = xf.zoom / 1.5;
@@ -673,7 +674,7 @@ void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, cons
 // Tracked paint: a layer that follows a Tracker (its match-move, as transform keys) or a
 // PlanarTracker (its plane, as matrix keys), relative to `ref` - so it is still at `ref`.
 // Null (with the reason in `why`) when the tracker has nothing to follow.
-json followLayer(Node* tracker, double ref, std::string& why) {
+json followLayer(App& app, Node* tracker, double ref, std::string& why) {
     json layer = {{"kind", "layer"}, {"name", "track_" + tracker->name}, {"visible", true}, {"follows", tracker->name}, {"reference", ref}};
     if (tracker->type == "PlanarTracker") {
         const json pk = tracker->params.data.value("keys", json::array());
@@ -693,19 +694,13 @@ json followLayer(Node* tracker, double ref, std::string& why) {
         layer["matrix"] = m;
         return layer;
     }
-    auto mm = trackerMatchMove(tracker, ref);
+    const double par = nodeAspectUI(app, tracker, ref);
+    auto mm = trackerMatchMove(tracker, ref, par);
     if (mm.empty()) {
         why = tracker->name + " has no solvable tracks (turn on T, R or S)";
         return nullptr;
     }
-    json tx = {{"keys", json::array()}, {"interp", "linear"}}, ty = tx, rot = tx, sc = tx;
-    for (auto& [f, m] : mm) {
-        tx["keys"].push_back({f, m["translate"][0]});
-        ty["keys"].push_back({f, m["translate"][1]});
-        rot["keys"].push_back({f, m["rotate"]});
-        sc["keys"].push_back({f, m["scale"]});
-    }
-    layer["transform"] = {{"translate", {tx, ty}}, {"rotate", rot}, {"scale", {sc, sc}}, {"center", mm.front().second["center"]}};
+    followMotion(layer, mm, par);
     return layer;
 }
 
@@ -1530,6 +1525,7 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
     }
     if (!toolAvailable(n, r.tool)) r.tool = Tool::Select;
     ImGuiIO& io = ImGui::GetIO();
+    if (paintTool(r.tool)) r.brushAspect = nodeAspectUI(app, n, app.frame);
     const ImVec2 mouse = io.MousePos;
     const ImVec2 mouseImg = xf.toImage(mouse);
     const json& items = itemsOf(n);
@@ -1889,8 +1885,10 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
     if (paintTool(r.tool) && inViewport && !overToolbar) {
         float rad = std::max(1.0f, r.brushSize * 0.5f * xf.zoom);
         ImVec2 at = r.drag == Drag::BrushSize ? r.dragStartScreen : mouse;
-        dl->AddCircle(at, rad, IM_COL32(255, 255, 255, 180), 48, 1.0f);
-        if (r.brushHardness < 0.95f) dl->AddCircle(at, rad * std::max(0.05f, r.brushHardness), IM_COL32(255, 255, 255, 80), 48, 1.0f);
+        const float across = xf.par / (float)r.brushAspect;  // (round, unless the viewer shows the pixels square)
+        auto ring = [&](ImVec2 c, float radius, ImU32 col) { dl->AddEllipse(c, ImVec2(radius * across, radius), col, 0, 48, 1.0f); };
+        ring(at, rad, IM_COL32(255, 255, 255, 180));
+        if (r.brushHardness < 0.95f) ring(at, rad * std::max(0.05f, r.brushHardness), IM_COL32(255, 255, 255, 80));
         if (r.tool == Tool::Clone) {
             ImVec2 src;
             bool show = false;
@@ -1904,7 +1902,7 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
             if (show) {
                 dl->AddLine(ImVec2(src.x - 8, src.y), ImVec2(src.x + 8, src.y), IM_COL32(120, 200, 255, 230));
                 dl->AddLine(ImVec2(src.x, src.y - 8), ImVec2(src.x, src.y + 8), IM_COL32(120, 200, 255, 230));
-                dl->AddCircle(src, rad, IM_COL32(120, 200, 255, 120), 48);
+                ring(src, rad, IM_COL32(120, 200, 255, 120));
             } else {
                 dl->AddText(ImVec2(mouse.x + 12, mouse.y + 10), IM_COL32(255, 220, 160, 230), "Ctrl+click: clone source");
             }
@@ -2615,7 +2613,7 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
                     if (roto::isLayer(it) && it.value("name", std::string()) == lname) layer = &it;
                 std::string why;
                 if (!layer) {
-                    newLayer = followLayer(tracker, std::round(frame), why);
+                    newLayer = followLayer(app, tracker, std::round(frame), why);
                     if (newLayer.is_null()) app.message("tracked paint: " + why + " - painting untracked");
                 }
                 if (layer || !newLayer.is_null()) {
@@ -4518,22 +4516,15 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
                 if (node->type != "Tracker") continue;
                 any = true;
                 if (ImGui::Selectable(node->name.c_str())) {
-                    auto mm = trackerMatchMove(node.get(), frame);
+                    const double par = nodeAspectUI(app, node.get(), frame);
+                    auto mm = trackerMatchMove(node.get(), frame, par);
                     if (mm.empty()) {
                         app.message(node->name + " has no solvable tracks (turn on T, R or S)");
                     } else {
                         app.checkpoint();
                         std::string tn = node->name;
-                        itemEdit([mm](json& x) {
-                            json tx = {{"keys", json::array()}, {"interp", "linear"}}, ty = tx, rot = tx, sc = tx;
-                            for (auto& [f, m] : mm) {
-                                tx["keys"].push_back({f, m["translate"][0]});
-                                ty["keys"].push_back({f, m["translate"][1]});
-                                rot["keys"].push_back({f, m["rotate"]});
-                                sc["keys"].push_back({f, m["scale"]});
-                            }
-                            x["transform"] = {{"translate", {tx, ty}}, {"rotate", rot}, {"scale", {sc, sc}},
-                                              {"center", mm.front().second["center"]}};
+                        itemEdit([mm, par](json& x) {
+                            followMotion(x, mm, par);
                         });
                         app.message("baked " + tn + "'s match-move into " + s.value("name", "the shape") + " (reference: this frame)");
                     }

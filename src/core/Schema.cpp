@@ -311,7 +311,7 @@ std::vector<NodeDef> build() {
                   Btn("write_render", "Render", "Render this Write over the project range (or its limit)")},
                  "Writes its input: EXR, DPX, TIFF, PNG, JPEG, TGA, BMP, HDR image sequences (#### or %04d in the name), or a movie (.mov .mp4 .mkv .avi .mxf; H.264 / H.265 through the GPU's encoder). A new Write's file starts as the saved comp's name. Render with Render > Render All Writes."});
     // ---------------------------------------------------------------- Value (numbers that drive exposed knobs)
-    d.push_back({"Value", "Value", {InfoRow("signal", "signal"), F("value", "value", 0.5, 0, 1, "Any number (type past the slider's range); animate it like any knob")},
+    d.push_back({"Value", "Value", {InfoRow("signal", "signal"), F("value", "value", 0, 0, 1, "Any number (type past the slider's range); animate it like any knob")},
                  "A number for exposed knobs (right-click a knob > Expose as input)."});
     d.push_back({"Time", "Value",
                  {InfoRow("signal", "signal"), C("unit", "unit", "frame", {"frame", "seconds"}), F("speed", "speed", 1, -4, 4), F("offset", "offset", 0, -100, 100)},
@@ -1009,14 +1009,16 @@ std::vector<NodeDef> build() {
                   B("despill", "despill", true), C("output", "output", "premultiplied", {"premultiplied", "unpremultiplied", "matte"})}),
                  "Keys by chromaticity distance from the screen colour."});
     d.push_back({"Cryptomatte", "Keyer",
-                 {Tip(C("layer", "layer", "cryptoobject", {"cryptoobject", "cryptomaterial", "cryptoasset", "all"}),
+                 {Tip(C("view_layer", "view layer", "any", {"any"}),
+                      "Whose ids it picks by, where the pipe carries several view layers. any: the first that has them"),
+                  Tip(C("layer", "layer", "cryptoobject", {"cryptoobject", "cryptomaterial", "cryptoasset", "all"}),
                       "What the matte list picks by. all: objects, materials and assets together (a name that several of them have picks each)"),
                   When(Tip(C("pick_by", "pick by", "cryptoobject", {"cryptoobject", "cryptomaterial", "cryptoasset"}),
                            "What a click in the viewer adds, with the layer on all"), "layer=all"),
                   S("matte_list", "matte list", ""), B("invert", "invert", false),
                   Tip(C("output", "output", "alpha", {"alpha", "premultiplied rgba", "matte channel", "a channel each"}),
                       "matte channel: into a layer of its own, the picture and its alpha as they were. a channel each: one channel "
-                      "of that layer for every name in the list"),
+                      "of that layer for every name in the list, and Combined with all of them together"),
                   When(Tip(S("matte_name", "matte name", "matte"), "The layer the matte goes in. Give each Cryptomatte its own, or the last one replaces the others"),
                        "output=matte channel|a channel each"),
                   B("preview", "preview colours", false)},
@@ -1071,7 +1073,7 @@ std::vector<NodeDef> build() {
                       F("occlusion_radius", "occlusion sample radius", 12, 1, 200, "How big the light is: the occluder's alpha over this disc dims the flare"),
                       F("occlusion_softness", "occlusion softness", 0.5, 0, 1, "1: dims in proportion to the cover; 0: any cover kills it fast"),
                       F("edge_fade", "off-screen fade (px)", 200, 1, 4000), F("flicker", "flicker", 0, 0, 1), F("flicker_speed", "flicker speed", 8, 0, 60),
-                      Div(""), Width(C("combine", "over bg", "add", {"add", "screen", "over"}), 100), F("opacity", "opacity", 1, 0, 1),
+                      Div(""), Width(C("combine", "over bg", "over", {"add", "screen", "over"}), 100), F("opacity", "opacity", 1, 0, 1),
                       I("antialias", "antialias (samples per axis)", 1, 1, 4)},
                      "A lens flare designer: glow, halo, rainbow ring, starburst, anamorphic streak and a chain of iris-shaped ghosts "
                      "through the lens centre. Pick a style, then scale each element. Connect an occluder (its alpha) and the flare dims as "
@@ -1205,7 +1207,7 @@ std::vector<NodeDef> build() {
                       F("speed", "speed (px / frame)", 40, -400, 400), F("length", "length", 60, 1, 1000), F("width", "width", 1.2, 0.2, 20),
                       F("variation", "variation", 0.5, 0, 1), F("depth_falloff", "depth falloff", 0.5, 0, 0.95),
                       F("brightness", "brightness", 0.5, 0, 4), Col4("color", "colour", json::array({0.85, 0.9, 1, 1})), I("seed", "seed", 0, 0, 1000),
-                      Div(""), Width(C("combine", "over bg", "screen", {"over", "add", "screen", "under"}), 100), F("opacity", "opacity", 1, 0, 1),
+                      Div(""), Width(C("combine", "over bg", "over", {"over", "add", "screen", "under"}), 100), F("opacity", "opacity", 1, 0, 1),
                       I("antialias", "antialias (samples per axis)", 2, 1, 4)},
                      "Falling rain streaks in depth layers: near drops bigger, faster and brighter, far ones finer."});
         d.push_back({"LensDroplets", "Stylize",
@@ -1470,10 +1472,7 @@ std::vector<NodeDef> build() {
             return r;
         };
         {
-            auto k = gen(leak({}));
-            for (auto& kd : k)
-                if (kd.name == "combine") kd.def = "screen";
-            d.push_back({"LightLeak", "Stylize", k, "Soft warm light spilling onto the frame from one side, drifting and breathing. Screens over the bg."});
+            d.push_back({"LightLeak", "Stylize", gen(leak({})), "Soft warm light spilling onto the frame from one side, drifting and breathing. Goes over the bg (or screens, or adds)."});
         }
         d.push_back({"LightLeakDissolve", "MoGraph",
             trans(leak({Div("dissolve"), F("dissolve_width", "dissolve width", 0.4, 0.01, 1), F("flash", "flash", 0.15, 0, 4),
@@ -2030,7 +2029,7 @@ std::vector<NodeDef> build() {
                   When(I("frame_step", "every n frames", 1, 1, 100), "splitinputs=true")},
                  "Lays its inputs (or the frames of one) out in a grid."});
     d.push_back({"LayerContactSheet", "Merge",
-                 {I("rows", "rows (0 = auto)", 0, 0, 16), I("columns", "columns (0 = auto)", 0, 0, 16), F("gap", "gap", 4, 0, 100),
+                 {I("rows", "rows (0 = auto)", 0, 0, 16), I("columns", "columns (0 = auto)", 0, 0, 16), F("gap", "gap", 0, 0, 100),
                   B("showLayerNames", "show layer names", true), File("font", "font")},
                  "Every layer of the input side by side, with its name."});
     // ---------------------------------------------------------------- OCIO (Color group)
@@ -2127,7 +2126,7 @@ std::vector<NodeDef> build() {
             Comps(XY("grid_size", "grid size", json::array({5, 5}), 2, 32), {"columns", "rows"}),
             Tip(C("edit", "edit in the viewer", "destination", {"destination", "source"}), "The grid whose points and handles the viewer shows for dragging"),
             Same(Tip(C("handles", "", "points", {"points", "transform"}),
-                     "points: drag the grid points and their tangents. transform: move, turn and scale the whole grid"), true),
+                     "points: drag the grid points and their tangents (Ctrl+drag a tangent breaks it: that side only). transform: move, turn and scale the whole grid"), true),
             B("autokey", "autokey", true, "Moving a point sets a key at the current frame. Off: only points that already have keys get one"),
             F("amount", "distortion", 1, 0, 1),
             Width(C("filter", "filter", "cubic", {"impulse", "cubic", "keys", "simon", "rifman", "mitchell", "lanczos4", "lanczos6", "bilinear"}), 110),

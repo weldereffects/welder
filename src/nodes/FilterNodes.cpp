@@ -252,13 +252,14 @@ ImagePtr edgeClamped(const ImagePtr& src, const Box& valid) {
 
 class BlurBase : public Node {
 public:
+    virtual std::array<double, 2> defaultSize() const { return {0, 0}; }  // with no size in the comp's file: what the panel shows
     LayerDrop layerDrop() const override { return LayerDrop::Through; }
     bool gpuTileCandidate() const override { return true; }  // big tiles while the GPU takes its work
     int maxInputs() const override { return 2; }
     std::string inputLabel(int i) const override { return i == 1 ? "mask" : ""; }
     // Size is in full-resolution pixels; scaled to the render scale here.
     BlurPlan plan(double fr, double sc, double par) const {
-        auto s = params.vec<2>("size", fr, {0, 0});
+        auto s = params.vec<2>("size", fr, defaultSize());
         std::string type = params.str("filter", "gaussian");
         double sx = std::max(0.0, s[0] * sc / par), sy = std::max(0.0, s[1] * sc);
         double q = params.num("quality", fr, 15.0);
@@ -285,7 +286,7 @@ public:
         return req.pad(rx, ry);
     }
     int identityInput(double f) override {
-        auto s = params.vec<2>("size", f, {0, 0});
+        auto s = params.vec<2>("size", f, defaultSize());
         return (s[0] <= 0 && s[1] <= 0) ? 0 : -1;
     }
 
@@ -393,6 +394,7 @@ public:
 // Sharpen (unsharp mask): amount, size, channels (default rgb).
 class SharpenNode : public BlurBase {
 public:
+    std::array<double, 2> defaultSize() const override { return {3, 3}; }  // (#267: 0 here made a new one do nothing)
     void render(RenderArgs& a, Image& out) override {
         std::vector<int> idx;
         ImagePtr src = blurInto(a, out, idx, "rgb", Edges::Bbox);

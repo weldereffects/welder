@@ -1048,12 +1048,13 @@ public:
     void render(RenderArgs& a, Image& out) override {
         const double sc = a.engine.scale();
         double size = std::max(1e-3, params.num("size", a.frame, 64) * sc);
+        const double across = size / squareAspect(baseFormat(a.frame));  // (square on the picture as shown)
         auto c0 = params.vec<4>("color0", a.frame, {0.1, 0.1, 0.1, 1});
         auto c1 = params.vec<4>("color1", a.frame, {0.5, 0.5, 0.5, 1});
         for (int y = out.bounds.y1; y < out.bounds.y2; ++y) {
             float* p = out.row(y);
             for (int x = out.bounds.x1; x < out.bounds.x2; ++x) {
-                bool odd = ((int)std::floor(x / size) + (int)std::floor(y / size)) & 1;
+                bool odd = ((int)std::floor(x / across) + (int)std::floor(y / size)) & 1;
                 const auto& c = odd ? c1 : c0;
                 for (int k = 0; k < 4; ++k) p[(x - out.bounds.x1) * 4 + k] = (float)c[k];
             }
@@ -1072,12 +1073,13 @@ public:
         ctr[0] *= sc;
         ctr[1] *= sc;
         double r = std::max(1e-6, params.num("radius", a.frame, std::min(f.width, f.height) / 4.0) * sc);
+        const double par = squareAspect(f);
         double soft = std::clamp(params.num("softness", a.frame, 1.0), 0.0, 1.0);
         auto c = params.vec<4>("color", a.frame, {1, 1, 1, 1});
         for (int y = out.bounds.y1; y < out.bounds.y2; ++y) {
             float* p = out.row(y);
             for (int x = out.bounds.x1; x < out.bounds.x2; ++x) {
-                double dx = x + 0.5 - ctr[0], dy = y + 0.5 - ctr[1];
+                double dx = (x + 0.5 - ctr[0]) * par, dy = y + 0.5 - ctr[1];
                 double d = std::sqrt(dx * dx + dy * dy) / r;
                 double inner = 1.0 - soft;
                 double v = d <= inner ? 1.0 : d >= 1.0 ? 0.0 : 1.0 - (d - inner) / (1.0 - inner);

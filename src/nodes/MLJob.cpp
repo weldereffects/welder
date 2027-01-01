@@ -3,11 +3,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <deque>
 #include <filesystem>
+#include <future>
 #include <stdexcept>
 
 #include "../color/Color.h"
 #include "../core/Comp.h"
+#include "../core/NetPath.h"
 #include "../ml/ML.h"
 #include "CameraTrackerNode.h"
 
@@ -85,7 +89,8 @@ JobPlan planJob(Comp& comp, MLNode& n, const std::string& slot, Engine& e) {
     return plan;
 }
 
-void writeJob(const JobPlan& plan, const std::string& name, Engine& e, const WithComp& withComp, const WriteProgress& progress) {
+void writeJob(const JobPlan& plan, const std::string& name, Engine& e, const WithComp& withComp, const WriteProgress& progress,
+              const std::string& framesDir) {
     const JobSpec& spec = plan.spec;
     const std::vector<int>& frames = plan.frames;
     const json& cameras = plan.cameras;
@@ -96,6 +101,18 @@ void writeJob(const JobPlan& plan, const std::string& name, Engine& e, const Wit
     std::error_code ec;
     std::filesystem::create_directories(ml::fsPath(dir + "/in"), ec);
     if (ec) throw std::runtime_error("can't create " + dir + ": " + ec.message());
+    const std::string inDir = framesDir.empty() ? dir + "/in" : framesDir;
+    std::string inPattern = framesDir.empty() ? "in" : "";  // as the worker gets it: a %-pattern, in the job's folder or a full path
+    for (char c : framesDir) inPattern += c == '%' ? std::string("%%") : std::string(1, c);
+    // Frames are written while the next one renders (a few at most: memory)
+    std::deque<std::pair<std::string, std::future<bool>>> writing;
+    auto written = [&](size_t left) {
+        while (writing.size() > left) {
+            auto [path, ok] = std::move(writing.front());
+            writing.pop_front();
+            if (!ok.get()) throw std::runtime_error("can't write " + path + " (is the disk full?)");
+        }
+    };
     json inputs = json::object();
     int total = 0;
     for (auto& in : spec.inputs) total += in.frame ? 1 : !in.frames.empty() ? (int)in.frames.size() : (int)frames.size();
@@ -166,20 +183,43 @@ void writeJob(const JobPlan& plan, const std::string& name, Engine& e, const Wit
                 buf.swap(small);
                 W = w2, H = h2;
             }
-            std::string path = dir + "/in/" + in.name + "." + std::to_string(f) + ".npy";
-            if (!ml::writeNpy(path, buf.data(), W, H, 4, true))
-                throw std::runtime_error("can't write " + path + " (is the cache folder's disk full?)");
+            const std::string path = inDir + "/" + in.name + "." + std::to_string(f) + ".npy";
+            written(2);
+            writing.emplace_back(path, std::async(std::launch::async, [path, W, H, b = std::move(buf)] { return ml::writeNpy(path, b.data(), W, H, 4, true); }));
             fl.push_back(f);
         }
         if (!connected) continue;
-        inputs[in.name] = {{"frames", fl}, {"pattern", "in/" + in.name + ".%d.npy"}, {"width", W}, {"height", H},
+        inputs[in.name] = {{"frames", fl}, {"pattern", inPattern + "/" + in.name + ".%d.npy"}, {"width", W}, {"height", H},
                            {"plate_width", plateW}, {"plate_height", plateH}, {"channels", {"R", "G", "B", "A"}}};
     }
+    written(0);
     if (!points.empty() && !ml::writeNpy2D(dir + "/in/points.npy", points.data(), (int)(points.size() / 6), 6))
         throw std::runtime_error("can't write the points");
     json job = {{"task", spec.task}, {"params", spec.params}, {"inputs", inputs}, {"strata", STRATA_VERSION}};
     if (!cameras.empty()) job["cameras"] = cameras;
     if (!ml::writeFile(dir + "/job.json", job.dump(1))) throw std::runtime_error("can't write job.json");
+}
+
+std::string inputScratch(const JobPlan& plan, const MLNode& n, Engine& e) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const char* set = std::getenv("STRATA_ML_SCRATCH");
+    const fs::path root = set && *set ? ml::fsPath(set) : fs::temp_directory_path(ec);
+    if (ec || root.empty() || !netpath::onNetwork(ml::jobsDir()) || netpath::onNetwork(ml::pathString(root))) return "";
+    double bytes = 0;
+    for (auto& in : plan.spec.inputs) {
+        Node* src = n.input(in.index);
+        if (!src || plan.frames.empty()) continue;
+        const Format f = src->format(e, plan.frames[0]);
+        const double count = in.frame ? 1 : !in.frames.empty() ? (double)in.frames.size() : (double)plan.frames.size();
+        bytes += count * f.width * f.height * 8;
+    }
+    fs::create_directories(root, ec);
+    const fs::space_info sp = fs::space(root, ec);
+    if (ec || (double)sp.available < bytes * 1.1 + 2e9) return "";
+    const fs::path dir = root / ("welder-" + plan.key + "-in");
+    fs::remove_all(dir, ec);
+    return fs::create_directories(dir, ec) && !ec ? ml::pathString(dir) : "";
 }
 
 }  // namespace strata::mlnodes

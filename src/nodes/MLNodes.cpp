@@ -46,6 +46,7 @@ std::string MLNode::result(const std::string& slot) const {
     if (!params.has("ml") || !params.data["ml"].is_object()) return "";
     const json& m = params.data["ml"];
     if (!m.contains(slot) || !m[slot].is_object()) return "";
+    if (auto it = m[slot].find("cache"); it != m[slot].end() && it->is_string()) ml::addResultFolder(it->get<std::string>());
     return m[slot].value("result", std::string());
 }
 
@@ -89,7 +90,19 @@ bool MLNode::fillFromImage(RenderArgs& a, Image& out, const ml::NpyImage& frame,
     Format fmt = format(a.engine, a.frame);
     const double W = fmt.width, H = fmt.height;
     const double sx = img->w / W, sy = img->h / H;
+    const bool same = img->w == fmt.width && img->h == fmt.height;  // pixel for pixel
     for (int y = a.region.y1; y < a.region.y2; ++y) {
+        if (same) {
+            const bool inY = y >= 0 && y < fmt.height;
+            for (int x = a.region.x1; x < a.region.x2; ++x) {
+                float* px = out.px(x, y);
+                const bool in = inY && x >= 0 && x < fmt.width;
+                for (auto& [oc, ic] : chanMap)
+                    if (!in) px[oc] = 0;
+                    else if (ic < img->c) px[oc] = img->at(x, img->h - 1 - y, ic);
+            }
+            continue;
+        }
         // npy rows are top first
         double fy = (H - (y + 0.5)) * sy - 0.5;
         int y0 = (int)std::floor(fy);
@@ -838,6 +851,14 @@ std::shared_ptr<const ml::NpyImage> savedFrame(const std::string& dir, const std
                 lru.splice(lru.begin(), lru, it);
                 return it->second;
             }
+    }
+    // One thread reads a frame, the others that want it wait (every tile of it asks at once)
+    static std::mutex reading[16];
+    std::lock_guard<std::mutex> once(reading[std::hash<std::string>{}(id) % 16]);
+    {
+        std::lock_guard<std::mutex> l(m);
+        for (auto& [k, v] : lru)
+            if (k == id) return v;
     }
     std::shared_ptr<Image> img;
     Format fmt;

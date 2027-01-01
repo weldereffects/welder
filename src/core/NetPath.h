@@ -45,6 +45,8 @@ std::vector<std::string> listShares(const std::string& server);
 // Is `path` a folder? Unlike std::filesystem with the MinGW runtime, this is true for a
 // share's root ("\\NAS\d\", which stat() refuses) and for a server ("\\NAS", which has shares).
 bool isDirectory(const std::string& path);
+// Is `path` (it, or the nearest folder above it that exists) on a network share rather than a disk of this machine?
+bool onNetwork(const std::string& path);
 
 // std::filesystem with the MinGW runtime takes the first slash of "\\server\share" for a drive's root
 // and drops the other whenever it rebuilds a path (generic_string, lexically_normal), which leaves

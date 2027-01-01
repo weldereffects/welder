@@ -33,7 +33,14 @@ using WithComp = std::function<void(const std::function<void(Comp*)>&)>;
 using WriteProgress = std::function<void(int done, int total, const std::string& what)>;
 
 // Render the inputs and write the job's folder (in/, job.json), replacing one left there. It isn't queued.
-void writeJob(const JobPlan& plan, const std::string& node, Engine& e, const WithComp& withComp, const WriteProgress& progress);
+// `framesDir`: the input frames go there instead of in/ (a folder on this machine's own disk, when the cache
+// folder is a network share and the job runs here right away: inputScratch). The caller removes it.
+void writeJob(const JobPlan& plan, const std::string& node, Engine& e, const WithComp& withComp, const WriteProgress& progress,
+              const std::string& framesDir = "");
+
+// A new folder on this machine's disk for the job's input frames (WELDER_ML_SCRATCH, else the temporary folder),
+// or "" when the cache folder is a local disk anyway or there isn't room.
+std::string inputScratch(const JobPlan& plan, const MLNode& n, Engine& e);
 
 // params "ml": {slot: {field: key}}
 void setJobSlot(Node* n, const std::string& slot, const char* field, const std::string& key);
