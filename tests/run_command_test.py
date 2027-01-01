@@ -281,6 +281,11 @@ class RunCommand(unittest.TestCase):
             self.assertEqual(code, 0, out)
             self.assertIn("every frame is done already", out)
         self.assertEqual(self.node("Mask1")["params"], p)
+        c["nodes"][-1]["params"]["mask_output"] = "MEMatte"  # not on this machine: said, not left out quietly
+        self.write(c)
+        code, out = self.run_("Mask1")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Mask1 (Refine edges): skipped", out)
 
     @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root can write anywhere")
     def test_comp_that_cannot_be_saved(self):

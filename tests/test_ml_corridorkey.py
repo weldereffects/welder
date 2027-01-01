@@ -261,6 +261,30 @@ class CorridorKeyTask(unittest.TestCase):
         self.assertEqual(self.out(jd, "rgba", 1).shape, (50, 100, 4))
         self.assertIn("at 100x50", r["message"])
 
+    def test_max_size_with_the_plates_detail(self):
+        rng = np.random.default_rng(2)
+        plate = green_plate(400, 200)
+        plate[50:150, 100:300, :3] += rng.uniform(-0.1, 0.1, (100, 200, 1)).astype(np.float32)
+        plate[20:50, 200:203, :3] = 0.3  # a hair, thinner than a pixel of the small plate
+        jd, r = self.run_core("e2", [1], [plate], params={"max_size": 200, "restore_detail": True})
+        self.assertEqual((r["width"], r["height"]), (400, 200))
+        self.assertIn("at 200x100", r["message"])
+        o = self.out(jd, "rgba", 1)
+        self.assertEqual(o.shape, (200, 400, 4))
+        self.assertLess(float(np.abs(o[60:140, 110:290, :3] - plate[60:140, 110:290, :3]).max()), 2e-3)
+        self.assertEqual((float(o[60:140, 110:290, 3].min()), float(o[:, :80, 3].max())), (1.0, 0.0))
+        self.assertGreater(float(o[35, 201, 3]), 0.8)
+        self.assertLess(float(o[35, 206, 3]), 0.1)
+
+    def test_says_where_the_time_went_and_when_the_network_slowed_it(self):
+        import unittest.mock as mock
+        jd, r = self.run_core("t", [1], [green_plate()])
+        self.assertRegex(r["message"], r"^keyed 1 frames in 0:\d\d \(plates and model .*keying .*\)$")
+        with mock.patch.object(self.ck, "on_network", lambda p: p.startswith(self.home)), \
+                mock.patch.object(self.ck.shutil, "disk_usage", lambda p: mock.Mock(free=1e9)):
+            jd, r = self.run_core("t2", [1], [green_plate()])
+        self.assertIn("WELDER_ML_SCRATCH", r["message"])
+
     def test_no_gpu(self):
         self.device._CURRENT[:] = [self.device.Device("cpu")]
         with self.assertRaisesRegex(RuntimeError, "needs a GPU"):

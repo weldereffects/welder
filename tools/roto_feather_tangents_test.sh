@@ -48,9 +48,9 @@ sys.exit(0 if ok else 1)
 PY
 }
 
-# image x -> screen 216 + 0.3896 x, y -> 609 - 0.3896 y (as tools/roto_menu_test.sh)
-sx() { python3 -c "print(round(216 + 0.3896 * $1))"; }
-sy() { python3 -c "print(round(609 - 0.3896 * $1))"; }
+# image x -> screen 244 + 0.3604 x, y -> 610 - 0.3604 y (as tools/roto_menu_test.sh)
+sx() { python3 -c "print(round(244 + 0.3604 * $1))"; }
+sy() { python3 -c "print(round(610 - 0.3604 * $1))"; }
 P="$(sx 1160),$(sy 740)"                 # the point
 L="$(sx 1260),$(sy 740)"                 # its feather point (1260, 840)'s incoming tangent end (l: 0, -100)
 L2="$(sx 1260),$(sy 640)"                # ... dragged 100 px further down

@@ -269,7 +269,10 @@ std::vector<std::pair<std::string, std::string>> matteChannels(const Params& p) 
         };
         for (auto& e : splitList(p.str("matte_list", "")))
             if (float id; entryId(e, id)) add(layerroute::cleanName(e), e);
-        if (!r.empty()) add("Combined", "");  // and all of them in one
+        if (!r.empty()) {  // and all of them in one: the first, so a viewer showing the layer starts with it (#245)
+            add("Combined", "");  // (named last: a matte of that name keeps it)
+            std::rotate(r.begin(), r.end() - 1, r.end());
+        }
     }
     return r;
 }

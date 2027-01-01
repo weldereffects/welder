@@ -49,13 +49,13 @@ PY
   then echo "ok   $name"; else echo "FAIL $name"; fail=1; fi
 }
 
-# the end point (1320, 540) is at screen 730, 399 (image x -> screen 216 + 0.3896 x, y -> 609 - 0.3896 y);
+# the end point (1320, 540) is at screen 720, 415 (image x -> screen 244 + 0.3604 x, y -> 610 - 0.3604 y);
 # dragged 30 px up is ~77 image px
-end="730,399"
-check "select: dragging the end moves the point" "$(run "rototool=Select;click=$end;drag=$end,730,369")" \
+end="720,415"
+check "select: dragging the end moves the point" "$(run "rototool=Select;click=$end;drag=$end,720,385")" \
   'p[1] > 600 and p[8] == 0 and p[9] == 0'
-check "select points: dragging the end moves the point" "$(run "rototool=Select Points;click=$end;drag=$end,730,369")" \
+check "select points: dragging the end moves the point" "$(run "rototool=Select Points;click=$end;drag=$end,720,385")" \
   'p[1] > 600 and p[8] == 0 and p[9] == 0'
-check "select feather: the end's handle takes the drag" "$(run "rototool=Select Feather Points;drag=$end,730,369")" \
+check "select feather: the end's handle takes the drag" "$(run "rototool=Select Feather Points;drag=$end,720,385")" \
   'abs(p[0] - 1320) < 0.01 and abs(p[1] - 540) < 0.01 and (p[8] != 0 or p[9] != 0)'
 exit $fail

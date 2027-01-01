@@ -337,6 +337,11 @@ After it, `welder render` with the same cache folder works on any machine, with 
 GPU or ML setup there. The nodes with a job are CorridorKey, AlphaGen, TrackMask,
 ImageGen, GeoGen, LTX, Reconstruct, GaussianSplat, NeRF and Depth.
 
+TrackMask's **Refine edges** runs by itself after Track when **mask output** is ViTMatte,
+MEMatte or SAM High-Res, and that model is installed on the machine (if it isn't, the
+command says so). The smooth mask outputs need no job. `--job refine` runs only the
+refining, on tracks that are already there.
+
 **What each machine needs**
 
 * A cache folder they all reach: that's where results are. Give `--cache-dir <folder>`,
@@ -558,8 +563,14 @@ printed as lines that start with a percentage.
   More is steadier and takes more GPU memory. Automatic picks the most that fit the
   GPU's free memory: on a 24 GB card about 48 frames at 1080p and 8 at 4K. With a
   number set, **low VRAM** gives the same result with far less memory, slower.
-* **max size** (0 = the plate's size) keys smaller frames for a quick look; the
-  result is scaled back up.
+* **max size** (0 = the plate's size) keys smaller frames, which is much quicker: half
+  the size is a quarter of the pixels. The result is scaled back up. With **full size
+  detail** the matte then follows the full size plate's edges and solid parts get the
+  plate's own detail back, instead of a soft scale up. Worth trying on 4K and larger
+  plates; compare a few frames with a full size key first.
+* When it's done, the node (and `welder run`) says how long the plates, the keying and
+  the saving took. It also says when its working files had to go over the network
+  because this machine's disk had no room.
 * Welder sends the plate as scene-linear (linear Rec.709) EXR frames and reads back
   scene-linear EXRs, so values above 1 survive. It doesn't convert log or wide-gamut
   plates for CorridorKey beyond that: linearise them first, as the working space does.

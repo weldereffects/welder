@@ -68,17 +68,17 @@ PY
   then echo "ok   $name"; else echo "FAIL $name"; fail=1; fi
 }
 
-# (the disc is 105 screen px across at 590, 399; image x -> screen 216 + 0.3896 x, y -> 609 - 0.3896 y)
-check "magnetic freehand snaps to the edge" "$(run "$WORK/empty.weld" "rototool=Magnetic Freehand;circle=590,399,108")" \
+# (the disc is 97 screen px in radius at 590, 415; image x -> screen 244 + 0.3604 x, y -> 610 - 0.3604 y)
+check "magnetic freehand snaps to the edge" "$(run "$WORK/empty.weld" "rototool=Magnetic Freehand;circle=590,415,100")" \
   'len(pts) >= 6 and all(266 < r < 275 for r in radii)'
-check "freehand stays where it's drawn" "$(run "$WORK/empty.weld" "rototool=Freehand;circle=590,399,108")" \
+check "freehand stays where it's drawn" "$(run "$WORK/empty.weld" "rototool=Freehand;circle=590,415,100")" \
   'len(pts) >= 6 and all(273 < r < 283 for r in radii)'
 check "x-spline: clicked points, smooth" "$(run "$WORK/empty.weld" "rototool=X-Spline;click=490,320;click=690,320;click=690,480;click=490,480;key=enter")" \
   's0.get("kind") == "xspline" and s0.get("closed") and len(pts) == 4 and all(len(p) == 11 and p[10] == -1 for p in pts)'
-# the right point (1160, 540) is at screen 668, 399: dragged 30 px right (~75 image px)
-check "magnetic reshape moves the near point" "$(run "$WORK/e200.weld" "rototool=Magnetic Reshape;drag=668,399,698,399")" \
+# the right point (1160, 540) is at screen 662, 415: dragged 30 px right (~75 image px)
+check "magnetic reshape moves the near point" "$(run "$WORK/e200.weld" "rototool=Magnetic Reshape;drag=662,415,692,415")" \
   'pts[0][0] > 1215 and abs(pts[0][1] - 540) < 3 and abs(pts[2][0] - 760) < 0.01 and abs(pts[1][1] - 740) < 0.01'
-check "brush reshape pushes the near point" "$(run "$WORK/e200.weld" "rototool=Brush Reshape;drag=668,399,698,399")" \
+check "brush reshape pushes the near point" "$(run "$WORK/e200.weld" "rototool=Brush Reshape;drag=662,415,692,415")" \
   'pts[0][0] > 1190 and abs(pts[2][0] - 760) < 0.01'
 check "snap to edges (Ctrl+A, Alt+S)" "$(run "$WORK/e280.weld" "rototool=Select All;at=1000,560;key=ctrl+a;alt=1;key=s;alt=0")" \
   'len(pts) == 4 and all(abs(r - 270) < 2.5 for r in radii)'

@@ -263,6 +263,54 @@ def on_network(path):
     return kind.startswith(("nfs", "cifs", "smb"))
 
 
+def restore_detail(key, plate):
+    """A key made from a smaller plate, at the plate's own size. key: h x w straight linear RGBA; plate: H x W linear
+    RGB. Scaling it up alone is soft. The matte follows the full plate's edges instead (a guided filter: in each small
+    window of the key it is fitted as a mix of the plate's colours, and the same mix of the full plate's pixels is the
+    full matte), and solid parts get back the plate detail that the smaller plate lost."""
+    import cv2
+    H, W = plate.shape[:2]
+    h, w = key.shape[:2]
+    plate = np.maximum(np.nan_to_num(plate.astype(np.float32)), 0.0)
+    small = cv2.resize(plate, (w, h), interpolation=cv2.INTER_AREA)
+
+    def up(a):
+        return cv2.resize(a, (W, H), interpolation=cv2.INTER_LINEAR)
+
+    def mean(a):
+        return cv2.blur(a, (5, 5), borderType=cv2.BORDER_REFLECT_101)
+
+    def guide(a):  # even steps from shadows to highlights
+        return np.sqrt(a / (1.0 + a))
+
+    alpha = key[..., 3]
+    g = guide(small)
+    mg, ma = mean(g), mean(alpha)
+    cov = np.empty((h, w, 3, 3), np.float32)
+    for i in range(3):
+        for j in range(i, 3):
+            cov[..., i, j] = cov[..., j, i] = mean(g[..., i] * g[..., j]) - mg[..., i] * mg[..., j]
+        cov[..., i, i] += 1e-4
+    rhs = np.dstack([mean(g[..., i] * alpha) - mg[..., i] * ma for i in range(3)])
+    a = np.linalg.solve(cov, rhs[..., None])[..., 0].astype(np.float32)
+    b = ma - (a * mg).sum(axis=2)
+    fine = (up(mean(a)) * guide(plate)).sum(axis=2) + up(mean(b))
+    # where the key is solid or empty all around, it stays exactly that
+    lo = up(cv2.erode(alpha, np.ones((3, 3), np.uint8)))
+    hi = up(cv2.dilate(alpha, np.ones((3, 3), np.uint8)))
+    fine = np.clip(np.minimum(np.maximum(fine, lo), hi), 0.0, 1.0)
+    solid = np.clip((lo - 0.9) * 10.0, 0.0, 1.0)[..., None]
+    out = np.empty((H, W, 4), np.float32)
+    out[..., :3] = up(key[..., :3]) + solid * (plate - up(small))
+    out[..., 3] = fine
+    return out
+
+
+def _clock(s):
+    s = int(round(s))
+    return f"{s // 60}:{s % 60:02d}"
+
+
 def work_folder(ctx, pixels):
     """Where CorridorKey's own files go: the plates as EXR, its features for the whole clip and its output, tens of
     GB that it writes and reads again and again. In the job's folder, unless that's on a network share (a render
@@ -279,6 +327,7 @@ def work_folder(ctx, pixels):
         os.makedirs(base, exist_ok=True)
         free = shutil.disk_usage(base).free
         if free < need:
+            ctx.slow_disk = f"its working files were on the network: {base} needs {need / 1e9:.0f} GB free, or set WELDER_ML_SCRATCH"
             ctx.log(f"working in the job's folder: {base} has {free / 1e9:.0f} GB free, and about {need / 1e9:.0f} GB are "
                     "needed (WELDER_ML_SCRATCH names another folder)")
             return inside
@@ -553,6 +602,8 @@ def run_core(ctx, p):
     work = work_folder(ctx, float(src.width) * src.height * max(1, len(src.frames)))
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work, exist_ok=True)
+    full = bool(p.get("restore_detail", False)) and work_size(src.width, src.height, int(p.get("max_size", 0) or 0)) != (src.width, src.height)
+    began = time.time()
     try:
         # Loading the model takes a minute or more, and so does writing the plates of a long clip: both at once
         loading = _Background(lambda: load_on(ctx, root, dev))
@@ -588,6 +639,7 @@ def run_core(ctx, p):
                 state["done"] = True
 
         import cv2
+        big = threading.Semaphore(2)  # (restore_detail holds a dozen full size pictures: not in every thread)
 
         def save(i, path):
             bgra = cv2.imread(path, cv2.IMREAD_UNCHANGED)
@@ -595,8 +647,12 @@ def run_core(ctx, p):
                 raise RuntimeError(f"couldn't read CorridorKey's output {os.path.basename(path)}")
             rgba = np.nan_to_num(bgra[..., [2, 1, 0, 3]].astype(np.float32))
             rgba[..., 3] = np.clip(rgba[..., 3], 0.0, 1.0)
+            if full:
+                with big:
+                    rgba = restore_detail(rgba, src.rgb(frames[i]))
             ctx.write_frame("rgba", frames[i], rgba, channels=["R", "G", "B", "A"], dtype=np.float16)
 
+        ready = time.time()
         t = threading.Thread(target=go, daemon=True)  # a cancel ends the process, and with it this thread
         t.start()
         # Its frames become Welder's as they come (it writes them in order: one is whole once the next is there)
@@ -616,6 +672,7 @@ def run_core(ctx, p):
         t.join()
         if state["error"] is not None:
             raise state["error"]
+        keyed = time.time()
         paths = _cutouts(out_dir)
         if len(paths) < n:
             raise RuntimeError(f"CorridorKey wrote {len(paths)} of {n} frames")
@@ -624,8 +681,14 @@ def run_core(ctx, p):
                 ctx.progress(0.9 + 0.1 * i / n, f"saving frame {frames[i]}")
                 pool.submit(save, i, paths[i])
         ctx.outputs["rgba"]["frames"].sort()
-        return ctx.result(message=f"keyed {n} frames" + (f" at {w}x{h}" if (w, h) != (src.width, src.height) else ""),
-                          model=MODEL_ID, width=w, height=h, straight=True,
+        # where the time went, for anyone wondering (#245)
+        end = time.time()
+        times = (f" in {_clock(end - began)} (plates and model {_clock(ready - began)}, keying {_clock(keyed - ready)}, "
+                 f"last frames {_clock(end - keyed)})")
+        size = f" at {w}x{h}" if (w, h) != (src.width, src.height) else ""
+        slow = getattr(ctx, "slow_disk", "")
+        return ctx.result(message=f"keyed {n} frames" + size + times + (f". Slower than it could be, {slow}" if slow else ""),
+                          model=MODEL_ID, width=src.width if full else w, height=src.height if full else h, straight=True,
                           window=[int(cfg.hann_chunk), int(cfg.hann_stride)], low_vram=bool(cfg.low_vram))
     finally:
         shutil.rmtree(work, ignore_errors=True)  # the plates as EXR: big, and done with

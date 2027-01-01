@@ -1013,6 +1013,7 @@ public:
         s.last = b;
         s.params = pick(params, {{"max_size", 0}, {"despill", 0.5}, {"hint_frames", "every frame"}, {"hint_channel", "alpha"},
                                  {"hint_quality", 0.95}, {"carry_hint", true}, {"window", 0}, {"low_vram", false}});
+        if (params.num("max_size", 0, 0) > 0 && params.flag("restore_detail", false)) s.params["restore_detail"] = true;
         s.params["fps"] = comp ? comp->fps : 24.0;
         s.models = {"corridorkey-2"};
         if (!input(0)) s.error = "connect the src input";

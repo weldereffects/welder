@@ -15477,6 +15477,9 @@ Connections:  {
         auto each = render(*c, "Each");
         CHECK_NEAR(px(each, 1, 1, "matte.Ball"), 0.5, 1e-6);
         CHECK_NEAR(px(each, 1, 1, "matte.Combined"), 0.8, 1e-6);
+        ChannelSet mattes;  // Combined first: what a menu of them starts with
+        std::copy_if(each->channels.begin(), each->channels.end(), std::back_inserter(mattes), [](auto& ch) { return ch.rfind("matte.", 0) == 0; });
+        CHECK(mattes == (ChannelSet{"matte.Combined", "matte.Ball", "matte.Cube"}));
         CHECK(crypto::viewLayers(im.channels) == (std::vector<std::string>{"V1", "V2"}));
         std::filesystem::remove(file);
     });
