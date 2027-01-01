@@ -1677,7 +1677,10 @@ void graphAutoAlign(App& app, UiState& ui) {
             Node* n = up.get();
             if (n->group != level || n->type == "Backdrop" || corners.count(n)) continue;
             if (auto it = unitOf.find(n); it != unitOf.end() && units[it->second].lead != n) continue;
-            if (!fb.holds(boxOf(n))) continue;
+            // (its body: an open Precomp's tabs may stick out of a backdrop it's on, and it was left behind, #245)
+            Box body;
+            body.add(pos(n), ImVec2(pos(n).x + size(n).x, pos(n).y + size(n).y));
+            if (!fb.holds(body)) continue;
             frames[f].on.push_back(n);
             if (auto it = unitOf.find(n); it != unitOf.end() && items[it->second].box < 0) items[it->second].box = (int)f;
         }
@@ -1901,8 +1904,11 @@ void graphAutoAlign(App& app, UiState& ui) {
                 auto it = unitOf.find(up.get());
                 if (it == unitOf.end() || units[it->second].lead == up.get()) strangers.push_back(boxOf(up.get()));
             }
-        // from the top one down, as long as nothing that wasn't on it ends up on it
-        std::sort(in.begin(), in.end(), [](const Box& a, const Box& b) { return a.a.y != b.a.y ? a.a.y < b.a.y : a.a.x < b.a.x; });
+        // from the first one on along the graph, as long as nothing that wasn't on it ends up on it
+        std::sort(in.begin(), in.end(), [&](const Box& a, const Box& b) {
+            const ImVec2 p = flowRight ? ImVec2(a.a.y, a.a.x) : a.a, q = flowRight ? ImVec2(b.a.y, b.a.x) : b.a;
+            return p.y != q.y ? p.y < q.y : p.x < q.x;
+        });
         Box best;
         size_t most = 0;
         for (size_t s = 0; s < std::min<size_t>(in.size(), 64); ++s) {
@@ -2319,8 +2325,9 @@ void graphBackdrop(App& app, UiState& ui) {
     ImVec2 lo(1e9f, 1e9f), hi(-1e9f, -1e9f);
     for (auto& s : app.selection)
         if (Node* n = app.node(s); n && n->group == ui.graph.level) {
-            lo = ImVec2(std::min(lo.x, pos(n).x), std::min(lo.y, pos(n).y));
-            hi = ImVec2(std::max(hi.x, pos(n).x + size(n).x), std::max(hi.y, pos(n).y + size(n).y));
+            const Box b = boxOf(n);  // (an open Precomp: with its tabs)
+            lo = ImVec2(std::min(lo.x, b.a.x), std::min(lo.y, b.a.y));
+            hi = ImVec2(std::max(hi.x, b.b.x), std::max(hi.y, b.b.y));
         }
     if (lo.x > hi.x) return;
     std::string level = ui.graph.level;

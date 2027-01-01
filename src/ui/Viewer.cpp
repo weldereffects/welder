@@ -1462,8 +1462,15 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     // panel is showing (Roto, Tracker, Transform, any node with handles) brings them back, and the
     // click goes on to the tool (it was a roto that "wouldn't draw", a handle that wasn't there).
     // A RotoPaint brush is the exception: Q hides the strokes and shapes, and painting goes on (#20).
-    const bool bareRoto = active && !v.overlays && rotoBrushActive(app, ui);
-    if (active && !v.overlays && !bareRoto && v.hovered && !pk.active && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+    Node* roto = active ? activeRoto(app) : nullptr;
+    const bool painting = roto && rotoBrushActive(app, ui);
+    if (roto && !cinema) {  // turned off or on while painting: how the brushes want them from now on
+        RotoState& r = ui.roto;
+        if (painting && r.wasPaint && v.overlays != r.wasOverlays) r.paintBare = !v.overlays;
+        r.wasPaint = painting, r.wasOverlays = v.overlays;
+    }
+    const bool bareRoto = !v.overlays && painting;
+    if (active && !v.overlays && !bareRoto && !(roto && ui.roto.overToolbar) && v.hovered && !pk.active && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
         !ImGui::GetIO().KeyAlt)
         if (Node* tn = activeToolNode(app)) {
             v.overlays = true;
@@ -1473,7 +1480,7 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     // (A drag of the wipe is the wipe's alone: its handle starts in the middle of the frame, where a node's
     // centre handle is too, and moving both re-rendered the node at every step, #235.)
     if (!active) {
-    } else if (v.overlays || bareRoto) {
+    } else if (v.overlays || bareRoto || (roto && !cinema)) {  // (off: a roto's tool buttons stay, #245)
         ViewXf xf{center, v.pan, v.zoom, vpar};
         ui.viewerImage = {res.image && v.tex && !v.texBounds.empty() ? v.tex : 0u, v.texBounds, v.texScale, dp};
         updatePaintSource(app, ui, v.reqRegion, v.reqScale);  // (a clone from bg / bg1 / another frame: its picture, #225)

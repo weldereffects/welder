@@ -1753,6 +1753,8 @@ int main(int argc, char** argv) {
                         std::string sl;
                         for (auto& [si, pi] : ui.roto.sel) sl += " " + std::to_string(si) + "." + std::to_string(pi);
                         std::printf("KEYS rotosel cur %d popup %d sel%s\n", ui.roto.curShape, (int)ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId), sl.c_str());
+                    } else if (what == "rotostate") {  // the roto tool picked and whether the overlays show
+                        std::printf("KEYS rotostate %s, overlays %s\n", rotoToolName(ui).c_str(), ui.viewer.overlays ? "on" : "off");
                     } else if (what == "rototool") {  // the active Roto's tool, by its toolbar name
                         Node* rn = app.node(ui.roto.node);
                         if (!rn || !rotoSetToolByName(app, ui, rn, arg)) std::printf("KEYS no roto tool %s\n", arg.c_str());

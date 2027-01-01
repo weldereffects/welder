@@ -2745,7 +2745,10 @@ std::vector<NodeDef> build() {
                          Div("memory"),
                          Tip(I("max_size", "max size", 0, 0, 8192),
                              "0: key at the plate's full size. Otherwise the frames are made this small (long side) first, "
-                             "for a quicker look; the result is scaled back up"),
+                             "which is much quicker (half the size: a quarter of the pixels); the result is scaled back up"),
+                         Tip(B("restore_detail", "full size detail", false),
+                             "With a max size: the matte follows the full size plate's edges, and solid parts get the plate's own "
+                             "detail back, instead of a soft scale up. Key again after changing it"),
                          Tip(I("window", "frames at once", 0, 0, 80),
                              "How many frames CorridorKey looks at together (more: steadier, more GPU memory). "
                              "0: the most that fit your GPU (24 GB: 48 at 1080p, 8 at 4K)"),

@@ -52,6 +52,14 @@ save("fed", [
     node("Pre", "Precomp", ["PM", "In"], 150, 230, {"label": "pre"}, w=220, h=240), node("Ext", "Constant", [], 430, 300, col),
     node("Ro", "Radial", [], 640, 400), node("After", "Grade", ["Pre", "Ro"], 330, 560), node("M", "Merge", ["After", "Side"], 200, 630),
     node("Side", "CheckerBoard", [], 560, 300), node("Out", "Grade", ["M"], 800, 760)])
+# the same with a backdrop that only just holds the Precomp's body: its tabs stick out
+tight = json.load(open(f"{work}/fed.weld"))
+tight["nodes"] = [n for n in tight["nodes"] if n["name"] not in ("Ro", "Side", "M", "Ext", "After")]
+by = {n["name"]: n for n in tight["nodes"]}
+by["Box"]["ui"].update(x=140, y=100, w=240, h=380)
+by["PM"]["inputs"] = ["PG", None]
+by["Out"]["inputs"] = ["Pre"]
+json.dump(tight, open(f"{work}/tight.weld", "w"))
 PY
 
 run() {  # <comp> <keys> <saved as>: a copy of the comp after the keys and Ctrl+S
@@ -69,6 +77,8 @@ run inside "sel=Box,Constant4,Checkerboard3,G1,M1,Bl,M2;gat=250,60;key=alt+shift
 run fed "gat=20,300;key=alt+shift+a" fed1
 run fed "leftright=1;gat=20,300;key=alt+shift+a" across
 run fed "leftright=1;gat=20,300;key=alt+shift+a;key=alt+shift+a" across2
+run tight "gat=20,300;key=alt+shift+a" tight1
+run tight "leftright=1;gat=20,300;key=alt+shift+a" tight2
 
 python3 - "$WORK" <<'PY'
 import json, sys
@@ -130,5 +140,9 @@ ok("and runs to the right", along == sorted(along) and len(set(along)) == 6)
 ok("A comes from above, a mask from below", pos(a, "Side")[1] < pos(a, "M")[1] and pos(a, "Ro")[1] > pos(a, "After")[1])
 ok("the backdrop holds them", all(inside(a, "Box", n) for n in ["In", "Pre", "After", "M", "Side", "Ro", "Ext"]) and not inside(a, "Box", "Out"))
 ok("and again changes nothing", load("across2") == a)
+for c, way in ((load("tight1"), "down"), (load("tight2"), "left to right")):
+    (x, y), (p, q), u, v = pos(c, "Box"), pos(c, "Pre"), c["Box"]["ui"], c["Pre"]["ui"]
+    ok(f"{way}: a backdrop keeps a Precomp whose tabs stick out of it",
+       x <= p and y <= q and p + v["w"] <= x + u["w"] and q + v["h"] <= y + u["h"] and inside(c, "Box", "In") and not inside(c, "Box", "Out"))
 sys.exit(fail)
 PY

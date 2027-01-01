@@ -474,7 +474,11 @@ int cmdRun(const Args& a) {
             if (const auto ck = mlnodes::corridorKeyFolderStatus(m); !ck.error.empty()) throw std::runtime_error("the key folder: " + ck.error);
         }
         // the job that belongs after this one (TrackMask: Refine edges), unless one was asked for by name
+        const std::string ran = slot;
         slot = a.slot.empty() ? m->followUp(slot) : "";
+        if (const auto s = m->slots(); slot.empty() && a.slot.empty() && ran == "main" && std::find(s.begin(), s.end(), "refine") != s.end())
+            line(name + " (" + m->slotLabel("refine") + "): skipped, the model its mask output needs isn't on this machine (ML folder " +
+                 ml::home() + ")");
     }
     std::printf("done in %.1fs\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     return 0;

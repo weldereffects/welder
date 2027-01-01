@@ -743,6 +743,10 @@ void setTool(App& app, UiState& ui, Node* n, Tool t) {
     r.drawPts.clear();
     r.tool = t;
     r.lastOf[groupOf(t)] = t;  // the group's button shows (and picks) it from now on
+    // the select and draw tools work on the overlays: picking one turns them back on. Painting needs none, and
+    // goes back to how it was (#245)
+    if (!paintTool(t)) ui.viewer.overlays = true;
+    else if (r.paintBare && n && paintNode(n)) ui.viewer.overlays = false;
 }
 
 // Selected points grouped by item.
@@ -1520,8 +1524,11 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
         r.drawing = false;
         r.drawPts.clear();
         r.strokePts.clear();
-        // one that already has shapes opens ready to adjust them; an empty one, ready to draw
-        if (!paintTool(r.tool)) r.tool = itemsOf(n).empty() ? Tool::Bezier : Tool::Select;
+    }
+    if (r.toolNode != n->name) {  // (not by r.node: the panel may have set that already)
+        r.toolNode = n->name;
+        // one that already has shapes or strokes opens ready to adjust them; an empty one, ready to draw or paint (#245)
+        r.tool = !itemsOf(n).empty() ? Tool::Select : paintNode(n) ? Tool::Brush : Tool::Bezier;
     }
     if (!toolAvailable(n, r.tool)) r.tool = Tool::Select;
     ImGuiIO& io = ImGui::GetIO();
@@ -1667,6 +1674,11 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
             label += b;
         }
         dl->AddText(ImVec2(p0.x + 50, p0.y + 8), IM_COL32(236, 140, 150, 230), label.c_str());
+    }
+    r.overToolbar = overToolbar;
+    if (r.bare && !paintTool(r.tool)) {  // the overlays are off: only the tool buttons stay (#245)
+        r.drag = Drag::None;
+        return;
     }
 
     // ---- onion skin: the selected shapes (or all, with none selected) a few frames back (red)
@@ -2930,6 +2942,10 @@ void drawRotoToolbar(App& app, UiState& ui) {
 
     if (toggle("autokey", r.autokey, "On: editing a shape sets a key at the current frame.\nOff: edits apply to the whole animation."))
         r.autokey = !r.autokey;
+    if (toggle(paintNode(n) ? "strokes" : "shapes", ui.viewer.overlays,
+               (std::string("Show the strokes and shapes, and the viewer's other overlays (") + keymap::label("viewer.overlays") +
+                ").\nOff: the picture alone. Painting still works; picking a select or draw tool turns them back on.").c_str()))
+        ui.viewer.overlays = !ui.viewer.overlays;
     gap();
     const bool drawTool = curveTool(r.tool) || boxTool(r.tool) || freehandTool(r.tool);
     const bool power = powerNode(n);
@@ -4905,6 +4921,8 @@ void drawRotoPanel(App& app, UiState& ui, Node* n) {
 }
 
 void drawRotoTab(App& app, UiState& ui, Node* n, int section) { rotoSection(app, ui, n, section, false); }
+
+std::string rotoToolName(const UiState& ui) { return toolName(ui.roto.tool); }
 
 bool rotoSetToolByName(App& app, UiState& ui, Node* n, const std::string& name) {
     for (int g = 0; g < 8; ++g)

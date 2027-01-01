@@ -265,6 +265,10 @@ struct RotoState {
     bool timelineSelOnly = false;  // the timeline marks only the selected shapes' keys  // frames ahead (-1: as many as back), every Nth frame
     bool featherLink = true;            // moving a point takes its feather point with it
     bool labelPoints = false, hideCurves = false, hidePoints = false, hideJack = false, hideJackOnMove = false;
+    std::string toolNode;       // whose panel the tool was last picked for: another one starts with its own (#245)
+    bool overToolbar = false;   // the mouse was on the viewer's tool buttons (last frame)
+    bool paintBare = false;     // the overlays were turned off while painting: every brush picked hides them, until they're back on
+    bool wasPaint = false, wasOverlays = true;  // (how paintBare knows)
     bool bare = false;  // set by the viewer: Q hid the overlays while a brush is picked - paint on, nothing else drawn (#20)
     std::set<std::pair<int, int>> fsel; // selected feather points (Select Feather Points)
     int flyGroup = -1;                  // toolbar: the group being pressed (held: its menu opens)
@@ -777,6 +781,7 @@ void drawTrackMaskHud(App& app, UiState& ui, ImVec2 p0, ImVec2 p1);
 ImVec2 trackMaskHudSpot(const std::string& name);
 void rotoExportPoints(App& app, UiState& ui, Node* n);
 // (UI tests) pick the Roto tool by its toolbar name ("Repair", "Brush"...); false if there's none.
+std::string rotoToolName(const UiState& ui);
 bool rotoSetToolByName(App& app, UiState& ui, Node* n, const std::string& name);
 void addReferenceLink(App& app, Node* link, bool stabilize);
 void drawFlowPaintViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1, const ViewXf& xf, bool hovered);
