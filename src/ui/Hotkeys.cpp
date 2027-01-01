@@ -174,6 +174,10 @@ const std::vector<Shortcut>& shortcuts() {
         {"Roto", "Shift+E", "pull the selected points' feather in", true, "roto.feather_in"},
         {"Roto", "Alt+S", "Power Roto: snap the selected points to edges in the picture", true, "roto.snap_edges"},
         {"Roto", "Shift+drag", "Power Roto reshape tools: the radius", true},
+        // ---- the Curve Editor and the Dope Sheet
+        {"Curve Editor", "Ctrl+C", "copy the selected keys (the Dope Sheet too)", true, "keys.copy"},
+        {"Curve Editor", "Ctrl+V", "paste the copied keys at the playhead", true, "keys.paste"},
+        {"Curve Editor", "Ctrl+Shift+V", "paste them relative: from the value each curve has there", true, "keys.paste_relative"},
         // ---- Tracker (over the viewer while a Tracker's properties are open; the PlanarTracker and AITracker too)
         {"Tracker", "Ctrl+Alt+click (or add track + click)", "add a track", true},
         {"Tracker", "drag a track", "move it: a keyframe here, and keyframe tracking to the keyframes either side", true},

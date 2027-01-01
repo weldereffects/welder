@@ -1725,6 +1725,8 @@ int main(int argc, char** argv) {
                         dragging = true;
                     } else if (what == "shapejson") {  // a Roto's items, whole
                         if (Node* rn = app.node(arg)) std::printf("KEYS shapejson %s\n", rn->params.data.value("shapes", json::array()).dump().c_str());
+                    } else if (what == "keysel") {  // the keys selected in the Curve Editor / the Dope Sheet
+                        std::printf("KEYS keysel %zu %zu\n", ui.curves.sel.size(), ui.dope.sel.size());
                     } else if (what == "drag" || what == "hold") {  // hold: a drag that isn't let go (mid-stroke screenshots)
                         std::sscanf(arg.c_str(), "%f,%f,%f,%f", &drag[0], &drag[1], &drag[2], &drag[3]);
                         tio.AddMousePosEvent(drag[0], drag[1]);

@@ -896,6 +896,9 @@ THE EDITOR
     horizontal / break / unify / delete, F frames, Delete deletes.
     Dope sheet: keys of every animated node; drag to move, drag the ends of
     a selection to scale it in time.
+    In both, Ctrl+C copies the selected keys and Ctrl+V pastes them at the
+    playhead. Ctrl+Shift+V pastes them relative: each curve's keys start from
+    the value it has there. Also in the right-click menus.
 
   PROJECT SETTINGS (S over the node graph, or Edit > Project Settings)
     frame range and lock range, fps (with presets), full size format (the classic
