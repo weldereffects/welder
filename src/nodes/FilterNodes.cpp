@@ -490,18 +490,30 @@ public:
 
 // The running min (grow = false) or max of `ch` of `src` over a square (or disc) of radius r
 // around each pixel of `target`; src must cover target padded by r. Row-major, target-sized.
-std::vector<float> extremeOf(const Image& src, int ch, const Box& target, int r, bool grow, bool disc) {
+// par: the picture's pixel aspect. The footprint is that much narrower in pixels, so it's square (or
+// round) on the picture as shown; part of a pixel at its sides counts by that part. src must then
+// cover ceil(r / par) across.
+std::vector<float> extremeOf(const Image& src, int ch, const Box& target, int r, bool grow, bool disc, double par = 1) {
     const int W = target.width(), H = target.height();
     std::vector<float> out((size_t)W * H);
     if (W <= 0 || H <= 0) return out;
-    const int LW = W + 2 * r, TH = H + 2 * r, sn = src.nch();
-    std::vector<float> line(LW), g, hb;
-    auto rowsAt = [&](int w) {  // every source row's running extreme at half-width w
+    const int rx = (int)std::ceil(r / par);
+    const int LW = W + 2 * rx, TH = H + 2 * r, sn = src.nch();
+    std::vector<float> line(LW), g, hb, wider(W);
+    auto rowsAt = [&](int half) {  // every source row's running extreme at half-width half / par
+        const double hw = half / par;
+        const int w = std::min(rx, (int)std::floor(hw + 1e-6));
+        const float part = hw - w > 1e-6 && w < rx ? (float)(hw - w) : 0.0f;
         std::vector<float> rows((size_t)TH * W);
         for (int j = 0; j < TH; ++j) {
-            const float* sp = src.px(target.x1 - r, target.y1 - r + j);
+            const float* sp = src.px(target.x1 - rx, target.y1 - r + j);
             for (int x = 0; x < LW; ++x, sp += sn) line[x] = sp[ch];
-            runningExtreme(line.data() + (r - w), &rows[(size_t)j * W], W, 1, w, grow, g, hb);
+            float* row = &rows[(size_t)j * W];
+            runningExtreme(line.data() + (rx - w), row, W, 1, w, grow, g, hb);
+            if (part > 0) {
+                runningExtreme(line.data() + (rx - w - 1), wider.data(), W, 1, w + 1, grow, g, hb);
+                for (int x = 0; x < W; ++x) row[x] = lerpf(row[x], wider[x], part);
+            }
         }
         return rows;
     };
@@ -533,7 +545,8 @@ std::vector<float> extremeOf(const Image& src, int ch, const Box& target, int r,
 }
 
 // Erode: shrinks (size > 0) or grows (size < 0) the chosen channels by a fractional number of
-// pixels, with a square or round footprint, then softens the result by `blur`.
+// pixels, with a square or round footprint, then softens the result by `blur`. Sizes are in pixels up
+// and down, and the same distance across on the picture as shown (#255).
 class ErodeNode : public Node {
 public:
     int maxInputs() const override { return 2; }
@@ -542,24 +555,28 @@ public:
     double softness(double f, double sc) const { return std::max(0.0, params.num("blur", f, 0) * sc); }
     int reach(double f, double sc) const { return (int)std::ceil(std::fabs(amount(f, sc))) + (int)std::ceil(softness(f, sc) * 1.5) + 1; }
     int identityInput(double f) override { return params.num("size", f, 1) == 0 && params.num("blur", f, 0) <= 0 ? 0 : -1; }
+    int reachAcross(Engine& e, double f) const {
+        const double par = pixelAspect(e, this, f), sc = e.scale();
+        return (int)std::ceil(std::ceil(std::fabs(amount(f, sc))) / par) + (int)std::ceil(softness(f, sc) / par * 1.5) + 1;
+    }
     Box dod(Engine& e, double f) override {
         Box b = e.dod(input(0), f);
-        return amount(f, e.scale()) < 0 || softness(f, e.scale()) > 0 ? b.pad(reach(f, e.scale()), reach(f, e.scale())) : b;
+        return amount(f, e.scale()) < 0 || softness(f, e.scale()) > 0 ? b.pad(reachAcross(e, f), reach(f, e.scale())) : b;
     }
     Box roi(Engine& e, int idx, const Box& req, double f) override {
         if (idx == 1) return req;
-        const int p = reach(f, e.scale());
-        return req.pad(p, p);
+        return req.pad(reachAcross(e, f), reach(f, e.scale()));
     }
     void render(RenderArgs& a, Image& out) override {
         const double sc = a.engine.scale(), s = amount(a.frame, sc), soft = softness(a.frame, sc);
+        const double par = pixelAspect(a.engine, this, a.frame);
         const bool grow = s < 0, disc = params.str("shape", "circle") == "circle";
         const double mag = std::fabs(s);
-        const int r0 = (int)std::floor(mag), r1 = r0 + 1;
+        const int r0 = (int)std::floor(mag), r1 = (int)std::ceil(mag);
         const double t = mag - r0;
-        const int bp = soft > 0 ? (int)std::ceil(soft * 1.5) + 1 : 0;
-        const Box R = a.region, RR = R.pad(bp, bp);
-        ImagePtr src = a.fetch(input(0), RR.pad(r1, r1));
+        const int bp = soft > 0 ? (int)std::ceil(soft * 1.5) + 1 : 0, bpx = soft > 0 ? (int)std::ceil(soft / par * 1.5) + 1 : 0;
+        const Box R = a.region, RR = R.pad(bpx, bp);
+        ImagePtr src = a.fetch(input(0), RR.pad((int)std::ceil(r1 / par), r1));
         out.copyFrom(*src);
         ChannelSet sel = parseChannels(params, "channels", "alpha", out.channels);
         // the eroded channels over RR, then (with blur) softened down to R
@@ -570,8 +587,8 @@ public:
             const int oc = out.ch(cn), sc2 = src->ch(cn);
             if (oc < 0 || sc2 < 0) continue;
             idx.push_back(oc);
-            std::vector<float> e0 = extremeOf(*src, sc2, RR, r0, grow, disc), e1;
-            if (t > 1e-6) e1 = extremeOf(*src, sc2, RR, r1, grow, disc);
+            std::vector<float> e0 = extremeOf(*src, sc2, RR, r0, grow, disc, par), e1;
+            if (t > 1e-6) e1 = extremeOf(*src, sc2, RR, r1, grow, disc, par);
             const int W = RR.width(), n = er.nch();
             for (int y = 0; y < RR.height(); ++y) {
                 float* o = er.row(RR.y1 + y);
@@ -584,7 +601,7 @@ public:
         }
         Image res(R, out.channels);
         res.copyFrom(er);
-        if (soft > 0 && !idx.empty()) blurSum(er, res, {BlurTerm{soft, soft, 1}}, idx);
+        if (soft > 0 && !idx.empty()) blurSum(er, res, {roundBlur(soft, par)}, idx);
         MaskMix mm = MaskMix::setup(a, this, 1);
         for (int y = R.y1; y < R.y2; ++y)
             for (int x = R.x1; x < R.x2; ++x) {

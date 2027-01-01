@@ -99,25 +99,31 @@ json analyse(int first, int last, const std::function<retime::Plane(int)>& lum, 
     const auto& tracks = ft.tracks();
     const double s = o.scale > 0 ? o.scale : 1.0;
     const double cx = o.fullW * 0.5, cy = o.fullH * 0.5;
+    const double par = o.aspect > 0 ? o.aspect : 1.0, tol = 1.5 / s * std::max(1.0, par);
     json motion = json::array();
+    auto add = [&](int f, const Sim& m) {
+        json r = {f, m.a, m.b, m.tx, m.ty};
+        if (par != 1) r.push_back(par);
+        motion.push_back(std::move(r));
+    };
     Sim acc;  // frame f relative to the first
-    motion.push_back({first, 1.0, 0.0, 0.0, 0.0});
+    add(first, acc);
     int weak = 0;
     for (int f = first + 1; f <= last; ++f) {
         std::vector<std::array<double, 4>> pq;
         for (const auto& t : tracks) {
             double x0, y0, x1, y1;
-            if (t.at(f - 1, x0, y0) && t.at(f, x1, y1))  // analysis pixels -> full-resolution, from the centre
-                pq.push_back({x0 / s - cx, y0 / s - cy, x1 / s - cx, y1 / s - cy});
+            if (t.at(f - 1, x0, y0) && t.at(f, x1, y1))  // analysis pixels -> full-resolution, from the centre, as shown
+                pq.push_back({(x0 / s - cx) * par, y0 / s - cy, (x1 / s - cx) * par, y1 / s - cy});
         }
         Sim step;
         int in = 0;
-        if (!fitSimilarity(pq, 1.5 / s, step, &in) || in < 6) {
+        if (!fitSimilarity(pq, tol, step, &in) || in < 6) {
             ++weak;
             step = {};  // nothing reliable: assume the camera held still for this step
         }
         acc = acc.then(step);
-        motion.push_back({f, acc.a, acc.b, acc.tx, acc.ty});
+        add(f, acc);
     }
     if (o.log)
         o.log(std::to_string(last - first + 1) + " frames, " + std::to_string(tracks.size()) + " features" +

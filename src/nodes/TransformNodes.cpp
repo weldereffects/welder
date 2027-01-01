@@ -570,15 +570,15 @@ public:
         const stabilize::Sim& c = pl->corr[i];
         const double sc = e.scale(), z = pl->zoom;
         Format fm = nodeFormat(e, this, input(0), f);
-        const double cx = fm.width * 0.5, cy = fm.height * 0.5;
-        // T(c) * Z * C * T(-c), with C's offsets at render scale
+        const double cx = fm.width * 0.5 * pl->par, cy = fm.height * 0.5;
+        // T(c) * Z * C * T(-c), with C's offsets at render scale, on the picture as shown
         M.m[0][0] = z * c.a;
         M.m[0][1] = -z * c.b;
         M.m[1][0] = z * c.b;
         M.m[1][1] = z * c.a;
         M.m[0][2] = z * (c.tx * sc - c.a * cx + c.b * cy) + cx;
         M.m[1][2] = z * (c.ty * sc - c.b * cx - c.a * cy) + cy;
-        return M;
+        return Mat3::asShown(M, pl->par);
     }
 
 private:
@@ -587,6 +587,7 @@ private:
         std::vector<int> frames;
         std::vector<stabilize::Sim> corr;  // per frame: the input point -> the stabilised point (full-res, centred)
         double zoom = 1;
+        double par = 1;  // the pixel aspect the motion was measured at
     };
     std::mutex m_;
     std::string planKey_;
@@ -615,6 +616,7 @@ private:
             if (!r.is_array() || r.size() < 5) continue;
             p->frames.push_back(r[0].get<int>());
             path.push_back({r[1].get<double>(), r[2].get<double>(), r[3].get<double>(), r[4].get<double>()});
+            if (const double par = r.size() > 5 ? r[5].get<double>() : 1; par > 0.01 && par < 100) p->par = par;
         }
         if (path.empty()) return nullptr;
         p->first = p->frames.front();
@@ -662,7 +664,7 @@ private:
         if (params.str("framing", "stabilize, crop, auto-scale") != "stabilize only") {
             const double maxZ = std::max(1.0, params.num("max_scale", 0, 1.5));
             double need = 1;
-            const double hw = W * 0.5, hh = H * 0.5;
+            const double hw = W * 0.5 * p->par, hh = H * 0.5;
             for (const auto& c : p->corr) {
                 stabilize::Sim inv = c.inverse();
                 auto covers = [&](double z) {
