@@ -296,6 +296,7 @@ public:
     bool askMatchProject = true;  // the setting: offer to match the project to a new script's first Read
     bool rightAnglePipes = false; // the setting: node graph pipes drawn with square corners
     bool altDragCuts = true;      // the setting: Alt+drag in the node graph cuts pipes (off: it pans)
+    bool graphLeftToRight = false;  // Preferences > Node Graph: the graph runs left to right (off: top to bottom)
     bool sidePorts = true;        // the setting: A and mask inputs on the side facing their source (B stays on top)
     bool dropSequences = true;    // the setting: a dropped image frame brings its whole sequence, a dropped folder its sequences (#185)
     bool newNodeOnA = false;      // the setting: a new Merge-type node takes the selected node on its A input (#174), else B

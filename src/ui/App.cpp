@@ -398,6 +398,7 @@ void App::loadSettings() {
             rightAnglePipes = j.value("graph_right_angle_pipes", rightAnglePipes);
             altDragCuts = j.value("graph_alt_drag_cuts", altDragCuts);
             sidePorts = j.value("graph_side_ports", sidePorts);
+            graphLeftToRight = j.value("graph_left_to_right", graphLeftToRight);
             graphSnapPx = std::clamp(j.value("graph_snap_px", graphSnapPx), 0.0f, 40.0f);
             newNodeOnA = j.value("new_node_on_a", newNodeOnA);
             wireSuggestFit = j.value("wire_suggest_fit", wireSuggestFit);
@@ -490,6 +491,7 @@ void App::saveSettings() {
     j["graph_right_angle_pipes"] = rightAnglePipes;
     j["graph_alt_drag_cuts"] = altDragCuts;
     j["graph_side_ports"] = sidePorts;
+    j["graph_left_to_right"] = graphLeftToRight;
     j["graph_snap_px"] = graphSnapPx;
     j["new_node_on_a"] = newNodeOnA;
     j["wire_suggest_fit"] = wireSuggestFit;
@@ -3446,6 +3448,7 @@ void App::batchLoop(RenderRequest r) {
                 std::lock_guard<std::mutex> l(batchM_);
                 ++batchStatus_.done;
             }
+            eng.cache().frameDone();
         }
         ok = !batchCancel_;
     } catch (const RenderCancelled&) {

@@ -62,17 +62,24 @@ public:
     size_t bytes();
     // Give back about `want` bytes, the least valuable tiles first (memory::check); returns what went.
     size_t trim(size_t want);
+    // A render going through frames calls this after each: tiles that neither this frame nor the one before
+    // used go, the least valuable first, until at most `keep` bytes are left (0: a quarter of the budget, up to
+    // 2 GB, so a loop's frames can still be there). Without it a long render fills the whole budget with frames
+    // it never looks at again. Returns the bytes freed.
+    size_t frameDone(size_t keep = 0);
 
 private:
     void putLocked(const Key& k, ImagePtr img, double costMs);
     struct Entry {
         ImagePtr img;
         double cost = 0;
+        unsigned used = 0;  // the frame (frames_) that made it or last asked for it
         std::multimap<double, Key>::iterator pos;
     };
     double priority(const Entry& e) const;
     std::mutex m_;
     double L_ = 0;
+    unsigned frames_ = 0;
     std::multimap<double, Key> order_;  // lowest priority first
     std::unordered_map<Key, Entry, KeyHash> map_;
     CacheStats stats_;

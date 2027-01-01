@@ -178,6 +178,10 @@ struct JobStatus {
 };
 std::string jobsDir();  // <cache folder>/ml-jobs
 std::string jobDir(const std::string& key);
+// Another cache folder that results may be in: one that `welder run --cache-dir` wrote to on a render farm, as
+// the comp remembers it (params "ml": {slot: {"cache"}}). A finished result not in this machine's own cache
+// folder is looked for there; jobs are never written there.
+void addResultFolder(const std::string& cacheRoot);
 JobStatus jobStatus(const std::string& key);
 // The finished job's result.json (cached; null if not done).
 std::shared_ptr<const json> jobResult(const std::string& key);

@@ -51,6 +51,7 @@ struct TrackJob {
     double seed = 1, first = 1, last = 1;  // the frame range is [first, last]
     int direction = 1;         // 1 forward, -1 backward, 0 both ways
     double W = 1920, H = 1080; // the format (full resolution)
+    double par = 1;            // its pixel aspect: Track Scale measures on the picture as shown
     bool pauseWhenHidden = false;
     double hiddenBelow = 0.5;  // visibility under this counts as hidden
     std::string modelPath;

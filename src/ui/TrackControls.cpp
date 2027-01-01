@@ -41,12 +41,12 @@ void next(const char* label) {
 }
 
 // An AITracker's own MatchMove / Stabilize as a Transform's values, about its first point.
-track::Solve aiSolve(json params, bool stabilize, double ref, double f) {
+track::Solve aiSolve(json params, bool stabilize, double ref, double f, double par) {
     track::Solve s;
     params["output"] = stabilize ? "Stabilize" : "MatchMove";
     params["reference_frame"] = ref;
     double m[9];
-    if (!aitrack::outputMatrix(params, f, m, ref)) return s;
+    if (!aitrack::outputMatrix(params, f, m, ref, par)) return s;
     for (auto& p : aitrack::pointsOf(params)) {
         const aitrack::PointSample r = aitrack::sampleAt(p, ref);
         if (!r.ok || !p.value("enabled", true)) continue;
@@ -54,8 +54,9 @@ track::Solve aiSolve(json params, bool stabilize, double ref, double f) {
         s.cx = r.x, s.cy = r.y;
         s.tx = m[0] * r.x + m[1] * r.y + m[2] - r.x;
         s.ty = m[3] * r.x + m[4] * r.y + m[5] - r.y;
-        s.rotate = std::atan2(m[3], m[0]) * 180.0 / M_PI;
-        s.scale = std::hypot(m[0], m[3]);
+        s.rotate = std::atan2(m[3] / par, m[0]) * 180.0 / M_PI;
+        s.scale = std::hypot(m[0], m[3] / par);
+        s.par = par;
         break;
     }
     return s;
@@ -285,7 +286,8 @@ void exportRows(App& app, Node* n, const json& tracks, const std::set<int>& sel,
                                  : choice.find("add") != std::string::npos     ? "add jitter"
                                                                                : "match-move";
         const bool ai = n->type == aitrack::kType;
-        const json moving = ai ? aitrack::motionTracks(n->params.data) : tracks;
+        const double par = nodeAspectUI(app, n, ref);
+        const json moving = ai ? aitrack::motionTracks(n->params.data, par) : tracks;
         json p = n->params.data;
         p["tracks"] = moving;
         p["transform"] = mode;
@@ -300,8 +302,8 @@ void exportRows(App& app, Node* n, const json& tracks, const std::set<int>& sel,
         int got = 0;
         for (double f : frames) {
             track::Solve sh;
-            if (ai && (mode == "stabilize" || mode == "match-move")) sh = aiSolve(n->params.data, mode == "stabilize", ref, f);
-            else track::trackerTransform(p, f, &sh);
+            if (ai && (mode == "stabilize" || mode == "match-move")) sh = aiSolve(n->params.data, mode == "stabilize", ref, f, par);
+            else track::trackerTransform(p, f, &sh, par);
             if (!sh.ok) continue;
             if (got) sh.rotate += 360 * std::round((turned - sh.rotate) / 360);  // on past 180 degrees, not back round
             turned = sh.rotate;
@@ -312,7 +314,7 @@ void exportRows(App& app, Node* n, const json& tracks, const std::set<int>& sel,
             // about the first frame's pivot
             const double dxp = cx - sh.cx, dyp = cy - sh.cy;
             const double r = sh.rotate * M_PI / 180.0, c = std::cos(r) * sh.scale, s = std::sin(r) * sh.scale;
-            const double ax = sh.cx + sh.tx + c * dxp - s * dyp - cx, ay = sh.cy + sh.ty + s * dxp + c * dyp - cy;
+            const double ax = sh.cx + sh.tx + c * dxp - s * dyp / par - cx, ay = sh.cy + sh.ty + s * par * dxp + c * dyp - cy;
             tx["keys"].push_back({f, std::round(ax * 1000) / 1000});
             ty["keys"].push_back({f, std::round(ay * 1000) / 1000});
             rot["keys"].push_back({f, std::round(sh.rotate * 10000) / 10000});
@@ -364,11 +366,12 @@ void exportRows(App& app, Node* n, const json& tracks, const std::set<int>& sel,
         from[k] = *p;
         params["from" + std::to_string(k + 1)] = {p->first, p->second};
     }
+    const double par = nodeAspectUI(app, n, fromFrame);
     std::array<json, 8> curves;
     for (auto& cv : curves) cv = {{"keys", json::array()}, {"interp", "linear"}};
     int lost = 0;
     for (double f : track::trackedFrames(tracks)) {
-        track::Fit fit = track::pinSolve(tracks, fromFrame, f, &pins);
+        track::Fit fit = track::pinSolve(tracks, fromFrame, f, &pins, 0, par);
         if (!fit.ok) continue;
         if (fit.model < 4) ++lost;
         for (int k = 0; k < 4; ++k) {

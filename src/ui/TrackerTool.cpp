@@ -311,16 +311,41 @@ Node* activeTracker(App& app) {
     return n && n->type == "Tracker" ? n : nullptr;
 }
 
-std::vector<std::pair<double, json>> trackerMatchMove(Node* tn, double ref) {
+std::vector<std::pair<double, json>> trackerMatchMove(Node* tn, double ref, double par) {
     std::vector<std::pair<double, json>> r;
     if (!tn) return r;
     const json& tracks = tracksOf(tn);
     for (double f : track::trackedFrames(tracks)) {
-        track::Solve s = track::solve(tracks, ref, f);
+        track::Solve s = track::solve(tracks, ref, f, false, par);
         if (!s.ok) continue;
-        r.push_back({f, {{"translate", {s.tx, s.ty}}, {"rotate", s.rotate}, {"scale", s.scale}, {"center", {s.cx, s.cy}}}});
+        const track::H9 H = track::H9::of(s.matrix());
+        r.push_back({f, {{"translate", {s.tx, s.ty}}, {"rotate", s.rotate}, {"scale", s.scale}, {"center", {s.cx, s.cy}}, {"matrix", H.m}}});
     }
     return r;
+}
+
+void followMotion(json& item, const std::vector<std::pair<double, json>>& motion, double par) {
+    if (motion.empty()) return;
+    const json none = {{"keys", json::array()}, {"interp", "linear"}};
+    const json& center = motion.front().second["center"];
+    if (par != 1) {
+        json m = json::array();
+        for (int k = 0; k < 9; ++k) {
+            m.push_back(none);
+            for (auto& [f, v] : motion) m[k]["keys"].push_back({f, v["matrix"][k]});
+        }
+        item["matrix"] = m;
+        item["transform"] = {{"center", center}};
+        return;
+    }
+    json tx = none, ty = none, rot = none, sc = none;
+    for (auto& [f, v] : motion) {
+        tx["keys"].push_back({f, v["translate"][0]});
+        ty["keys"].push_back({f, v["translate"][1]});
+        rot["keys"].push_back({f, v["rotate"]});
+        sc["keys"].push_back({f, v["scale"]});
+    }
+    item["transform"] = {{"translate", {tx, ty}}, {"rotate", rot}, {"scale", {sc, sc}}, {"center", center}};
 }
 
 // =================================================================== toolbar
@@ -567,7 +592,8 @@ void drawTrackerViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 
     if (track::isPinMode(n->params.str("transform", "none"))) {
         const auto pins = track::pinTracks(tracks);
         const double ref = track::referenceFrame(n->params.data, frame);
-        track::Fit fit = track::pinSolve(tracks, ref, frame);
+        const double par = nodeAspectUI(app, n, frame);
+        track::Fit fit = track::pinSolve(tracks, ref, frame, nullptr, 0, par);
         std::vector<ImVec2> quad;
         for (int i : pins) {
             if (auto p = track::trackedAt(tracks[i], frame)) {
@@ -583,7 +609,7 @@ void drawTrackerViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 
                     if (std::fabs(k.frame - frame) < std::fabs(best - frame)) best = k.frame;
                 if (best < 1e29) {
                     r = track::trackedAt(tracks[i], best);
-                    use = track::pinSolve(tracks, best, frame);
+                    use = track::pinSolve(tracks, best, frame, nullptr, 0, par);
                 }
             }
             if (!use.ok || !r) {

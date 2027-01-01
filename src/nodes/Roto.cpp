@@ -1057,6 +1057,7 @@ Brush brushOf(const json& s) {
     b.size = s.value("size", 25.0);
     b.hardness = s.value("hardness", 0.2);
     b.spacing = s.value("spacing", 0.1);
+    if (const double a = s.value("aspect", 1.0); a > 0.01 && a < 100) b.aspect = a;
     if (s.contains("write_on") && s["write_on"].is_array() && s["write_on"].size() == 2) {
         b.writeOn = std::clamp(s["write_on"][0].get<double>(), 0.0, 1.0);
         b.writeOff = std::clamp(s["write_on"][1].get<double>(), b.writeOn, 1.0);
@@ -1075,13 +1076,13 @@ std::vector<StrokePt> strokeDabs(const std::vector<StrokePt>& pts, double scale,
     if (pts.empty()) return d;
     const double step = std::max(0.5, b.spacing * b.size * scale);
     double total = 0;
-    for (size_t i = 1; i < pts.size(); ++i) total += std::hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y) * scale;
+    for (size_t i = 1; i < pts.size(); ++i) total += std::hypot((pts[i].x - pts[i - 1].x) * b.aspect, pts[i].y - pts[i - 1].y) * scale;
     const double from = b.writeOn * total, to = b.writeOff * total;
     if (from <= 0) d.push_back({pts[0].x * scale, pts[0].y * scale, pts[0].pressure});
     double walked = 0, next = from <= 0 ? step : from;
     for (size_t i = 1; i < pts.size(); ++i) {
         const double ax = pts[i - 1].x * scale, ay = pts[i - 1].y * scale, bx = pts[i].x * scale, by = pts[i].y * scale;
-        const double len = std::hypot(bx - ax, by - ay);
+        const double len = std::hypot((bx - ax) * b.aspect, by - ay);
         while (next <= walked + len && next <= to + 1e-9) {
             const double t = len > 0 ? (next - walked) / len : 0;
             d.push_back({ax + (bx - ax) * t, ay + (by - ay) * t, pts[i - 1].pressure + (pts[i].pressure - pts[i - 1].pressure) * t});
@@ -1100,15 +1101,15 @@ void rasterizeStroke(const std::vector<StrokePt>& pts, double scale, const Brush
     const double rad0 = std::max(0.5, b.size * scale / 2);
     for (const StrokePt& p : strokeDabs(pts, scale, b)) {
         const double pr = std::clamp(p.pressure, 0.05, 2.0);
-        const double rad = rad0 * (b.pSize ? pr : 1.0);
-        if (p.x + rad < r.x1 || p.x - rad > r.x2 || p.y + rad < r.y1 || p.y - rad > r.y2) continue;  // (far from this region)
+        const double rad = rad0 * (b.pSize ? pr : 1.0), rx = rad / b.aspect;
+        if (p.x + rx < r.x1 || p.x - rx > r.x2 || p.y + rad < r.y1 || p.y - rad > r.y2) continue;  // (far from this region)
         const double hard = std::clamp(b.hardness * (b.pHardness ? std::min(pr, 1.0) : 1.0), 0.0, 0.999);
         const double op = b.pOpacity ? std::min(pr, 1.0) : 1.0;
-        const int x1 = std::max(r.x1, (int)std::floor(p.x - rad)), x2 = std::min(r.x2, (int)std::ceil(p.x + rad) + 1);
+        const int x1 = std::max(r.x1, (int)std::floor(p.x - rx)), x2 = std::min(r.x2, (int)std::ceil(p.x + rx) + 1);
         const int y1 = std::max(r.y1, (int)std::floor(p.y - rad)), y2 = std::min(r.y2, (int)std::ceil(p.y + rad) + 1);
         for (int y = y1; y < y2; ++y)
             for (int x = x1; x < x2; ++x) {
-                const double dd = std::hypot(x + 0.5 - p.x, y + 0.5 - p.y) / rad;
+                const double dd = std::hypot((x + 0.5 - p.x) * b.aspect, y + 0.5 - p.y) / rad;
                 if (dd >= 1) continue;
                 const float a = (float)((dd <= hard ? 1.0 : smooth01((1 - dd) / (1 - hard), 1.0)) * op);
                 float& o = cov[(size_t)(y - r.y1) * W + (x - r.x1)];
@@ -1746,14 +1747,15 @@ private:
             const std::string tool = it.value("tool", std::string("paint"));
             double reach = it.value("size", 25.0) * 0.5 * 2.0 + 2;  // (pressure can double a dab)
             if (tool == "smear") reach += it.value("size", 25.0);
-            if (tool == "blur" || tool == "sharpen" || tool == "smear") pad = std::max(pad, it.value("size", 25.0) * 0.5 + 2);
+            const double asp = roto::brushOf(it).aspect, reachX = reach / asp;
+            if (tool == "blur" || tool == "sharpen" || tool == "smear") pad = std::max(pad, it.value("size", 25.0) * 0.5 / std::min(1.0, asp) + 2);
             // the others read the picture past the tile they draw on, so everything under them counts there too
             const bool local = (tool == "paint" || tool == "eraser" || tool == "dodge" || tool == "burn") && it.value("grain", 0.0) <= 0;
             if (!local) fl->own[i] = hashCombine(own, fl->under[i]);
             double x1 = 1e30, y1 = 1e30, x2 = -1e30, y2 = -1e30;
             for (auto& q : d->pts) x1 = std::min(x1, q.x), y1 = std::min(y1, q.y), x2 = std::max(x2, q.x), y2 = std::max(y2, q.y);
             if (x1 <= x2)
-                d->box = Box((int)std::floor((x1 - reach) * sc), (int)std::floor((y1 - reach) * sc), (int)std::ceil((x2 + reach) * sc) + 1,
+                d->box = Box((int)std::floor((x1 - reachX) * sc), (int)std::floor((y1 - reach) * sc), (int)std::ceil((x2 + reachX) * sc) + 1,
                              (int)std::ceil((y2 + reach) * sc) + 1);
             fl->strokes[i] = std::move(d);
         }
@@ -2021,12 +2023,12 @@ private:
         for (size_t j = 1; j < dabs.size(); ++j) {
             const auto& p = dabs[j];
             const double dx = p.x - dabs[j - 1].x, dy = p.y - dabs[j - 1].y;
-            const double rad = rad0 * (brush.pSize ? std::clamp(p.pressure, 0.05, 2.0) : 1.0);
-            const int x1 = std::max(R.x1, (int)std::floor(p.x - rad)), x2 = std::min(R.x2, (int)std::ceil(p.x + rad) + 1);
+            const double rad = rad0 * (brush.pSize ? std::clamp(p.pressure, 0.05, 2.0) : 1.0), rx = rad / brush.aspect;
+            const int x1 = std::max(R.x1, (int)std::floor(p.x - rx)), x2 = std::min(R.x2, (int)std::ceil(p.x + rx) + 1);
             const int y1 = std::max(R.y1, (int)std::floor(p.y - rad)), y2 = std::min(R.y2, (int)std::ceil(p.y + rad) + 1);
             for (int y = y1; y < y2; ++y)
                 for (int x = x1; x < x2; ++x) {
-                    const double dd = std::hypot(x + 0.5 - p.x, y + 0.5 - p.y) / rad;
+                    const double dd = std::hypot((x + 0.5 - p.x) * brush.aspect, y + 0.5 - p.y) / rad;
                     if (dd >= 1) continue;
                     const float w = (float)((dd <= hard ? 1.0 : roto::smoothFalloff((1 - dd) / (1 - hard))) * opacity * std::clamp(effect, 0.0, 1.0));
                     float* px = img.px(x, y);
@@ -2103,12 +2105,12 @@ private:
             for (size_t j = 1; j < dabs.size(); ++j) {
                 const auto& p = dabs[j];
                 const double dx = p.x - dabs[j - 1].x, dy = p.y - dabs[j - 1].y;
-                const double rad = rad0 * (brush.pSize ? std::clamp(p.pressure, 0.05, 2.0) : 1.0);
-                const int x1 = std::max(R.x1, (int)std::floor(p.x - rad)), x2 = std::min(R.x2, (int)std::ceil(p.x + rad) + 1);
+                const double rad = rad0 * (brush.pSize ? std::clamp(p.pressure, 0.05, 2.0) : 1.0), rx = rad / brush.aspect;
+                const int x1 = std::max(R.x1, (int)std::floor(p.x - rx)), x2 = std::min(R.x2, (int)std::ceil(p.x + rx) + 1);
                 const int y1 = std::max(R.y1, (int)std::floor(p.y - rad)), y2 = std::min(R.y2, (int)std::ceil(p.y + rad) + 1);
                 for (int y = y1; y < y2; ++y)
                     for (int x = x1; x < x2; ++x) {
-                        const double dd = std::hypot(x + 0.5 - p.x, y + 0.5 - p.y) / rad;
+                        const double dd = std::hypot((x + 0.5 - p.x) * brush.aspect, y + 0.5 - p.y) / rad;
                         if (dd >= 1) continue;
                         const float w = (float)((dd <= hard ? 1.0 : roto::smoothFalloff((1 - dd) / (1 - hard))) * opacity * std::clamp(effect, 0.0, 1.0));
                         float* px = img.row(y) + (size_t)(x - a.region.x1) * nch;

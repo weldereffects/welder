@@ -48,7 +48,9 @@ inline int maskedFlags(const std::string& type) {
         put(M | C | E, {"Despill", "PlateExtend"});
         put(C | K | E, {"EdgeKey", "ScreenKeyer", "ChromaKeyer", "Keyer", "HueKeyer", "Difference", "MatteRefine"});  // (garbage and core are their masks)
         put(C | E, {"ScreenClean"});
-        put(C | A, {"GridWarp", "SplineWarp", "TransformMasked"});
+        put(C | A, {"GridWarp", "SplineWarp", "TransformMasked", "Transform", "Position", "Reformat", "MatchSize", "Crop", "FourPoint",
+                    "CardTransform", "Plane3D", "SphericalTransform", "SmartUpscale", "MotionBlur2D", "WarpStabilize",
+                    "ReferenceLink"});
         put(M | C | X, {"OCIOCDLTransform", "OCIOColorSpace", "OCIODisplay", "OCIOFileTransform", "OCIOLogConvert",
                         "OCIOLookTransform", "Noise", "ChromaWarp", "Distort", "DistortRGB", "EdgeDetect", "Emboss", "Glass",
                         "DepthMix"});
@@ -102,7 +104,8 @@ class Masked : public T {
 public:
     explicit Masked(const std::string& type) : flags_(maskedFlags(type)) {}
 
-    typename T::LayerDrop layerDrop() const override { return T::LayerDrop::No; }  // (it puts the input's channels back itself)
+    // (with something chosen it puts the input's channels back itself)
+    typename T::LayerDrop layerDrop() const override { return configured() ? T::LayerDrop::No : T::layerDrop(); }
     int maxInputs() const override { return T::maxInputs() + (hasMask() ? 1 : 0); }
     std::string inputLabel(int i) const override { return isMask(i) ? "mask" : T::inputLabel(i); }
     double inputTime(int i, double f) override { return isMask(i) ? f : T::inputTime(i, f); }
@@ -173,7 +176,7 @@ private:
     // T's picture of one layer ("": the main one) into out's channels `sel`. `first`: the rest of out comes from src.
     void part(RenderArgs& a, Image& out, const Image* src, const std::string& layer, const ChannelSet& sel, const MaskMix& mm, bool first) {
         const std::shared_ptr<LayerView> lv = layer.empty() ? nullptr : view(layer, out.channels, a);
-        if (!first && this->type == "MatteRefine" && !lv->hasAlpha()) return;  // (no matte there to refine)
+        if (!first && static_cast<const Node&>(*this).type == "MatteRefine" && !lv->hasAlpha()) return;  // (no matte there to refine)
         Image made;
         made.bounds = a.region.intersect(T::dod(a.engine, a.frame));
         made.channels = T::channels(a.engine, a.frame);

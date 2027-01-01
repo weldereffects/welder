@@ -152,17 +152,36 @@ class RunCommand(unittest.TestCase):
         code, out = self.run_(cmd=[WELDER, "render", "--no-gpu", self.comp, "-f", "1-3"], **env)
         self.assertEqual(code, 0, out)
         self.assertTrue(os.path.exists(os.path.join(self.d, "out.0003.exr")))
-        # and says so when its cache folder is another one; --cache-dir wins over the variable
+        # a machine with another cache folder of its own looks where the comp says the result is
         env["WELDER_CACHE_DIR"] = os.path.join(self.d, "machine2")
+        self.assertEqual(ml["cache"], os.path.join(self.d, "cache"))
+        code, out = self.run_(cmd=[WELDER, "render", "--no-gpu", self.comp, "-f", "1"], **env)
+        self.assertEqual(code, 0, out)
+        # and says so when it isn't there either; --cache-dir wins over the variable
+        os.rename(os.path.join(self.d, "cache"), os.path.join(self.d, "moved"))
         code, out = self.run_(cmd=[WELDER, "render", "--no-gpu", self.comp, "-f", "1"], **env)
         self.assertNotEqual(code, 0, out)
-        code, out = self.run_(cmd=[WELDER, "render", "--no-gpu", self.comp, "-f", "1", "--cache-dir", os.path.join(self.d, "cache")], **env)
+        code, out = self.run_(cmd=[WELDER, "render", "--no-gpu", self.comp, "-f", "1", "--cache-dir", os.path.join(self.d, "moved")], **env)
         self.assertEqual(code, 0, out)
+        os.rename(os.path.join(self.d, "moved"), os.path.join(self.d, "cache"))
         # again: the finished result is used
         code, out = self.run_("Key1")
         self.assertEqual(code, 0, out)
         self.assertIn("already", out)
         self.assertEqual(len(self.runs()), 1)
+
+    def test_folders_from_preferences(self):
+        cfg = os.path.join(self.d, "Welder" if os.name == "nt" else ".config/welder")
+        os.makedirs(cfg)
+        picked = os.path.join(self.d, "picked cache")
+        with open(os.path.join(cfg, "settings.json"), "w") as f:
+            json.dump({"cache_dir": picked, "ml_home": os.path.join(self.d, "home")}, f)
+        env = {k: v for k, v in self.env.items() if k not in ("WELDER_CACHE_DIR", "WELDER_ML_HOME")}
+        env.update(APPDATA=self.d)
+        p = subprocess.run(self.args("Key1"), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=120)
+        self.assertEqual(p.returncode, 0, p.stdout)
+        self.assertIn("cache folder: " + picked, p.stdout)
+        self.assertEqual(len(os.listdir(os.path.join(picked, "ml-jobs"))), 1)
 
     def test_no_save(self):
         before = self.read()

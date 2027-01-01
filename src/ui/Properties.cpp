@@ -1961,10 +1961,15 @@ void knobBody(Ctx& c, const KnobDef& k) {
             if (cur.empty() && !opts.empty()) cur = opts.front();  // (what it uses)
             if (!cur.empty() && std::find(opts.begin(), opts.end(), cur) == opts.end()) opts.push_back(cur);
         }
+        if (c.node->type == "Cryptomatte" && k.name == "view_layer") {
+            if (Node* in = c.node->input(0))
+                for (auto& v : crypto::viewLayers(c.app.channelsOf(in->name))) opts.push_back(v);
+            if (!cur.empty() && std::find(opts.begin(), opts.end(), cur) == opts.end()) opts.push_back(cur);
+        }
         if (c.node->type == "Cryptomatte" && (k.name == "layer" || k.name == "pick_by")) {
             // the layers the input has, under whatever name its renderer gave them (Redshift: cryptoMesh, #120)
             if (Node* in = c.node->input(0))
-                for (auto& l : crypto::layerNames(c.app.channelsOf(in->name))) {
+                for (auto& l : crypto::layerNames(c.app.channelsOf(in->name), c.node->params.str("view_layer", "any"))) {
                     auto norm = [](std::string x) {  // crypto_object reads as cryptoobject
                         for (auto& ch : x) ch = (char)std::tolower((unsigned char)ch);
                         x.erase(std::remove(x.begin(), x.end(), '_'), x.end());
@@ -3000,7 +3005,7 @@ void infoKnob(Ctx& c, const KnobDef& k) {
         if (track::isPinMode(tp.value("transform", std::string("none")))) {  // the corner pin: what it solved from
             const json& tr = tp.contains("tracks") ? tp["tracks"] : json::array();
             const auto pins = track::pinTracks(tr);
-            track::Fit fit = track::pinSolve(tr, track::referenceFrame(tp, c.app.frame), c.app.frame);
+            track::Fit fit = track::pinSolve(tr, track::referenceFrame(tp, c.app.frame), c.app.frame, nullptr, 0, nodeAspectUI(c.app, c.node, c.app.frame));
             ImGui::AlignTextToFramePadding();
             ImGui::TextDisabled("corner pin");
             ImGui::SameLine(kit::labelWidth());
@@ -3016,7 +3021,7 @@ void infoKnob(Ctx& c, const KnobDef& k) {
             return;
         }
         track::Solve sh;
-        track::trackerTransform(c.node->params.data, c.app.frame, &sh);
+        track::trackerTransform(c.node->params.data, c.app.frame, &sh, nodeAspectUI(c.app, c.node, c.app.frame));
         auto ro = [&](const char* label, const char* fmt, std::initializer_list<double> vals) {
             ImGui::AlignTextToFramePadding();
             ImGui::TextDisabled("%s", label);
@@ -3782,6 +3787,7 @@ void drawKnobs(Ctx& c, const NodeDef& def, const std::string& tab) {
     int n = 0;
     for (auto& k : def.knobs) {
         if (k.tab != tab || !whenOk(c.node, def, k)) continue;
+        if (def.type == "GridWarp" && k.type == Knob::Json) continue;  // the points as raw numbers: edited in the viewer (#245)
         if (!started && k.type != Knob::Divider && !kit::inCard()) {  // the knobs before the first section: a card of their own
             card = true;
             open = kit::beginCard("##cardlead", "");
@@ -4239,6 +4245,7 @@ static void nodePanelBody(App& app, UiState& ui, Node* n, bool* keepOpen) {
         if (shown.count(key)) continue;
         if (n->type == "Scene3D" && (key == "cards" || key == "points" || key.rfind("import_", 0) == 0 || key.find('/') != std::string::npos))
             continue;  // its cards and the imported data: the scene panel
+        if (n->type == "GridWarp") continue;  // its grids: the viewer's points and handles (#245)
         KnobDef k{key, key, Knob::Json, val, 0, 1, {}, ""};
         knob(c, k);
     }

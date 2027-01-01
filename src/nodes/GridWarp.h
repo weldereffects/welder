@@ -3,7 +3,8 @@
 // Params: "source" and "destination" are lists of points [[x, y], ...], row by row from the bottom left,
 // in full-resolution pixels (none: a regular grid over the format). Any coordinate can be animated.
 // "source_tangents" / "destination_tangents", in step with them: null (automatic: smooth through the
-// neighbours) or [ux, uy, vx, vy], the surface's slope along the row and up the column per grid step.
+// neighbours) or [ux, uy, vx, vy], the surface's slope along the row and up the column per grid step. A
+// broken point has four more, [..., u2x, u2y, v2x, v2y]: the slopes on its left and below (the first are then right and above).
 // Each grid has a transform (<grid>_translate, _rotate, _scale, _center); with "link_transforms" the
 // source's moves both.
 #pragma once
@@ -73,8 +74,9 @@ struct Grid {
     int cols = 5, rows = 5;
     std::vector<P2> p;
     std::vector<P2> u, v;    // the slopes at each point, per grid step (settle() fills the automatic ones)
+    std::vector<P2> u2, v2;  // on its left and below: the same, unless the point is broken
     std::vector<P2> uv;      // and the twist
-    std::vector<char> own;   // the point has tangents of its own
+    std::vector<char> own;   // the point has tangents of its own (2: broken)
 
     size_t idx(int i, int j) const { return (size_t)j * cols + i; }
 
@@ -87,10 +89,12 @@ struct Grid {
             const P2 &A = q[row ? idx(a, j) : idx(i, a)], &B = q[row ? idx(b, j) : idx(i, b)];
             return P2{(B[0] - A[0]) / (b - a), (B[1] - A[1]) / (b - a)};
         };
-        u.resize(n), v.resize(n), uv.assign(n, P2{0, 0}), own.resize(n, 0);
+        u.resize(n), v.resize(n), u2.resize(n), v2.resize(n), uv.assign(n, P2{0, 0}), own.resize(n, 0);
         for (int j = 0; j < rows; ++j)
             for (int i = 0; i < cols; ++i)
                 if (const size_t k = idx(i, j); !own[k]) u[k] = along(p, i, j, true), v[k] = along(p, i, j, false);
+        for (size_t k = 0; k < n; ++k)
+            if (own[k] < 2) u2[k] = u[k], v2[k] = v[k];
         for (int j = 0; j < rows; ++j)
             for (int i = 0; i < cols; ++i) {
                 const P2 a = along(v, i, j, true), b = along(u, i, j, false);
@@ -107,7 +111,7 @@ struct Grid {
             for (int a = 0; a < 2; ++a)
                 for (int b = 0; b < 2; ++b) {
                     const size_t k = q[a][b];
-                    g[a][b] = p[k][c], g[a][b + 2] = v[k][c], g[a + 2][b] = u[k][c], g[a + 2][b + 2] = uv[k][c];
+                    g[a][b] = p[k][c], g[a][b + 2] = (b ? v2 : v)[k][c], g[a + 2][b] = (a ? u2 : u)[k][c], g[a + 2][b + 2] = uv[k][c];
                 }
             for (int a = 0; a < 4; ++a)
                 for (int b = 0; b < 4; ++b) {
@@ -125,14 +129,15 @@ struct Grid {
         for (size_t k = 0; k < p.size(); ++k)
             for (int a = -1; a <= 1; ++a)
                 for (int b = -1; b <= 1; ++b) {
-                    const double x = p[k][0] + a * u[k][0] / 3 + b * v[k][0] / 3 + a * b * uv[k][0] / 9;
-                    const double y = p[k][1] + a * u[k][1] / 3 + b * v[k][1] / 3 + a * b * uv[k][1] / 9;
+                    const P2 &du = (a < 0 ? u2 : u)[k], &dv = (b < 0 ? v2 : v)[k];
+                    const double x = p[k][0] + a * du[0] / 3 + b * dv[0] / 3 + a * b * uv[k][0] / 9;
+                    const double y = p[k][1] + a * du[1] / 3 + b * dv[1] / 3 + a * b * uv[k][1] / 9;
                     x1 = std::min(x1, x), y1 = std::min(y1, y), x2 = std::max(x2, x), y2 = std::max(y2, y);
                 }
     }
     void apply(const Affine& m) {
         for (auto& q : p) q = m.at(q);
-        for (auto* t : {&u, &v, &uv})
+        for (auto* t : {&u, &v, &u2, &v2, &uv})
             for (auto& q : *t) q = m.dir(q);
     }
 };
@@ -157,14 +162,18 @@ inline Grid gridOf(const Params& prm, const std::string& key, double f, double W
                 for (int c = 0; c < 2; ++c) g.p[k][c] = params::evalScalar(q[c], f, g.p[k][c], prm.owner);
         }
     g.own.assign(g.p.size(), 0);
-    g.u.resize(g.p.size()), g.v.resize(g.p.size());
+    g.u.resize(g.p.size()), g.v.resize(g.p.size()), g.u2.resize(g.p.size()), g.v2.resize(g.p.size());
     const std::string tk = key + "_tangents";
     if (prm.has(tk) && prm.data[tk].is_array() && prm.data[tk].size() == g.p.size())
         for (size_t k = 0; k < g.p.size(); ++k) {
             const json& q = prm.data[tk][k];
             if (!q.is_array() || q.size() < 4) continue;
-            g.own[k] = 1;
+            g.own[k] = q.size() >= 8 ? 2 : 1;
             for (int c = 0; c < 2; ++c) {
+                if (q.size() >= 8) {
+                    g.u2[k][c] = params::evalScalar(q[c + 4], f, 0, prm.owner);
+                    g.v2[k][c] = params::evalScalar(q[c + 6], f, 0, prm.owner);
+                }
                 g.u[k][c] = params::evalScalar(q[c], f, 0, prm.owner);
                 g.v[k][c] = params::evalScalar(q[c + 2], f, 0, prm.owner);
             }

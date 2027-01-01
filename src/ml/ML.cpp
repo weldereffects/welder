@@ -1505,11 +1505,46 @@ bool runSetup(std::string* err) {
 // before that are still found in <ml home>/jobs.
 std::string jobsDir() { return S(P(cacheRoot()) / "ml-jobs"); }
 
+namespace {
+std::mutex gResultsM;
+std::vector<std::string> gResultRoots;       // addResultFolder
+std::map<std::string, std::string> gFoundIn;  // job -> its folder in one of them
+std::map<std::string, std::chrono::steady_clock::time_point> gNotFound;  // when a job was last looked for in them
+}  // namespace
+
+void addResultFolder(const std::string& root) {
+    if (root.empty()) return;
+    std::lock_guard<std::mutex> l(gResultsM);
+    if (std::find(gResultRoots.begin(), gResultRoots.end(), root) == gResultRoots.end()) gResultRoots.push_back(root);
+}
+
 std::string jobDir(const std::string& key) {
     std::error_code ec;
     fs::path old = P(home()) / "jobs" / key;
     if (!key.empty() && fs::exists(old / "job.json", ec)) return S(old);
-    return S(P(jobsDir()) / key);
+    const fs::path own = P(jobsDir()) / key;
+    if (!key.empty()) {
+        std::vector<std::string> roots;
+        {
+            std::lock_guard<std::mutex> l(gResultsM);
+            if (auto it = gFoundIn.find(key); it != gFoundIn.end()) return it->second;
+            // (a share that's away can take seconds to say so: not on every tile)
+            const auto now = std::chrono::steady_clock::now();
+            if (auto it = gNotFound.find(key); !gResultRoots.empty() && (it == gNotFound.end() || now - it->second > std::chrono::seconds(5))) {
+                gNotFound[key] = now;
+                roots = gResultRoots;
+            }
+        }
+        if (!roots.empty() && !fs::exists(own, ec))
+            for (auto& r : roots) {
+                const fs::path d = P(r) / "ml-jobs" / key;
+                if (d == own || !fs::exists(d / "result.json", ec)) continue;
+                if (const json st = readJson(S(d / "status.json")); !st.is_object() || st.value("state", "") != "done") continue;
+                std::lock_guard<std::mutex> l(gResultsM);
+                return gFoundIn[key] = S(d);
+            }
+    }
+    return S(own);
 }
 
 JobStatus jobStatus(const std::string& key) {
@@ -1913,6 +1948,10 @@ std::string submitSimple(const std::string& task, const json& params, const std:
 void removeJob(const std::string& key) {
     if (key.empty()) return;
     std::error_code ec;
+    {
+        std::lock_guard<std::mutex> l(gResultsM);  // a farm's copy isn't ours to remove: from here on, our own folder's
+        if (gFoundIn.count(key)) gFoundIn[key] = S(P(jobsDir()) / key);
+    }
     fs::remove(P(home()) / "queue" / key, ec);
     fs::remove_all(P(jobDir(key)), ec);
 }
@@ -2151,10 +2190,15 @@ bool readNpy(const std::string& path, NpyImage& o, std::string* err) {
     o.data.resize(n);
     if (descr == "<f2") {
         if (avail < n * 2) return false;
+        static const std::vector<float> table = [] {  // every half there is: several times faster than working each out
+            std::vector<float> t(65536);
+            for (int i = 0; i < 65536; ++i) t[(size_t)i] = fromHalf((uint16_t)i);
+            return t;
+        }();
         for (size_t i = 0; i < n; ++i) {
             uint16_t v;
             std::memcpy(&v, p + i * 2, 2);
-            o.data[i] = fromHalf(v);
+            o.data[i] = table[v];
         }
     } else if (descr == "<f4") {
         if (avail < n * 4) return false;
@@ -2180,16 +2224,39 @@ std::shared_ptr<const NpyImage> outputFrame(const std::string& key, const std::s
     static std::mutex m;
     static std::list<std::pair<std::string, std::shared_ptr<const NpyImage>>> lru;
     static size_t bytes = 0;
+    static std::set<std::string> loading;
+    static std::condition_variable loaded;
     const size_t budget = size_t(768) << 20;
     std::string id = key + "/" + output + "/" + std::to_string(frame);
-    {
-        std::lock_guard<std::mutex> l(m);
+    auto find = [&]() -> std::shared_ptr<const NpyImage> {
         for (auto it = lru.begin(); it != lru.end(); ++it)
             if (it->first == id) {
                 lru.splice(lru.begin(), lru, it);
                 return it->second;
             }
+        return nullptr;
+    };
+    {
+        // A frame's tiles all ask at once, from every thread: one reads the file (100 MB for a 4K frame), the
+        // others wait for it. They each read it before, 16 to 32 times over for every frame (#245).
+        std::unique_lock<std::mutex> l(m);
+        for (;;) {
+            if (auto hit = find()) return hit;
+            if (loading.insert(id).second) break;
+            loaded.wait(l, [&] { return !loading.count(id); });
+            // (read, or not there: then this one looks for itself, as the file may have come since)
+        }
     }
+    struct Done {
+        const std::string& id;
+        ~Done() {
+            {
+                std::lock_guard<std::mutex> l(m);
+                loading.erase(id);
+            }
+            loaded.notify_all();
+        }
+    } done{id};
     auto img = std::make_shared<NpyImage>();
     std::string path = S(P(jobDir(key)) / "out" / (output + "." + std::to_string(frame) + ".npy"));
     if (!readNpy(path, *img)) return nullptr;

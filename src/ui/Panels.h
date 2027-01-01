@@ -295,6 +295,7 @@ struct RotoState {
     std::string brushRange = "all";        // dodge / burn: all, shadows, midtones, highlights
     float brushSize = 25, brushHardness = 0.2f, brushOpacity = 1;
     // new strokes' settings (the tool settings bar)
+    double brushAspect = 1;  // the picture's pixel aspect: new strokes are round on the picture as shown
     float brushSpacing = 0.1f, brushEffect = 1;  // effect: blur / sharpen / smear / dodge / burn strength
     bool brushBuildUp = false;
     bool pressureSize = true, pressureOpacity = false, pressureHardness = false;
@@ -362,6 +363,7 @@ struct Transform2DState {
     std::string gridNode, gridKey;
     std::vector<std::array<double, 2>> gridStart;
     int handle = 0;
+    bool breakTangent = false;  // Ctrl: this side only
 };
 
 struct PlanarState {
@@ -717,6 +719,7 @@ struct ViewXf {
 };
 // A node's format at full resolution (the UI's engine; the project's format if it can't be read).
 Format nodeFormatUI(App& app, Node* n, double f);
+double nodeAspectUI(App& app, Node* n, double f);  // its pixel aspect
 Node* activeToolNode(App& app);  // Roto, RotoPaint or Tracker whose panel was opened last
 
 // A tool's viewer state (selection, a drag, an armed button) belongs to the node whose tools are
@@ -841,7 +844,10 @@ void drawTrackerToolbar(App& app, UiState& ui);
 bool trackerHotkeys(App& app, UiState& ui);
 void drawTrackerPanel(App& app, UiState& ui, Node* n);
 // Bake a Tracker's match-move into keys (exports and roto shapes).
-std::vector<std::pair<double, json>> trackerMatchMove(Node* tracker, double ref);
+std::vector<std::pair<double, json>> trackerMatchMove(Node* tracker, double ref, double par);
+// The same written into a roto shape or layer: as transform keys, or (pixels that aren't square: those turn in
+// pixels) as matrix keys.
+void followMotion(json& item, const std::vector<std::pair<double, json>>& motion, double par);
 void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1, const ViewXf& xf, bool hovered);
 bool rotoBrushActive(App& app, UiState& ui);  // a RotoPaint's brush is the roto tool
 // A clone / reveal from bg, bg1 or another frame: render its source beside the viewer for the stroke preview (#225).

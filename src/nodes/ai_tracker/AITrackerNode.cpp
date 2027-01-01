@@ -138,7 +138,7 @@ void smoothPoint(json& point, double first, double last, double sigma, const std
     }
 }
 
-bool outputMatrix(const json& P, double frame, double m[9], double defaultRef) {
+bool outputMatrix(const json& P, double frame, double m[9], double defaultRef, double par) {
     Sim2().matrix(m);
     const std::string mode = P.value("output", std::string("None"));
     if (mode != "MatchMove" && mode != "Stabilize") return false;
@@ -155,11 +155,11 @@ bool outputMatrix(const json& P, double frame, double m[9], double defaultRef) {
         const PointSample r = sampleAt(p, ref), c = sampleAt(p, frame);
         if (!r.ok || !c.ok) continue;
         if (r.rotScale && c.rotScale && r.scale > 1e-6) {  // Track Scale: this point's own similarity
-            sim = Sim2::about({r.x, r.y}, {c.x, c.y}, c.rotate - r.rotate, c.scale / r.scale);
+            sim = Sim2::about({r.x * par, r.y}, {c.x * par, c.y}, c.rotate - r.rotate, c.scale / r.scale);
             have = true;
             break;
         }
-        a.push_back({r.x, r.y}), b.push_back({c.x, c.y});
+        a.push_back({r.x * par, r.y}), b.push_back({c.x * par, c.y});
         w.push_back(std::max(1e-3, std::min(r.vis, c.vis)));
     }
     if (!have) {
@@ -168,6 +168,7 @@ bool outputMatrix(const json& P, double frame, double m[9], double defaultRef) {
     }
     if (mode == "Stabilize") sim = sim.inverse();
     sim.matrix(m);
+    m[1] /= par, m[2] /= par, m[3] *= par;  // solved on the picture as shown, back to pixels
     return true;
 }
 
@@ -241,21 +242,21 @@ json toTracks(const json& params) {
     return r;
 }
 
-json motionTracks(const json& params) {
+json motionTracks(const json& params, double par) {
     for (auto& p : pointsOf(params)) {
         if (!p.value("enabled", true) || !sampleAt(p, 0).rotScale) continue;
         json a = asTrack(p, true), b = a;
         for (auto& k : b["keys"]) {
             const PointSample s = sampleAt(p, k[0].get<double>());
             const double t = s.rotate * M_PI / 180.0, d = 100 * s.scale;
-            k[1] = s.x + d * std::cos(t), k[2] = s.y + d * std::sin(t);
+            k[1] = s.x + d * std::cos(t) / par, k[2] = s.y + d * std::sin(t);
         }
         return json::array({a, b});
     }
     return toTracks(params);
 }
 
-json nodeInfo(const json& params, double f, double defaultRef) {
+json nodeInfo(const json& params, double f, double defaultRef, double par) {
     json pts = json::array();
     for (auto& p : pointsOf(params)) {
         const PointSample s = sampleAt(p, f);
@@ -266,7 +267,7 @@ json nodeInfo(const json& params, double f, double defaultRef) {
     }
     json out = {{"points", pts}};
     double m[9];
-    if (outputMatrix(params, f, m, defaultRef)) out["matrix"] = {m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]};
+    if (outputMatrix(params, f, m, defaultRef, par)) out["matrix"] = {m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7], m[8]};
     return out;
 }
 

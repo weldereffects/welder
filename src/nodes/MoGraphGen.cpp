@@ -448,6 +448,7 @@ class FlowLinesNode : public GenBase {
 // ------------------------------------------------------------------ PatternGrid
 class PatternGridNode : public GenBase {
     Paint prepare(RenderArgs& a) override {
+        const double par = squareAspect(format(a.engine, a.frame));  // (its cells keep their shape as shown)
         const double f = a.frame;
         const std::string type = params.str("type", "hex");
         const double cell = std::max(4.0, params.num("cell_size", f, 48)), lw = std::max(0.3, params.num("line_width", f, 1.5));
@@ -458,6 +459,7 @@ class PatternGridNode : public GenBase {
         const uint32_t seed = (uint32_t)params.num("seed", f, 0);
         const double secs = f / fps(this);
         return [=](double X, double Y, float* o) {
+            X *= par;
             double d = 1e9;  // distance to the pattern's line work (or < 0 inside a filled cell)
             int ci = 0, cj = 0;
             if (type == "hex") {
@@ -503,6 +505,7 @@ class PatternGridNode : public GenBase {
 // ------------------------------------------------------------------ NoisePattern
 class NoisePatternNode : public GenBase {
     Paint prepare(RenderArgs& a) override {
+        const double par = squareAspect(format(a.engine, a.frame));  // (its cells keep their shape as shown)
         const double f = a.frame;
         const std::string type = params.str("type", "digital");
         const double size = std::max(1.0, params.num("size", f, 80)), speed = params.num("speed", f, 1);
@@ -539,6 +542,7 @@ class NoisePatternNode : public GenBase {
             return noise::eval(ns, (float)(X / size), (float)(Y / size), (float)z);
         };
         return [=](double X, double Y, float* o) {
+            X *= par;
             float v[3];
             if (split > 0)
                 for (int k = 0; k < 3; ++k) {

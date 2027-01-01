@@ -35,12 +35,16 @@ std::vector<std::pair<std::string, float>> knownNames(const std::string& layer =
 struct Layer {
     std::vector<int> id, cov;  // channel indices, one per rank
 };
-Layer findLayer(const ChannelSet& cs, const std::string& layer);
+// view: only the one in that view layer ("" or "any": the first there is).
+Layer findLayer(const ChannelSet& cs, const std::string& layer, const std::string& view = "");
 // The cryptomatte layers in `cs`, by the names `layer` takes (cryptoobject, Redshift's cryptoMesh...).
-std::vector<std::string> layerNames(const ChannelSet& cs);
+std::vector<std::string> layerNames(const ChannelSet& cs, const std::string& view = "");
+// The view layers that have cryptomattes (ViewLayer.CryptoObject00.R: "ViewLayer").
+std::vector<std::string> viewLayers(const ChannelSet& cs);
 // The layers the node's `layer` means: that one, or with "all" each there is. Empty: none in `cs`.
-std::vector<Layer> layersFor(const ChannelSet& cs, const std::string& layer);
-// The channels a Cryptomatte adds for its output (channel, the matte list entry in it or "" for all of them).
+std::vector<Layer> layersFor(const ChannelSet& cs, const std::string& layer, const std::string& view = "");
+// The channels a Cryptomatte adds for its output (channel, the matte list entry in it or "" for all of them
+// together).
 std::vector<std::pair<std::string, std::string>> matteChannels(const Params& p);
 // The id covering pixel `px` most (0 coverage: none).
 bool topId(const float* px, const Layer& L, float& id);

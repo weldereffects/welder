@@ -70,8 +70,9 @@ void smoothPoint(json& point, double first, double last, double sigma, const std
 //   else 2+ points: the least-squares translation, rotation and scale between them (by visibility);
 //   else 1 point: its translation.
 // MatchMove moves the image as the points move from the reference frame; Stabilize undoes it.
-// False (identity) when Output is None or nothing has a position.
-bool outputMatrix(const json& params, double frame, double m[9], double defaultRef = 1);
+// False (identity) when Output is None or nothing has a position. par: the picture's pixel aspect
+// (rotation and scale are the ones on the picture as shown).
+bool outputMatrix(const json& params, double frame, double m[9], double defaultRef = 1, double par = 1);
 
 // A new point "point N" (the first free N) keyed at (x, y) on `frame`, visible there.
 json newPoint(const json& points, double frame, double x, double y);
@@ -85,12 +86,12 @@ json averagePoint(const json& points, const std::vector<int>& which);
 json toTracks(const json& params);
 // The same for a motion with rotation and scale from a Track Scale point (as outputMatrix takes it):
 // that point, and a second one held to it at a fixed distance. toTracks when there is no such point.
-json motionTracks(const json& params);
+json motionTracks(const json& params, double par = 1);
 
 // The Curve Editor's names for a point's curves: "x", "y", "visibility", "rotate", "scale".
 inline std::string curveLabel(const std::string& key) { return key == "vis" ? "visibility" : key; }
 
 // The node's info (the points at `frame`).
-json nodeInfo(const json& params, double frame, double defaultRef = 1);
+json nodeInfo(const json& params, double frame, double defaultRef = 1, double par = 1);
 
 }  // namespace strata::aitrack

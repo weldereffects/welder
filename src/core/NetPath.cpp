@@ -11,6 +11,11 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <winnetwk.h>
+#elif defined(__APPLE__)
+#include <sys/mount.h>
+#include <sys/param.h>
+#else
+#include <sys/vfs.h>
 #endif
 
 namespace strata::netpath {
@@ -224,6 +229,27 @@ int convertComp(Comp& c) {
     const std::string pd = toUnc(c.project.projectDir);
     if (pd != c.project.projectDir) c.project.projectDir = pd, ++changed;
     return changed;
+}
+
+bool onNetwork(const std::string& path) {
+#ifdef _WIN32
+    if (!uncShareOf(path).empty()) return true;
+    std::error_code ec;
+    const std::wstring root = std::filesystem::absolute(std::filesystem::path(reinterpret_cast<const char8_t*>(path.c_str())), ec).root_path().wstring();
+    return !root.empty() && GetDriveTypeW(root.c_str()) == DRIVE_REMOTE;
+#else
+    std::error_code ec;
+    std::filesystem::path p = std::filesystem::absolute(path, ec);
+    while (!p.empty() && p != p.root_path() && !std::filesystem::exists(p, ec)) p = p.parent_path();
+    struct statfs s {};
+    if (statfs(p.c_str(), &s) != 0) return false;
+#ifdef __APPLE__
+    return !(s.f_flags & MNT_LOCAL);
+#else
+    const auto t = (unsigned long)s.f_type & 0xffffffffUL;
+    return t == 0x6969 /* NFS */ || t == 0x517B /* SMB */ || t == 0xFF534D42 /* CIFS */ || t == 0xFE534D42 /* SMB2 */;
+#endif
+#endif
 }
 
 }  // namespace strata::netpath

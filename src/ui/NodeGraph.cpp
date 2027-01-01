@@ -345,7 +345,10 @@ ImU32 nodeColor(const Node* n) {
 
 // A Precomp's tabs (graph space): its title on top (input 1 enters its top; its bottom feeds the
 // nodes inside), OUT below (input 0 enters its top; its bottom is the output).
-constexpr float kTabH = 26;
+constexpr float kTabH = 26, kOutTabW = 50;
+// Preferences > Node Graph > Left to right: nodes take their main input on the left and give their output on the
+// right; A and mask inputs come in from above and below. Off: top to bottom.
+bool gFlowRight = false;
 bool precompOpen(const Node* n) { return isPrecomp(n) && !n->ui.value("collapsed", false); }
 std::string precompLabel(const Node* n) {
     std::string l = n->params.str("label", "Precomp");
@@ -357,11 +360,19 @@ void precompTabs(const Node* n, ImVec2& t0, ImVec2& t1, ImVec2& o0, ImVec2& o1) 
     const float tw = std::clamp(ImGui::CalcTextSize(precompLabel(n).c_str()).x * 1.25f + 40, 90.0f, std::max(90.0f, s.x - 40));
     t0 = ImVec2(cx - tw / 2, p.y - kTabH);
     t1 = ImVec2(cx + tw / 2, p.y);
+    if (gFlowRight) {  // OUT on the right, where its pipe leaves
+        o0 = ImVec2(p.x + s.x, p.y + std::round(s.y / 2) - kTabH / 2);
+        o1 = ImVec2(o0.x + kOutTabW, o0.y + kTabH);
+        return;
+    }
     o0 = ImVec2(cx - 40, p.y + s.y);
     o1 = ImVec2(cx + 40, p.y + s.y + kTabH);
 }
 // Where the nodes inside take what's piped into the top from.
-ImVec2 precompInnerPort(const Node* n) { return ImVec2(pos(n).x + size(n).x / 2, pos(n).y); }
+ImVec2 precompInnerPort(const Node* n) {
+    if (gFlowRight) return ImVec2(pos(n).x, pos(n).y + std::round(size(n).y / 2));
+    return ImVec2(pos(n).x + size(n).x / 2, pos(n).y);
+}
 
 // Side ports (Preferences > Node Graph > A and mask inputs on the side, on by default): on a
 // node whose input 0 is B (Merge and the like), B stays top-centre, so the B pipe runs straight
@@ -388,7 +399,7 @@ bool sidePort(const Node* n, int i) {
     const std::string l = n->inputLabel(i);
     return l == "mask" || (n->type == "LayerRouter" ? i > 0 : isALabel(l) && bInputNode(n));
 }
-// The side a side port is on: towards its source, with the deadzone.
+// The side a side port is on: towards its source, with the deadzone. (Left to right: "left" is above, right below.)
 bool portLeft(const Node* n, int i) {
     const bool mask = n->inputLabel(i) == "mask";
     auto key = std::make_pair(n, i);
@@ -398,7 +409,8 @@ bool portLeft(const Node* n, int i) {
         return !mask;
     }
     if (gAligning && gAligning->count(src)) return !mask;
-    const float cx = pos(n).x + size(n).x / 2, sx = pos(src).x + size(src).x / 2;
+    float cx = pos(n).x + size(n).x / 2, sx = pos(src).x + size(src).x / 2;
+    if (gFlowRight) cx = pos(n).y + size(n).y / 2, sx = pos(src).y + size(src).y / 2;
     bool left;
     if (sx < cx - kSideDeadzone) left = true;
     else if (sx > cx + kSideDeadzone) left = false;
@@ -410,8 +422,44 @@ bool portLeft(const Node* n, int i) {
     return left;
 }
 
+// The same with the graph running left to right.
+ImVec2 inputPointRight(const Node* n, int i, ImVec2* dir) {
+    const ImVec2 p = pos(n), s = size(n);
+    const float cy = std::round(p.y + s.y / 2);
+    *dir = ImVec2(-1, 0);
+    if (isPrecomp(n)) return precompOpen(n) && i != 1 ? ImVec2(p.x + s.x, cy) : ImVec2(p.x, cy);
+    if (n->type == "Dot") return ImVec2(p.x + s.x / 2, p.y + s.y / 2);
+    if (n->type == "Viewer") {  // the only pipe straight in; several along the top, as there's no room for ten at the end
+        if (n->input(i) && std::count_if(n->inputs.begin(), n->inputs.end(), [](const Node* in) { return in != nullptr; }) == 1) return ImVec2(p.x, cy);
+        *dir = ImVec2(0, -1);
+        return ImVec2(p.x + s.x * (i + 0.5f) / 10, p.y);
+    }
+    const bool knob = Node::isKnobIndex(i);
+    auto across = [&](int k) { return sidePort(n, k) || (!gSidePorts && n->inputLabel(k) == "mask"); };
+    auto above = [&](int k) { return sidePort(n, k) && portLeft(n, k); };
+    if (!knob && across(i)) {  // above or below, next to each other about the middle
+        int at = 0, count = 0;
+        for (int k = 0; k < n->maxInputs(); ++k)
+            if (across(k) && above(k) == above(i)) at += k < i, ++count;
+        const float gap = count <= 1 ? 0.0f : std::min(18.0f, (s.x - 16) / (count - 1));
+        *dir = ImVec2(0, above(i) ? -1.0f : 1.0f);
+        return ImVec2(std::round(p.x + s.x / 2 + gap * (at - (count - 1) / 2.0f)), above(i) ? p.y : p.y + s.y);
+    }
+    // down the left side: the first in the middle, so its pipe runs straight on through the node, the others
+    // below it, or about the middle when there are more than fit there; exposed knobs last
+    int at = 0, count = 0;
+    for (int k = 0; k < n->maxInputs(); ++k)
+        if (!across(k)) at += knob || k < i, ++count;
+    if (knob) at += i - Node::kKnobBase;
+    count += (int)n->knobInputs.size();
+    if (count <= 1) return ImVec2(p.x, cy);
+    if (count <= 3 && s.y / 2 - 3 >= 4.0f * (count - 1)) return ImVec2(p.x, std::round(cy + at * std::min(10.0f, (s.y / 2 - 3) / (count - 1))));
+    return ImVec2(p.x, std::round(p.y + 3 + (s.y - 6) * at / (count - 1)));
+}
+
 // Where input i enters the node, and the direction a stub points away from it.
 ImVec2 inputPoint(const Node* n, int i, ImVec2* dir) {
+    if (gFlowRight) return inputPointRight(n, i, dir);
     ImVec2 p = pos(n), s = size(n);
     if (isPrecomp(n)) {
         *dir = ImVec2(0, -1);
@@ -518,6 +566,12 @@ std::vector<ImVec2> pipeRouteDown(ImVec2 a, ImVec2 b, ImVec2 dir, bool square, f
 // Curved (Preferences): a smooth S from the output (leaving along outDir) into the input (along -dir).
 std::vector<ImVec2> pipeRoute(ImVec2 a, ImVec2 b, ImVec2 dir, bool square, float stub, ImVec2 outDir = ImVec2(0, 1),
                               bool curved = false) {
+    if (gFlowRight && !curved) {  // the same turned on its side
+        auto turn = [](ImVec2 v) { return ImVec2(v.y, v.x); };
+        std::vector<ImVec2> pts = pipeRouteDown(turn(a), turn(b), turn(dir), square, stub);
+        for (auto& v : pts) v = turn(v);
+        return pts;
+    }
     if (curved) {
         const float d = std::hypot(b.x - a.x, b.y - a.y);
         if (d < 1.0f) return {a, b};
@@ -537,6 +591,7 @@ std::vector<ImVec2> pipeRoute(ImVec2 a, ImVec2 b, ImVec2 dir, bool square, float
 
 ImVec2 outputPoint(const Node* n) {
     ImVec2 p = pos(n), s = size(n);
+    if (gFlowRight && n->type != "Dot") return ImVec2(p.x + s.x + (precompOpen(n) ? kOutTabW : 0), std::round(p.y + s.y / 2));
     if (precompOpen(n)) return ImVec2(p.x + s.x / 2, p.y + s.y + kTabH);
     if (n->type == "Dot") return ImVec2(p.x + s.x / 2, p.y + s.y / 2);
     return ImVec2(p.x + s.x / 2, p.y + s.y);
@@ -578,7 +633,7 @@ void autoLayout(Comp& c) {
         Node* in = nullptr;
         for (Node* i : n->inputs)
             if (i) { in = i; break; }
-        ImVec2 p = in ? ImVec2(pos(in).x, pos(in).y + 70)
+        ImVec2 p = in ? (gFlowRight ? ImVec2(pos(in).x + 150, pos(in).y) : ImVec2(pos(in).x, pos(in).y + 70))
                       : ImVec2(nextCol, 0);
         if (!in) nextCol += 160;
         // Nudge right until free.
@@ -589,7 +644,7 @@ void autoLayout(Comp& c) {
                     std::fabs(pos(o.get()).x - p.x) < 110 && std::fabs(pos(o.get()).y - p.y) < 40)
                     clash = true;
             if (!clash) break;
-            p.x += 130;
+            (gFlowRight && in ? p.y : p.x) += gFlowRight && in ? 60 : 130;
         }
         setPos(n, p);
     }
@@ -788,7 +843,8 @@ void createNode(App& app, UiState& ui, const std::string& type, const json& para
     std::string sel = wire ? "" : app.selection.size() == 1 ? *app.selection.begin() : "";
     Node* s = app.node(sel);
     ImVec2 at;
-    if (s && branch) at = ImVec2(pos(s).x + size(s).x + 40, pos(s).y + size(s).y + 45);
+    if (s && app.graphLeftToRight) at = ImVec2(pos(s).x + size(s).x + 45, branch ? pos(s).y + size(s).y + 40 : pos(s).y);
+    else if (s && branch) at = ImVec2(pos(s).x + size(s).x + 40, pos(s).y + size(s).y + 45);
     else if (s) at = ImVec2(pos(s).x, pos(s).y + size(s).y + 45);
     else if (ui.graph.createAtValid) at = ui.graph.createAt;
     else at = ImVec2(ui.graph.pan.x + 200 / ui.graph.zoom, ui.graph.pan.y + 150 / ui.graph.zoom);
@@ -877,11 +933,12 @@ std::string graphPortsText(App& app, const std::string& name) {
     const Node* n = app.node(name);
     if (!n) return "(none)";
     gSidePorts = app.sidePorts;
+    gFlowRight = app.graphLeftToRight;
     std::string r;
     for (int i = 0; i < n->maxInputs(); ++i) {
         ImVec2 dir;
         const ImVec2 p = inputPoint(n, i, &dir);
-        const char* side = dir.x < 0 ? "L" : dir.x > 0 ? "R" : "T";
+        const char* side = dir.x < 0 ? "L" : dir.x > 0 ? "R" : dir.y > 0 ? "D" : "T";
         char buf[96];
         std::snprintf(buf, sizeof buf, "%s%s:%s@%.0f,%.0f", r.empty() ? "" : " ", n->inputLabel(i).c_str(), side, p.x, p.y);
         r += buf;
@@ -1272,7 +1329,7 @@ void graphPasteNodes(App& app, UiState& ui, const json& arr) {
     std::string sel = app.selection.size() == 1 ? *app.selection.begin() : "";
     ImVec2 at = ui.graph.mouseGraph;
     if (Node* sn = app.node(sel)) {
-        at = ImVec2(pos(sn).x, pos(sn).y + size(sn).y + 45);
+        at = app.graphLeftToRight ? ImVec2(pos(sn).x + size(sn).x + 45, pos(sn).y) : ImVec2(pos(sn).x, pos(sn).y + size(sn).y + 45);
         // Don't drop the pasted nodes on top of what is already below the selection.
         for (int guard = 0; guard < 50; ++guard) {
             bool hit = false;
@@ -1506,7 +1563,7 @@ Box boxOf(const Node* n) {
     Box r;
     const ImVec2 p = pos(n), s = size(n);
     r.add(p, ImVec2(p.x + s.x, p.y + s.y));
-    if (precompOpen(n)) r.a.y -= kTabH, r.b.y += kTabH;
+    if (precompOpen(n)) r.a.y -= kTabH, (gFlowRight ? r.b.x : r.b.y) += gFlowRight ? kOutTabW : kTabH;
     return r;
 }
 }  // namespace
@@ -1514,6 +1571,7 @@ Box boxOf(const Node* n) {
 void graphAutoAlign(App& app, UiState& ui) {
     Comp& comp = *app.comp;
     gSidePorts = app.sidePorts;
+    gFlowRight = app.graphLeftToRight;
     const std::string level = ui.graph.level;
 
     // ---- what moves as one: a node, or a collapsed backdrop / a Precomp with what it holds
@@ -1642,15 +1700,27 @@ void graphAutoAlign(App& app, UiState& ui) {
 
     // ---- the graph as the layout sees it
     gAligning = &moving;
+    const bool flowRight = gFlowRight;
+    // where the main pipe enters a unit: the middle of its top, or of its left side. (An open Precomp's tabs are part
+    // of its box but not of its middle.)
+    auto lineOf = [&](const Unit& u) {
+        if (flowRight) return ImVec2(u.at.a.x, std::round(pos(u.lead).y + size(u.lead).y / 2));
+        return ImVec2((u.at.a.x + u.at.b.x) / 2, u.at.a.y);
+    };
     for (size_t k = 0; k < units.size(); ++k) {
         Unit& u = units[k];
         layout::Item& it = items[k];
-        const ImVec2 p(u.at.a), q(u.at.b);
-        const float cx = (p.x + q.x) / 2;
-        it.l = cx - was[k].a.x, it.r = was[k].b.x - cx;
-        it.above = p.y - was[k].a.y, it.below = was[k].b.y - p.y;
+        const ImVec2 p(u.at.a);
+        const ImVec2 line = lineOf(u);
+        if (flowRight) {  // the layout runs down: a graph that runs to the right is laid out turned on its side
+            it.l = line.y - was[k].a.y, it.r = was[k].b.y - line.y;
+            it.above = p.x - was[k].a.x, it.below = was[k].b.x - p.x;
+        } else {
+            it.l = line.x - was[k].a.x, it.r = was[k].b.x - line.x;
+            it.above = p.y - was[k].a.y, it.below = was[k].b.y - p.y;
+        }
         it.viewer = u.lead->type == "Viewer";
-        it.x = cx;
+        it.x = flowRight ? line.y : line.x;
         auto edge = [&](Node* n, int i, bool soft) {
             Node* src = sourceOf(n->input(i));
             auto s = src ? unitOf.find(src) : unitOf.end();
@@ -1660,7 +1730,11 @@ void graphAutoAlign(App& app, UiState& ui) {
             e.soft = soft;
             ImVec2 dir, ip = inputPoint(n, i, &dir);
             e.side = dir.x < 0 ? layout::Edge::Left : dir.x > 0 ? layout::Edge::Right : layout::Edge::Top;
-            e.px = ip.x - cx, e.py = ip.y - p.y;
+            e.px = ip.x - line.x, e.py = ip.y - line.y;
+            if (flowRight) {
+                e.side = dir.y < 0 ? layout::Edge::Left : dir.y > 0 ? layout::Edge::Right : layout::Edge::Top;
+                std::swap(e.px, e.py);
+            }
             it.in.push_back(e);
             u.ports.push_back({n, i});
             return true;
@@ -1673,7 +1747,13 @@ void graphAutoAlign(App& app, UiState& ui) {
                 for (int i = 0; i < (int)m->inputs.size(); ++i)
                     if (m->inputs[i] && m->inputs[i] != top) {
                         const bool first = !main;
-                        if (edge(m, i, !first) && first) main = true, it.in.back().side = layout::Edge::Top, it.in.back().px = it.in.back().py = 0;
+                        // the others: into an open Precomp from the side, level with the node inside that takes it, so
+                        // what feeds it stands next to it (it was left anywhere: a pipe the layout didn't know, #245)
+                        const bool across = precompOpen(n);
+                        if (!edge(m, i, !first && !across)) continue;
+                        layout::Edge& in = it.in.back();
+                        if (first) main = true, in.side = layout::Edge::Top, in.px = in.py = 0;
+                        else if (across && in.side == layout::Edge::Top) in.side = in.px > 0 ? layout::Edge::Right : layout::Edge::Left;
                     }
             continue;
         }
@@ -1689,22 +1769,29 @@ void graphAutoAlign(App& app, UiState& ui) {
             for (int i = 0; i < n->maxInputs(); ++i) {
                 ImVec2 dir;
                 inputPoint(n, i, &dir);
-                if (dir.y < 0) it.above = std::max(it.above, kStub + 12);
+                if (flowRight ? dir.x < 0 : dir.y < 0) it.above = std::max(it.above, kStub + 12);
             }
     }
     gAligning = nullptr;
-    const layout::Result res = layout::arrange(items);
+    layout::Result res = layout::arrange(items);
+    if (flowRight) {  // turned back: res.x, res.y are each unit's left edge and middle from here on
+        std::swap(res.x, res.y);
+        for (auto& d : res.dots) std::swap(d.x, d.y);
+    }
 
     // the first tree's last node stays put, or the backdrop everything being aligned is on (#245)
     const Unit& root = units[res.anchor];
-    ImVec2 o((root.at.a.x + root.at.b.x) / 2 - res.x[res.anchor], root.at.a.y - res.y[res.anchor]);
+    ImVec2 o(lineOf(root).x - res.x[res.anchor], lineOf(root).y - res.y[res.anchor]);
     auto padded = [](Box b) {
         b.a.x -= 18, b.a.y -= 40, b.b.x += 18, b.b.y += 18;
         return b;
     };
     auto placed = [&](size_t k) {
         Box b;
-        b.add(ImVec2(o.x + res.x[k] - items[k].l, o.y + res.y[k] - items[k].above), ImVec2(o.x + res.x[k] + items[k].r, o.y + res.y[k] + items[k].below));
+        const auto& it = items[k];
+        const ImVec2 c(o.x + res.x[k], o.y + res.y[k]);
+        if (flowRight) b.add(ImVec2(c.x - it.above, c.y - it.l), ImVec2(c.x + it.below, c.y + it.r));
+        else b.add(ImVec2(c.x - it.l, c.y - it.above), ImVec2(c.x + it.r, c.y + it.below));
         return b;
     };
     // the corner Dots of a pipe between two nodes on a backdrop belong on it too
@@ -1793,7 +1880,8 @@ void graphAutoAlign(App& app, UiState& ui) {
 
     app.checkpoint();
     for (size_t k = 0; k < units.size(); ++k) {
-        const float dx = std::round(o.x + res.x[k] - (units[k].at.a.x + units[k].at.b.x) / 2), dy = std::round(o.y + res.y[k] - units[k].at.a.y);
+        const ImVec2 line = lineOf(units[k]);
+        const float dx = std::round(o.x + res.x[k] - line.x), dy = std::round(o.y + res.y[k] - line.y);
         setPos(units[k].lead, ImVec2(pos(units[k].lead).x + dx, pos(units[k].lead).y + dy));
         for (Node* m : units[k].with) setPos(m, ImVec2(pos(m).x + dx, pos(m).y + dy));
     }
@@ -2089,7 +2177,7 @@ void createGizmo(App& app, UiState& ui, const GizmoEntry& g) {
     // the new group goes where a new node would
     std::string sel = app.selection.size() == 1 ? *app.selection.begin() : "";
     Node* s = app.node(sel);
-    ImVec2 at = s ? ImVec2(pos(s).x, pos(s).y + size(s).y + 45) : ui.graph.createAtValid ? ui.graph.createAt : ui.graph.mouseGraph;
+    ImVec2 at = s ? (app.graphLeftToRight ? ImVec2(pos(s).x + size(s).x + 45, pos(s).y) : ImVec2(pos(s).x, pos(s).y + size(s).y + 45)) : ui.graph.createAtValid ? ui.graph.createAt : ui.graph.mouseGraph;
     for (auto& jn : arr)
         if (!jn.contains("group") || jn["group"].get<std::string>().empty()) {
             jn["ui"]["x"] = at.x;
@@ -2450,6 +2538,7 @@ void drawNodeGraph(App& app, UiState& ui) {
     ui.noteHover("Node Graph");
     Comp& comp = *app.comp;
     gSidePorts = app.sidePorts;
+    gFlowRight = app.graphLeftToRight;
     autoLayout(comp);
     if (!g.level.empty()) {  // the group shown was deleted, renamed or isn't a group any more
         Node* lg = comp.find(g.level);
@@ -2602,13 +2691,15 @@ void drawNodeGraph(App& app, UiState& ui) {
     // Output port: a small circle just under each node (screen space).
     auto outPort = [&](const Node* n) {
         ImVec2 o = S(outputPoint(n));
-        return ImVec2(o.x, o.y + (n->type == "Dot" ? 0.0f : 5.0f * g.zoom));
+        const float off = n->type == "Dot" ? 0.0f : 5.0f * g.zoom;
+        return gFlowRight ? ImVec2(o.x + off, o.y) : ImVec2(o.x, o.y + off);
     };
     auto outPortAt = [&](ImVec2 sp) -> Node* {
         // Over a node's body the node wins: its output is only grabbed from its bottom edge or
         // below (zoomed out, the port's pick radius would otherwise cover the whole node).
         if (Node* body = nodeAt(G(sp)); body && body->type != "Dot" && !isAnnotation(body) &&
-                                        sp.y < S(pos(body)).y + size(body).y * g.zoom - 3.0f)
+                                        (gFlowRight ? sp.x < S(pos(body)).x + size(body).x * g.zoom - 3.0f
+                                                    : sp.y < S(pos(body)).y + size(body).y * g.zoom - 3.0f))
             return nullptr;
         Node* best = nullptr;
         float bestD = grabR;
@@ -2817,7 +2908,7 @@ void drawNodeGraph(App& app, UiState& ui) {
             }
             if (src) {
                 ImVec2 a = S(via ? precompInnerPort(via) : outputPoint(from)), b = S(ip);
-                std::vector<ImVec2> pts = pipeRoute(a, b, dir, app.rightAnglePipes, kStub * g.zoom, ImVec2(0, 1),
+                std::vector<ImVec2> pts = pipeRoute(a, b, dir, app.rightAnglePipes, kStub * g.zoom, gFlowRight ? ImVec2(1, 0) : ImVec2(0, 1),
                                                     app.curvedPipes);
                 pipes.push_back({src, n, i, a, b, pts});
                 dl->AddPolyline(pts.data(), (int)pts.size(), col, 0, 1.5f);
@@ -2864,15 +2955,15 @@ void drawNodeGraph(App& app, UiState& ui) {
                     } else
                         dl->AddText(font, fs * 0.85f, ImVec2(grab.x + 4, grab.y - fs), IM_COL32(200, 200, 200, 220), label.c_str());
                 }
-            } else if (i < n->maxInputs() && (isMask || (n->type == "LayerRouter" && dir.x != 0 && n->input(0)))) {
+            } else if (i < n->maxInputs() && (isMask || (n->type == "LayerRouter" && sidePort(n, i) && n->input(0)))) {
                 // the classic side tab: drag from it to connect a mask (or a LayerRouter's next input)
                 const float t = 6 * std::max(0.6f, g.zoom);
                 ImVec2 b = S(ip);
-                const float sd = dir.x < 0 ? -1.0f : 1.0f;  // (a mask on the left side, too)
-                ImVec2 tip(b.x + sd * g.zoom, b.y), back(b.x + sd * t * 1.3f, b.y);
-                const ImVec2 u(back.x, back.y - t * 0.75f * sd), v(back.x, back.y + t * 0.75f * sd);  // (same winding either side)
+                const ImVec2 tip(b.x + dir.x * g.zoom, b.y + dir.y * g.zoom), back(b.x + dir.x * t * 1.3f, b.y + dir.y * t * 1.3f);
+                const ImVec2 ac(dir.y * t * 0.75f, -dir.x * t * 0.75f);  // across it (same winding whatever side it's on)
+                const ImVec2 u(back.x + ac.x, back.y + ac.y), v(back.x - ac.x, back.y - ac.y);
                 dl->AddTriangleFilled(tip, u, v, IM_COL32(150, 160, 175, 220));
-                handles.push_back({n, i, ImVec2(b.x + sd * t * 0.9f, b.y)});
+                handles.push_back({n, i, ImVec2(b.x + dir.x * t * 0.9f, b.y + dir.y * t * 0.9f)});
             } else if (knob) {  // an exposed knob waiting for a value: a short stub in the Value colour, named
                 ImVec2 a = S(ImVec2(ip.x - kStub * 0.6f, ip.y)), b = S(ip);
                 const ImU32 vc = categoryColor("Value");
@@ -2931,7 +3022,7 @@ void drawNodeGraph(App& app, UiState& ui) {
             Node* from = hiddenIn.count(src) ? hiddenIn[src] : src;
             if (from == bd || !vis(from)) continue;
             if (isPrecomp(bd) && bd->input(1) == src) continue;  // drawn as the precomp's input
-            const ImVec2 a = S(outputPoint(from)), b = S(ImVec2(pos(bd).x + size(bd).x / 2, pos(bd).y));
+            const ImVec2 a = S(outputPoint(from)), b = S(gFlowRight ? ImVec2(pos(bd).x, pos(bd).y + size(bd).y / 2) : ImVec2(pos(bd).x + size(bd).x / 2, pos(bd).y));
             dl->AddLine(a, b, IM_COL32(200, 200, 200, 200), 1.5f);
             arrow(b, a, IM_COL32(200, 200, 200, 200));
         }
@@ -2988,6 +3079,23 @@ void drawNodeGraph(App& app, UiState& ui) {
             const ImVec2 p0 = S(pos(n)), sz = size(n);
             const float w = sz.x * g.zoom, h = sz.y * g.zoom;
             if (h < 14.0f) continue;
+            if (gFlowRight) {  // the left and right ends
+                const float band = 12.0f, out = 8.0f;
+                if (sp.y < p0.y - 6.0f || sp.y > p0.y + h + 6.0f || w < 50.0f) continue;
+                if (sp.x >= p0.x - out && sp.x <= p0.x + band && n->maxInputs() > 0) {
+                    int bi = -1;
+                    float by = 1e9f;
+                    for (int i = 0; i < n->maxInputs(); ++i) {
+                        ImVec2 dir;
+                        const float iy = S(inputPoint(n, i, &dir)).y;
+                        if (dir.x < 0 && std::fabs(iy - sp.y) < by) by = std::fabs(iy - sp.y), bi = i;
+                    }
+                    if (const float d = std::fabs(sp.x - p0.x); bi >= 0 && d < bestD) bestD = d, best = {n, bi, false};
+                } else if (sp.x >= p0.x + w - band && sp.x <= p0.x + w + out) {
+                    if (const float d = std::fabs(sp.x - p0.x - w); d < bestD) bestD = d, best = {n, -1, true};
+                }
+                continue;
+            }
             const float band = std::clamp(h * 0.3f, 5.0f, 12.0f), out = 8.0f, side = 6.0f;
             if (sp.x < p0.x - side || sp.x > p0.x + w + side) continue;
             const float top = p0.y, bot = p0.y + h;
@@ -3272,13 +3380,19 @@ void drawNodeGraph(App& app, UiState& ui) {
             bool hot = n == hoverOut || (g.drag == GraphState::Drag::FromOutput && g.dragNode == n->name);
             const float t = (hot ? 6.5f : 4.5f) * std::max(0.6f, g.zoom);
             const ImU32 oc = hot ? theme().accent : edge;
-            const float top = p1.y + 1.5f * g.zoom;
-            dl->AddTriangleFilled(ImVec2(o.x - t, top), ImVec2(o.x + t, top), ImVec2(o.x, top + t * 1.1f), oc);
+            if (gFlowRight) {
+                const float side = o.x - 3.5f * g.zoom;
+                dl->AddTriangleFilled(ImVec2(side, o.y + t), ImVec2(side, o.y - t), ImVec2(side + t * 1.1f, o.y), oc);
+            } else {
+                const float top = p1.y + 1.5f * g.zoom;
+                dl->AddTriangleFilled(ImVec2(o.x - t, top), ImVec2(o.x + t, top), ImVec2(o.x, top + t * 1.1f), oc);
+            }
         }
         // The viewed marker (the active viewer's A pipe comes from here).
         if (app.viewed == n->name) {
-            const float tx = p1.x + 4 * g.zoom;
-            dl->AddRectFilled(ImVec2(tx, p0.y), ImVec2(tx + 5 * g.zoom, p1.y), theme().accent, 1);
+            const float tx = p1.x + 4 * g.zoom, ty = p1.y + 4 * g.zoom;
+            if (gFlowRight) dl->AddRectFilled(ImVec2(p0.x, ty), ImVec2(p1.x, ty + 4 * g.zoom), theme().accent, 1);  // (the output is on the right)
+            else dl->AddRectFilled(ImVec2(tx, p0.y), ImVec2(tx + 5 * g.zoom, p1.y), theme().accent, 1);
         }
         // Animated (keyframes, shape keys, baked tracks or transforms): a little curve-and-key badge
         // on the node's top-left corner.

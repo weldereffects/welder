@@ -30,6 +30,7 @@
 #include "../core/Engine.h"
 #include "../core/FrameList.h"
 #include "../core/Mcp.h"
+#include "../core/NetPath.h"
 #include "../core/NkExport.h"
 #include "../core/SafeWrite.h"
 #include "../core/ScriptApi.h"
@@ -81,6 +82,20 @@ std::vector<std::string> split(const std::string& s, char sep) {
     while (std::getline(ss, it, sep))
         if (!it.empty()) r.push_back(it);
     return r;
+}
+
+// The folders picked in the editor's Preferences (settings.json), for a run that names none: the cache folder and
+// the ML folder. Environment variables and the options win over them.
+void usePreferences() {
+    try {
+        std::ifstream in(std::filesystem::path(brand::configDir()) / "settings.json");
+        if (!in) return;
+        const json j = json::parse(in, nullptr, false);
+        if (!j.is_object()) return;
+        if (auto it = j.find("cache_dir"); it != j.end() && it->is_string()) setCacheRoot(it->get<std::string>());
+        if (auto it = j.find("ml_home"); it != j.end() && it->is_string()) ml::setPreferredHome(it->get<std::string>());
+    } catch (const std::exception&) {  // (no settings: the defaults)
+    }
 }
 
 struct Args {
@@ -197,6 +212,7 @@ int cmdRender(const Args& a) {
                 std::printf("frame %g  %s  %.1f ms\n", f, w->name.c_str(), ms);
                 std::fflush(stdout);
             }
+            engine.cache().frameDone();
         }
     } catch (...) {
         for (Node* w : writes) {
@@ -288,6 +304,9 @@ private:
 void attachResult(mlnodes::MLNode* m, const std::string& slot, const std::string& key) {
     mlnodes::setJobSlot(m, slot, "job", key);
     mlnodes::setJobSlot(m, slot, "result", key);
+    // where it is, for a machine whose own cache folder is another one (the artist's, after a farm's run)
+    const auto jobs = ml::fsPath(ml::jobDir(key)).parent_path();
+    if (jobs.filename() == "ml-jobs") mlnodes::setJobSlot(m, slot, "cache", netpath::toUnc(absolutePath(ml::pathString(jobs.parent_path()))));
     m->resultAttached(slot, key);
     m->paramsChanged();
 }
@@ -404,9 +423,18 @@ int cmdRun(const Args& a) {
                 if (ml::jobResult(key)) {
                     line("the cache folder has this result already: using it");
                 } else {
+                    struct Scratch {
+                        std::string dir;
+                        ~Scratch() {
+                            std::error_code ec;
+                            if (!dir.empty()) std::filesystem::remove_all(ml::fsPath(dir), ec);
+                        }
+                    } scratch{mlnodes::inputScratch(plan, *m, engine)};
+                    if (!scratch.dir.empty()) line("the cache folder is on the network: the input frames go to " + scratch.dir);
                     mlnodes::writeJob(
                         plan, name, engine, [&](const std::function<void(Comp*)>& fn) { fn(comp.get()); },
-                        [&](int done, int total, const std::string& w) { line(w + " (" + std::to_string(done + 1) + " of " + std::to_string(total) + ")"); });
+                        [&](int done, int total, const std::string& w) { line(w + " (" + std::to_string(done + 1) + " of " + std::to_string(total) + ")"); },
+                        scratch.dir);
                     // the model needs the memory more than the frames kept for reuse
                     engine.cache().clear();
                     engine.clearAssembled();
@@ -649,6 +677,7 @@ int main(int argc, char** argv) {
             if (std::string p = Process::findInPath(exe); !p.empty()) exe = p;
         ml::setAppDir(std::filesystem::path(absolutePath(exe)).parent_path().string());
     }
+    usePreferences();
     registerBuiltinNodes();
     registerOfxPlugins();
     if (argc < 2) { usage(); return 2; }

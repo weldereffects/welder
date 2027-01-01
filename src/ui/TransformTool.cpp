@@ -62,6 +62,11 @@ Format nodeFormatUI(App& app, Node* n, double f) {
     }
 }
 
+double nodeAspectUI(App& app, Node* n, double f) {
+    const double p = nodeFormatUI(app, n, f).pixelAspect;
+    return p > 0.01 && p < 100 ? p : 1;
+}
+
 Node* activeTransform2D(App& app) {
     Node* n = activeToolNode(app);
     return n && (n->type == "Transform" || n->type == "TransformMasked" || n->type == "Position" || n->type == "FourPoint" ||
@@ -71,7 +76,8 @@ Node* activeTransform2D(App& app) {
 }
 
 // GridWarp's two grids and the points of the one being edited: click, Shift+click or drag a box to select,
-// drag to move what's selected; selected points show the handles of their tangents. False: the grids are drawn
+// drag to move what's selected; selected points show the handles of their tangents (Ctrl+drag one: broken, that
+// side only). False: the grids are drawn
 // and the transform jack goes over them ("handles": transform).
 static bool gridWarpViewer(App& app, Node* n, Transform2DState& st, ImDrawList* dl, const ViewXf& xf, bool inside, bool hovered) {
     using namespace gridwarp;
@@ -117,7 +123,7 @@ static bool gridWarpViewer(App& app, Node* n, Transform2DState& st, ImDrawList* 
     auto at = [&](size_t k) { return xf.toScreen(g.p[k][0], g.p[k][1]); };
     // a tangent handle: the Bezier control point beside its point (0, 1: along the row; 2, 3: up the column)
     auto handle = [&](int k, int h) {
-        const P2& t = h < 2 ? g.u[k] : g.v[k];
+        const P2& t = h < 2 ? (h & 1 ? g.u2[k] : g.u[k]) : (h & 1 ? g.v2[k] : g.v[k]);
         const double s = (h & 1 ? -1.0 : 1.0) / 3;
         return xf.toScreen(g.p[k][0] + t[0] * s, g.p[k][1] + t[1] * s);
     };
@@ -146,7 +152,7 @@ static bool gridWarpViewer(App& app, Node* n, Transform2DState& st, ImDrawList* 
         dl->AddRectFilled(ImVec2(q.x - r, q.y - r), ImVec2(q.x + r, q.y + r), sel || (int)k == hot ? kHot : mine);
     }
 
-    if (hovered && inside && !io.KeyAlt && !io.KeyCtrl && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+    if (hovered && inside && !io.KeyAlt && (!io.KeyCtrl || (hot < 0 && hotTan >= 0)) && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
         st.node = name;
         st.startImg = mi;
         st.changed = false;
@@ -160,6 +166,7 @@ static bool gridWarpViewer(App& app, Node* n, Transform2DState& st, ImDrawList* 
             st.drag = Transform2DState::Drag::Tangent;
             st.corner = hotTan;
             st.handle = hotHandle;
+            st.breakTangent = io.KeyCtrl;
         } else {
             if (!io.KeyShift) st.gridSel.clear();
             st.drag = Transform2DState::Drag::Box;
@@ -199,15 +206,23 @@ static bool gridWarpViewer(App& app, Node* n, Transform2DState& st, ImDrawList* 
         const int k = st.corner, h = st.handle;
         const double s = h & 1 ? -3 : 3;
         const P2 t = back.dir({(mi.x - g.p[k][0]) * s, (mi.y - g.p[k][1]) * s});
-        const P2 u = h < 2 ? t : back.dir(g.u[k]), v = h < 2 ? back.dir(g.v[k]) : t;
+        // right, left, above, below; whole: the handle opposite turns with it
+        const bool broken = st.breakTangent || g.own[k] == 2;
+        std::array<P2, 4> side = {back.dir(g.u[k]), back.dir(g.u2[k]), back.dir(g.v[k]), back.dir(g.v2[k])};
+        side[h] = t;
+        if (!broken) side[h ^ 1] = t;
         const size_t count = g.p.size();
-        app.edit([name, key, k, u, v, count, f, autokey](Comp& c) {
+        app.edit([name, key, k, side, broken, count, f, autokey](Comp& c) {
             Node* x = c.find(name);
             if (!x) return;
             json& q = storedTangents(x->params, key, count)[k];
             if (!q.is_array() || q.size() < 4) q = json::array({0, 0, 0, 0});
-            const double val[4] = {u[0], u[1], v[0], v[1]};
-            for (int i = 0; i < 4; ++i) setNumber(q[i], f, val[i], autokey);
+            if (broken && q.size() < 8) {  // (from here the two sides have keys of their own: both start as they were)
+                const json was = q;
+                for (int i = 0; i < 4; ++i) q.push_back(was[i]);
+            }
+            const double val[8] = {side[0][0], side[0][1], side[2][0], side[2][1], side[1][0], side[1][1], side[3][0], side[3][1]};
+            for (int i = 0; i < (int)std::min<size_t>(8, q.size()); ++i) setNumber(q[i], f, val[i], autokey);
             x->paramsChanged();
         });
     }

@@ -218,6 +218,7 @@ std::vector<StrokePt> strokePoints(const json& stroke, double frame, const Xf& p
 // as fractions of its length, "build_up", "pressure" {"size", "opacity", "hardness"}).
 struct Brush {
     double size = 25, hardness = 0.2, spacing = 0.1;
+    double aspect = 1;                // the pixel aspect its dabs are round at (size across is divided by it)
     double writeOn = 0, writeOff = 1;  // the part of the stroke drawn (0-1 along its length)
     bool buildUp = false;              // overlapping dabs add up (off: the most of them)
     bool pSize = true, pOpacity = false, pHardness = false;  // what pen pressure changes

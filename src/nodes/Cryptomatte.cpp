@@ -193,9 +193,36 @@ Layer layerAt(const ChannelSet& cs, const std::string& prefix) {  // prefix: the
     }
     return L;
 }
+
+std::string tailOf(const std::string& s) { return s.substr(s.rfind('.') == std::string::npos ? 0 : s.rfind('.') + 1); }
+std::string viewOf(const std::string& s) { return s.rfind('.') == std::string::npos ? "" : s.substr(0, s.rfind('.')); }
+bool anyView(const std::string& view) { return view.empty() || view == "any"; }
+
+// The names before "00." of the cryptomattes in `cs`, in full.
+std::vector<std::string> cryptoPrefixes(const ChannelSet& cs) {
+    // <layer>00.R with its G: named crypto-something (any renderer's own name for it, such as
+    // Redshift's cryptoMesh, #120), or with a second rank (<layer>01.R) as cryptomattes have
+    std::vector<std::string> full;
+    for (auto& c : cs) {
+        if (c.size() < 5) continue;
+        const std::string end = c.substr(c.size() - 4);
+        if (end != "00.R" && end != "00.r") continue;
+        const std::string pre = c.substr(0, c.size() - 4), tail = tailOf(pre);
+        if (tail.empty() || layerAt(cs, pre).id.empty()) continue;
+        if (normName(tail).find("crypto") == std::string::npos && layerAt(cs, pre).id.size() < 3) continue;
+        full.push_back(pre);
+    }
+    return full;
+}
 }  // namespace
 
-Layer findLayer(const ChannelSet& cs, const std::string& layer) {
+Layer findLayer(const ChannelSet& cs, const std::string& layer, const std::string& view) {
+    if (!anyView(view)) {
+        const std::string want = normName(tailOf(layer));
+        for (auto& f : cryptoPrefixes(cs))
+            if (viewOf(f) == view && normName(tailOf(f)) == want) return layerAt(cs, f);
+        return Layer();
+    }
     // Exact name first (Blender, Welder's own renders: cryptoobject00.R), then the
     // spellings other renderers write: Arnold crypto_object00.R, V-Ray / Redshift
     // CryptoObject00.R, and multi-layer paths such as ViewLayer.CryptoObject00.R.
@@ -216,14 +243,14 @@ Layer findLayer(const ChannelSet& cs, const std::string& layer) {
     return L;
 }
 
-std::vector<Layer> layersFor(const ChannelSet& cs, const std::string& layer) {
+std::vector<Layer> layersFor(const ChannelSet& cs, const std::string& layer, const std::string& view) {
     std::vector<Layer> r;
     if (layer != "all") {
-        r.push_back(findLayer(cs, layer));
+        r.push_back(findLayer(cs, layer, view));
         if (r[0].id.empty()) r.clear();
         return r;
     }
-    for (auto& l : layerNames(cs)) r.push_back(findLayer(cs, l));
+    for (auto& l : layerNames(cs, view)) r.push_back(findLayer(cs, l, view));
     return r;
 }
 
@@ -233,38 +260,34 @@ std::vector<std::pair<std::string, std::string>> matteChannels(const Params& p) 
     if (base.empty() || base == "rgba") base = "matte";
     const std::string mode = p.str("output", "alpha");
     if (mode == "matte channel") r.emplace_back(base + ".A", "");
-    if (mode == "a channel each")
-        for (auto& e : splitList(p.str("matte_list", ""))) {
-            float id;
-            if (!entryId(e, id)) continue;
-            std::string c = layerroute::cleanName(e), n = c;
+    if (mode == "a channel each") {
+        auto add = [&](const std::string& c, const std::string& e) {
+            std::string n = c;
             auto taken = [&] { return std::any_of(r.begin(), r.end(), [&](auto& x) { return x.first == base + "." + n; }); };
             for (int k = 2; taken(); ++k) n = c + "_" + std::to_string(k);
             r.emplace_back(base + "." + n, e);
-        }
+        };
+        for (auto& e : splitList(p.str("matte_list", "")))
+            if (float id; entryId(e, id)) add(layerroute::cleanName(e), e);
+        if (!r.empty()) add("Combined", "");  // and all of them in one
+    }
     return r;
 }
 
-std::vector<std::string> layerNames(const ChannelSet& cs) {
-    // <layer>00.R with its G: named crypto-something (any renderer's own name for it, such as
-    // Redshift's cryptoMesh, #120), or with a second rank (<layer>01.R) as cryptomattes have
-    std::vector<std::string> out, full;
-    for (auto& c : cs) {
-        if (c.size() < 5) continue;
-        const std::string end = c.substr(c.size() - 4);
-        if (end != "00.R" && end != "00.r") continue;
-        const std::string pre = c.substr(0, c.size() - 4);
-        const auto dot = pre.rfind('.');
-        const std::string tail = dot == std::string::npos ? pre : pre.substr(dot + 1);
-        if (tail.empty() || layerAt(cs, pre).id.empty()) continue;
-        if (normName(tail).find("crypto") == std::string::npos && layerAt(cs, pre).id.size() < 3) continue;
-        full.push_back(pre);
-    }
+std::vector<std::string> viewLayers(const ChannelSet& cs) {
+    std::vector<std::string> out;
+    for (auto& f : cryptoPrefixes(cs))
+        if (const std::string v = viewOf(f); !v.empty() && std::find(out.begin(), out.end(), v) == out.end()) out.push_back(v);
+    return out;
+}
+
+std::vector<std::string> layerNames(const ChannelSet& cs, const std::string& view) {
+    std::vector<std::string> out, full = cryptoPrefixes(cs);
+    if (!anyView(view)) std::erase_if(full, [&](const std::string& f) { return viewOf(f) != view; });
     // the short name, unless two view layers have one each (#245): then both in full
     for (auto& f : full) {
-        auto tail = [](const std::string& s) { return s.substr(s.rfind('.') == std::string::npos ? 0 : s.rfind('.') + 1); };
-        const bool twice = std::any_of(full.begin(), full.end(), [&](const std::string& o) { return o != f && normName(tail(o)) == normName(tail(f)); });
-        out.push_back(twice ? f : tail(f));
+        const bool twice = std::any_of(full.begin(), full.end(), [&](const std::string& o) { return o != f && normName(tailOf(o)) == normName(tailOf(f)); });
+        out.push_back(twice ? f : tailOf(f));
     }
     return out;
 }
@@ -287,8 +310,9 @@ namespace {
 class CryptomatteNode : public Node {
 public:
     LayerNeed layersNeeded(const LayerNeed& out) const override {
-        LayerNeed n = Node::layersNeeded(out);
+        LayerNeed n = out;  // (the view layer's name would keep everything in it)
         n.crypto = true;
+        n.add(params.str("layer", "cryptoobject"));
         return n;
     }
     int maxInputs() const override { return 1; }
@@ -305,8 +329,8 @@ public:
         if (!input(0)) return;
         ImagePtr src = a.fetch(input(0), a.region);
         out.copyFrom(*src);
-        std::string layer = params.str("layer", "cryptoobject");
-        const std::vector<Layer> Ls = layersFor(src->channels, layer);
+        const std::string layer = params.str("layer", "cryptoobject"), view = params.str("view_layer", "any");
+        const std::vector<Layer> Ls = layersFor(src->channels, layer, view);
         if (Ls.empty())
         {
             std::string seen;  // name the cryptomatte-looking layers the input does have
@@ -316,7 +340,7 @@ public:
                 std::string l = c.substr(0, p);
                 if (seen.find(l) == std::string::npos) seen += (seen.empty() ? "" : ", ") + l;
             }
-            throw RenderError(name + ": the input has no " + (layer == "all" ? "cryptomatte" : layer + "00") + " channels" +
+            throw RenderError(name + ": the input has no " + (layer == "all" ? "cryptomatte" : layer + "00") + " channels" + (anyView(view) ? "" : " in the view layer " + view) +
                               (seen.empty() ? std::string(" (enable cryptomatte on the render, and pick its layer)")
                                             : " (it has: " + seen + "; pick it in the layer menu)"));
         }
@@ -332,13 +356,14 @@ public:
         struct Own {
             int ch;
             uint32_t id;
+            bool all;
         };
         std::vector<Own> own;
         const bool each = mode == "a channel each";
         for (auto& [ch, e] : matteChannels(params)) {
             float id = 0;
             if (!e.empty()) entryId(e, id);
-            own.push_back({out.ch(ch), bitsOf(id)});
+            own.push_back({out.ch(ch), bitsOf(id), e.empty()});
         }
         for (int y = a.region.y1; y < a.region.y2; ++y)
             for (int x = a.region.x1; x < a.region.x2; ++x) {
@@ -348,6 +373,7 @@ public:
                 float col[3] = {0, 0, 0};
                 if (each)
                     for (auto& w : own) {
+                        if (w.all) continue;
                         float best = 0;
                         for (auto& L : Ls) {
                             float t = 0;
@@ -380,6 +406,8 @@ public:
                 m = std::clamp(m, 0.0f, 1.0f);
                 if (inv) m = 1 - m;
                 if (each) {
+                    for (auto& w : own)
+                        if (w.all && w.ch >= 0) o[w.ch] = m;
                 } else if (mode == "matte channel") {
                     if (!own.empty() && own[0].ch >= 0) o[own[0].ch] = m;
                 } else if (mode == "premultiplied rgba") {  // the matte as alpha, colour cut out by it

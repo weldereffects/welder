@@ -1815,6 +1815,11 @@ static void drawPreferences(App& app, UiState& ui) {
     if (kit::checkbox("Right-angle pipes", &app.rightAnglePipes,
                       "Pipes run straight down and across with square corners, instead of in straight lines from node to node"))
         app.saveSettings();
+    if (kit::checkbox("Graph runs left to right", &app.graphLeftToRight,
+                      "The main pipe goes from left to right: into a node on its left, out on its right, with A and mask inputs\n"
+                      "above and below. New nodes and auto-align (Alt+Shift+A) follow it. Off: top to bottom.\n"
+                      "Nodes already in a comp stay where they are: auto-align lays them out the new way."))
+        app.saveSettings();
     if (kit::checkbox("A and mask inputs on the side", &app.sidePorts,
                       "B stays on top of Merge-type nodes, so the B pipe runs straight down. A inputs (A2, A3...) and masks\n"
                       "come in on the left or right side, whichever faces the node they come from.\n"

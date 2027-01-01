@@ -33,6 +33,7 @@ os.environ.setdefault("OPENCV_IO_ENABLE_OPENEXR", "1")  # before anything import
 import numpy as np
 
 MODEL_ID = "corridorkey-2"
+HALF_MAX = 65504.0
 
 
 # ---------------------------------------------------------------- the environment
@@ -179,7 +180,7 @@ def hint_matte(seq, frame, channel):
 
 def write_inputs(ctx, p, src, hint, work):
     """Welder's frames -> CorridorKey's: scene-linear EXR plates and 16-bit PNG hints, numbered from 0
-    (it reads a folder in name order). Returns (frames, (w, h), initial_hint_path, hint_dir, plate_dir)."""
+    (it takes a folder of images and reads it in name order, so Welder's .npy frames have to become that). Returns (frames, (w, h), initial_hint_path, hint_dir, plate_dir)."""
     import cv2
     frames = list(src.frames)
     w, h = work_size(src.width, src.height, int(p.get("max_size", 0) or 0))
@@ -187,7 +188,8 @@ def write_inputs(ctx, p, src, hint, work):
     os.makedirs(in_dir, exist_ok=True)
     exr = exr_flags(cv2)
 
-    def put(i, rgb):
+    def put(i, f):
+        rgb = np.nan_to_num(src.rgb(f).astype(np.float32), posinf=HALF_MAX, neginf=-HALF_MAX)
         if rgb.shape[1] != w or rgb.shape[0] != h:
             rgb = cv2.resize(rgb, (w, h), interpolation=cv2.INTER_AREA)
         if not cv2.imwrite(os.path.join(in_dir, f"plate_{i:06d}.exr"), np.ascontiguousarray(rgb[..., ::-1]), exr):
@@ -196,7 +198,7 @@ def write_inputs(ctx, p, src, hint, work):
     with _Pool() as pool:  # OpenCV lets go of the GIL while it scales and writes: a few frames at once
         for i, f in enumerate(frames):
             ctx.progress(0.01 + 0.07 * i / max(1, len(frames)), f"writing frame {f}")
-            pool.submit(put, i, np.nan_to_num(src.rgb(f).astype(np.float32)))
+            pool.submit(put, i, f)
     first_hint, hint_dir = None, None
     mode = str(p.get("hint_frames", "every frame"))
     if hint is not None and mode != "none":
@@ -208,26 +210,86 @@ def write_inputs(ctx, p, src, hint, work):
             raise RuntimeError(f"the hint input has no frame {missing[0]}")
         hdir = os.path.join(work, "hint")
         os.makedirs(hdir, exist_ok=True)
-        for i, f in enumerate(use):
+
+        def put_hint(i, f):
             m = hint_matte(hint, f, channel)
             if m.shape[1] != w or m.shape[0] != h:
                 m = cv2.resize(m, (w, h), interpolation=cv2.INTER_AREA)
             path = os.path.join(hdir, f"hint_{i:06d}.png")
-            cv2.imwrite(path, (np.clip(m, 0, 1) * 65535.0 + 0.5).astype(np.uint16))
-            if i == 0:
-                first_hint = path
+            if not cv2.imwrite(path, (np.clip(m, 0, 1) * 65535.0 + 0.5).astype(np.uint16), [cv2.IMWRITE_PNG_COMPRESSION, 1]):
+                raise RuntimeError(f"couldn't write the hint to {path} (is the disk full?)")
+
+        with _Pool() as pool:
+            for i, f in enumerate(use):
+                ctx.progress(0.08, f"writing hint {f}")
+                pool.submit(put_hint, i, f)
+        first_hint = os.path.join(hdir, "hint_000000.png")
         if mode != "first frame":
             hint_dir = hdir
     return frames, (w, h), first_hint, hint_dir, in_dir
 
 
 def exr_flags(cv2):
-    """Float EXR, uncompressed: the plates are read once, by CorridorKey on this machine, so compressing them
-    only costs time (OpenCV builds without the compression flag: their default)."""
-    flags = [cv2.IMWRITE_EXR_TYPE, cv2.IMWRITE_EXR_TYPE_FLOAT]
+    """Half float EXR, uncompressed: Welder's frames are half float already, and the plates are read once, by
+    CorridorKey on this machine, so compressing them only costs time (OpenCV builds without the compression flag:
+    their default)."""
+    flags = [cv2.IMWRITE_EXR_TYPE, cv2.IMWRITE_EXR_TYPE_HALF]
     if hasattr(cv2, "IMWRITE_EXR_COMPRESSION") and hasattr(cv2, "IMWRITE_EXR_COMPRESSION_NO"):
         flags += [cv2.IMWRITE_EXR_COMPRESSION, cv2.IMWRITE_EXR_COMPRESSION_NO]
     return flags
+
+
+def on_network(path):
+    """Is path on a network share (not a disk of this machine)? False when that can't be told."""
+    p = os.path.abspath(path)
+    if os.name == "nt":
+        if p.startswith("\\\\"):
+            return True
+        try:
+            import ctypes
+            return ctypes.windll.kernel32.GetDriveTypeW(os.path.splitdrive(p)[0] + "\\") == 4  # DRIVE_REMOTE
+        except Exception:  # noqa: BLE001
+            return False
+    best, kind = "", ""
+    try:
+        with open("/proc/mounts", encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                mount, fs = ln.split()[1:3]
+                mount = mount.replace("\\040", " ")
+                if (p == mount or p.startswith(mount.rstrip("/") + "/")) and len(mount) >= len(best):
+                    best, kind = mount, fs
+    except (OSError, ValueError):
+        return False
+    return kind.startswith(("nfs", "cifs", "smb"))
+
+
+def work_folder(ctx, pixels):
+    """Where CorridorKey's own files go: the plates as EXR, its features for the whole clip and its output, tens of
+    GB that it writes and reads again and again. In the job's folder, unless that's on a network share (a render
+    farm's cache folder): then on this machine's disk, when it has room. WELDER_ML_SCRATCH names a folder for it.
+    `pixels`: of the whole clip."""
+    import tempfile
+    inside = os.path.join(ctx.jobdir, "corridorkey")
+    picked = os.environ.get("WELDER_ML_SCRATCH") or os.environ.get("STRATA_ML_SCRATCH")
+    if not picked and not on_network(ctx.jobdir):
+        return inside
+    base = picked or tempfile.gettempdir()
+    need = pixels * 40 + 5e9  # plates 6 bytes a pixel, output 8, the carried matte and the features the rest
+    try:
+        os.makedirs(base, exist_ok=True)
+        free = shutil.disk_usage(base).free
+        if free < need:
+            ctx.log(f"working in the job's folder: {base} has {free / 1e9:.0f} GB free, and about {need / 1e9:.0f} GB are "
+                    "needed (WELDER_ML_SCRATCH names another folder)")
+            return inside
+        if not picked and on_network(base):
+            return inside
+    except OSError as e:
+        ctx.log(f"working in the job's folder: {base}: {e}")
+        return inside
+    work = os.path.join(base, f"welder-{os.path.basename(os.path.normpath(ctx.jobdir))}")
+    ctx.log(f"working files in {work}")
+    return work
 
 
 class _Pool:
@@ -318,7 +380,7 @@ def inference_config(p, fps, temp_dir, dev=None):
     from corridorkey.runtime import InferenceConfig
     window = int(p.get("window", 0) or 0)
     cfg = InferenceConfig(
-        outputs={"cutout"}, output_format="exr", exr_dtype="float",
+        outputs={"cutout"}, output_format="exr", exr_dtype="half",
         frame_dir_linear=True, frame_dir_fps=float(fps or 24.0),
         despill_strength=float(min(1.0, max(0.0, p.get("despill", 0.5)))),
         hint_quality=float(min(1.0, max(0.05, p.get("hint_quality", 0.95)))),
@@ -414,6 +476,64 @@ class cuda_calls_to:
         return False
 
 
+class _Background:
+    """A call on its own thread; result() gives its value or raises what it raised."""
+
+    def __init__(self, fn):
+        self.value = self.error = None
+
+        def go():
+            try:
+                self.value = fn()
+            except BaseException as e:  # noqa: BLE001
+                self.error = e
+
+        self.thread = threading.Thread(target=go, daemon=True)
+        self.thread.start()
+
+    def done(self):
+        return not self.thread.is_alive()
+
+    def result(self):
+        self.thread.join()
+        if self.error is not None:
+            raise self.error
+        return self.value
+
+
+def load_on(ctx, root, dev):
+    """CorridorKey's model on dev, or on the CPU when its driver can't take it: (model, the device used)."""
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from corridorkey import runtime as ck_runtime
+    from corridorkey.runtime import RuntimePaths, load_model
+    if hasattr(ck_runtime, "safe_remove") and not getattr(ck_runtime.safe_remove, "_welder", False):
+        ck_runtime.safe_remove = tolerant_remove(ck_runtime.safe_remove, ctx.log)
+        ck_runtime.safe_remove._welder = True
+    ctx.log(f"CorridorKey on {dev.describe()}")
+    t0 = time.time()
+    try:
+        model = load_model(RuntimePaths.from_package(root), device=dev.torch_device)
+    except Exception as e:  # noqa: BLE001
+        if dev.kind in ("cuda", "rocm", "cpu"):
+            raise
+        # DirectML / XPU drivers that can't take the model (#113: "Catastrophic failure" on a Radeon 8060S):
+        # key on the CPU instead of failing, and say so
+        why = str(e).strip().splitlines()[0][:300] if str(e).strip() else type(e).__name__
+        ctx.log(f"CorridorKey couldn't load on {dev.describe()} ({why}): keying on the CPU instead (slow)")
+        from ..device import cpu, empty_cache
+        model = None
+        empty_cache()
+        dev = cpu()
+        try:
+            model = load_model(RuntimePaths.from_package(root), device=dev.torch_device)
+        except Exception as e2:  # noqa: BLE001
+            raise RuntimeError(f"CorridorKey couldn't load on the GPU ({why}) or on the CPU "
+                               f"({str(e2).strip().splitlines()[0][:200] if str(e2).strip() else type(e2).__name__})") from e2
+    ctx.log(f"loaded in {time.time() - t0:.0f} s")
+    return model, dev
+
+
 def run_core(ctx, p):
     src = ctx.input("src")
     if src is None:
@@ -430,41 +550,21 @@ def run_core(ctx, p):
         raise RuntimeError("CorridorKey needs a GPU: an NVIDIA RTX (CUDA), an AMD Radeon (DirectML on Windows, ROCm on "
                            "Linux) or an Intel Arc (XPU), with ML setup run for it. Set WELDER_ML_DEVICE=cpu to key "
                            "on the CPU anyway (very slow)")
-    work = os.path.join(ctx.jobdir, "corridorkey")
+    work = work_folder(ctx, float(src.width) * src.height * max(1, len(src.frames)))
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(work, exist_ok=True)
     try:
+        # Loading the model takes a minute or more, and so does writing the plates of a long clip: both at once
+        loading = _Background(lambda: load_on(ctx, root, dev))
         frames, (w, h), first_hint, hint_dir, in_dir = write_inputs(ctx, p, src, hint, work)
         n = len(frames)
-        if root not in sys.path:
-            sys.path.insert(0, root)
-        from corridorkey import runtime as ck_runtime
-        from corridorkey.runtime import RuntimePaths, load_model, run_inference
-        if hasattr(ck_runtime, "safe_remove") and not getattr(ck_runtime.safe_remove, "_welder", False):
-            ck_runtime.safe_remove = tolerant_remove(ck_runtime.safe_remove, ctx.log)
-            ck_runtime.safe_remove._welder = True
-        from corridorkey.video_io import WriterConfig
         ctx.progress(0.09, "loading CorridorKey", force=True)
-        ctx.log(f"CorridorKey on {dev.describe()}")
-        try:
-            model = load_model(RuntimePaths.from_package(root), device=dev.torch_device)
-        except Exception as e:  # noqa: BLE001
-            if dev.kind in ("cuda", "rocm", "cpu"):
-                raise
-            # DirectML / XPU drivers that can't take the model (#113: "Catastrophic failure" on a Radeon 8060S):
-            # key on the CPU instead of failing, and say so
-            why = str(e).strip().splitlines()[0][:300] if str(e).strip() else type(e).__name__
-            ctx.log(f"CorridorKey couldn't load on {dev.describe()} ({why}): keying on the CPU instead (slow)")
-            ctx.progress(0.1, f"{dev.label} couldn't load CorridorKey: keying on the CPU (slow)", force=True)
-            from ..device import cpu, empty_cache
-            model = None
-            empty_cache()
-            dev = cpu()
-            try:
-                model = load_model(RuntimePaths.from_package(root), device=dev.torch_device)
-            except Exception as e2:  # noqa: BLE001
-                raise RuntimeError(f"CorridorKey couldn't load on the GPU ({why}) or on the CPU "
-                                   f"({str(e2).strip().splitlines()[0][:200] if str(e2).strip() else type(e2).__name__})") from e2
+        while not loading.done():
+            ctx.check()
+            time.sleep(0.1)
+        model, dev = loading.result()
+        from corridorkey.runtime import run_inference
+        from corridorkey.video_io import WriterConfig
         ctx.check()
         if dev.kind not in ("cuda", "rocm"):
             float_inputs(model)
@@ -487,11 +587,28 @@ def run_core(ctx, p):
                 sys.stdout = old
                 state["done"] = True
 
+        import cv2
+
+        def save(i, path):
+            bgra = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+            if bgra is None or bgra.ndim != 3 or bgra.shape[2] != 4:
+                raise RuntimeError(f"couldn't read CorridorKey's output {os.path.basename(path)}")
+            rgba = np.nan_to_num(bgra[..., [2, 1, 0, 3]].astype(np.float32))
+            rgba[..., 3] = np.clip(rgba[..., 3], 0.0, 1.0)
+            ctx.write_frame("rgba", frames[i], rgba, channels=["R", "G", "B", "A"], dtype=np.float16)
+
         t = threading.Thread(target=go, daemon=True)  # a cancel ends the process, and with it this thread
         t.start()
+        # Its frames become Welder's as they come (it writes them in order: one is whole once the next is there)
+        saved = 0
+        out_pool = _Pool()
         while not state["done"]:
             done_w, total_w = tee.windows
-            written = len(_cutouts(out_dir))
+            paths = _cutouts(out_dir)
+            written = len(paths)
+            while saved < min(written - 1, n):
+                out_pool.submit(save, saved, paths[saved])
+                saved += 1
             frac = max(done_w / total_w if total_w else 0.0, written / n)
             ctx.progress(0.12 + 0.78 * min(1.0, frac),
                          f"keying: window {done_w} of {total_w}" if total_w else "keying: preparing the clip")
@@ -502,20 +619,11 @@ def run_core(ctx, p):
         paths = _cutouts(out_dir)
         if len(paths) < n:
             raise RuntimeError(f"CorridorKey wrote {len(paths)} of {n} frames")
-        import cv2
-
-        def get(path):
-            bgra = cv2.imread(path, cv2.IMREAD_UNCHANGED)
-            if bgra is None or bgra.ndim != 3 or bgra.shape[2] != 4:
-                raise RuntimeError(f"couldn't read CorridorKey's output {os.path.basename(path)}")
-            rgba = np.nan_to_num(bgra[..., [2, 1, 0, 3]].astype(np.float32))
-            rgba[..., 3] = np.clip(rgba[..., 3], 0.0, 1.0)
-            return rgba
-
-        with _Pool() as pool:  # decoded a few at once, saved in order
-            for i, rgba in enumerate(pool.map(get, paths[:n])):
-                ctx.progress(0.9 + 0.1 * i / n, f"reading frame {frames[i]}")
-                ctx.write_frame("rgba", frames[i], rgba, channels=["R", "G", "B", "A"], dtype=np.float16)
+        with out_pool as pool:
+            for i in range(saved, n):
+                ctx.progress(0.9 + 0.1 * i / n, f"saving frame {frames[i]}")
+                pool.submit(save, i, paths[i])
+        ctx.outputs["rgba"]["frames"].sort()
         return ctx.result(message=f"keyed {n} frames" + (f" at {w}x{h}" if (w, h) != (src.width, src.height) else ""),
                           model=MODEL_ID, width=w, height=h, straight=True,
                           window=[int(cfg.hann_chunk), int(cfg.hann_stride)], low_vram=bool(cfg.low_vram))

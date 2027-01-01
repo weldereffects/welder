@@ -414,7 +414,7 @@ static void pickSpecial(App& app, PickerState& pk, int x, int y) {
     }
     std::string by = n->params.str("layer", "cryptoobject");
     if (by == "all") by = n->params.str("pick_by", "cryptoobject");
-    crypto::Layer L = crypto::findLayer(im->channels, by);
+    crypto::Layer L = crypto::findLayer(im->channels, by, n->params.str("view_layer", "any"));
     float id;
     if (L.id.empty() || !crypto::topId(px, L, id)) { app.message(name + ": no cryptomatte id there"); return; }
     std::string entry = crypto::nameFor(id);
@@ -556,20 +556,21 @@ static void wipeHandles(App& app, Node* vn, ViewerState& v, ImDrawList* dl, cons
 // node does to the picture. A Tracker set to "none" or to stabilise used to give no motion, or the
 // motion backwards; an AITracker wasn't offered at all (#225). False: nothing to follow here.
 static bool followable(const Node* n) { return n && (n->type == "Tracker" || n->type == "AITracker"); }
-static bool followMatrix(const App& app, const Node* n, double frame, track::H9& M) {
+static bool followMatrix(App& app, Node* n, double frame, track::H9& M) {
     if (!followable(n)) return false;
     json p = n->params.data;
     if (!p.is_object()) return false;
+    const double par = nodeAspectUI(app, n, frame);
     if (n->type == "AITracker") {
         p["output"] = "MatchMove";
         double m[9];
-        if (!aitrack::outputMatrix(p, frame, m, app.comp ? app.comp->firstFrame : 1.0)) return false;
+        if (!aitrack::outputMatrix(p, frame, m, app.comp ? app.comp->firstFrame : 1.0, par)) return false;
         for (int i = 0; i < 9; ++i) M.m[i] = m[i];
         return true;
     }
     const std::string mode = p.value("transform", std::string("none"));
     p["transform"] = mode.rfind("corner pin", 0) == 0 ? "corner pin match-move" : "match-move";
-    M = track::trackerMatrix(p, frame);
+    M = track::trackerMatrix(p, frame, par);
     return true;
 }
 
@@ -607,7 +608,7 @@ static bool followMiddle(const Node* n, double frame, double& x, double& y) {
     return count > 0;
 }
 // What the view rides on: the tracker's solve, or one point's own movement.
-static bool followMotion(const App& app, const Node* n, const std::string& point, double frame, track::H9& M) {
+static bool followMotion(App& app, Node* n, const std::string& point, double frame, track::H9& M) {
     if (point.empty()) return followMatrix(app, n, frame, M);
     for (const json& p : followPoints(n))
         if (followPointName(p) == point) {
@@ -618,7 +619,7 @@ static bool followMotion(const App& app, const Node* n, const std::string& point
 }
 // Starts following: the view centres on the point, or on the middle of the points in sight, so
 // zooming (about the view's centre while following) stays on the tracked area (#235).
-static void startFollow(const App& app, ViewerState& v, const Node* n, const std::string& point) {
+static void startFollow(App& app, ViewerState& v, Node* n, const std::string& point) {
     v.follow = n->name;
     v.followPoint = point;
     const double f = app.frame;
@@ -1613,7 +1614,7 @@ void activateViewer(App& app, UiState& ui, const std::string& name) {
 // Every viewer panel: the first Viewer node in the main "Viewer" panel, the others (Ctrl+I) in
 // panels of their own, docked beside it when they first appear.
 bool followInViewer(App& app, ViewerState& v, const std::string& node, const std::string& point) {
-    const Node* n = app.node(node);
+    Node* n = app.node(node);
     if (!followable(n)) return false;
     startFollow(app, v, n, point);
     return true;

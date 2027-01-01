@@ -1793,6 +1793,8 @@ int main(int argc, char** argv) {
                         app.rightAnglePipes = arg == "1";
                     } else if (what == "sideports") {  // Preferences: A and mask inputs on the side on (1) / off (0)
                         app.sidePorts = arg == "1";
+                    } else if (what == "leftright") {  // Preferences: the graph runs left to right (1) / top to bottom (0)
+                        app.graphLeftToRight = arg == "1";
                     } else if (what == "curved") {  // Preferences: curved pipes on (1) / off (0)
                         app.curvedPipes = arg == "1";
                     } else if (what == "gat") {  // gat=x,y: the mouse to that node graph point (then click / dclick / rclick)

@@ -167,6 +167,7 @@ ImagePtr TileCache::get(const Key& k, double* costMs) {
     }
     Entry& e = it->second;
     order_.erase(e.pos);
+    e.used = frames_;
     e.pos = order_.emplace(priority(e), k);  // used again: back to full value
     ++stats_.hits;
     if (costMs) *costMs = e.cost;
@@ -206,6 +207,27 @@ size_t TileCache::trim(size_t want) {
     return freed;
 }
 
+size_t TileCache::frameDone(size_t keep) {
+    std::lock_guard<std::mutex> l(m_);
+    if (!keep) keep = std::min(stats_.budget / 4, size_t(2) << 30);
+    size_t freed = 0;
+    for (auto o = order_.begin(); o != order_.end() && stats_.bytes > keep;) {
+        auto it = map_.find(o->second);
+        if (frames_ - it->second.used < 2) {
+            ++o;
+            continue;
+        }
+        const size_t b = it->second.img->bytes();
+        stats_.bytes -= b;
+        freed += b;
+        map_.erase(it);
+        o = order_.erase(o);
+    }
+    ++frames_;
+    stats_.entries = map_.size();
+    return freed;
+}
+
 void TileCache::putLocked(const Key& k, ImagePtr img, double costMs) {
     std::lock_guard<std::mutex> l(m_);
     if (map_.count(k)) return;
@@ -214,6 +236,7 @@ void TileCache::putLocked(const Key& k, ImagePtr img, double costMs) {
     Entry e;
     e.img = std::move(img);
     e.cost = costMs;
+    e.used = frames_;
     e.pos = order_.emplace(priority(e), k);
     map_.emplace(k, std::move(e));
     stats_.bytes += b;
@@ -394,18 +417,11 @@ void Engine::focus(const std::vector<Node*>& roots, const std::string& layer, do
         std::vector<Node*> order;
         std::map<Node*, std::vector<Node*>> ups;
         std::vector<std::pair<Node*, size_t>> stack;
-        bool many = false;
         auto open = [&](Node* n) {
             if (!n || ups.count(n)) return;
             std::vector<Node*> u = n->upstream();
             Node* to = nullptr;
             if (n->redirect(*this, frame, to) && to) u.push_back(to);  // (a Precomp's own nodes)
-            if (u.empty() && !many) {
-                try {
-                    many = (int)n->channels(*this, frame).size() > kFewChannels;
-                } catch (...) {  // (a missing file: the render reports it)
-                }
-            }
             ups[n] = std::move(u);
             stack.emplace_back(n, 0);
         };
@@ -417,6 +433,33 @@ void Engine::focus(const std::vector<Node*>& roots, const std::string& layer, do
                 if (i < u.size()) open(u[i++]);
                 else order.push_back(n), stack.pop_back();
             }
+        }
+        // Worth it when some node on the way has many channels, wherever they come from: a file, or Shuffles that
+        // build layers one by one. Their full counts: asked with the last focus out of the way, or the leaner
+        // pictures it makes would turn it off again.
+        auto forget = [&] {
+            std::lock_guard<std::mutex> l(memoM_);
+            chanMemo_.clear();
+            hashMemo_.clear();
+            leanMemo_.clear();
+        };
+        const bool had = !needs_.empty();
+        std::map<const Node*, Needs> last;
+        if (had) {
+            std::swap(last, needs_);
+            forget();
+        }
+        bool many = false;
+        for (Node* n : order) {  // (upstream first: each one's inputs are known already)
+            try {
+                many = (int)channels(n, frame).size() > kFewChannels;
+            } catch (...) {  // (a missing file: the render reports it)
+            }
+            if (many) break;
+        }
+        if (had) {
+            std::swap(last, needs_);
+            forget();
         }
         if (many) {
             LayerNeed shown;

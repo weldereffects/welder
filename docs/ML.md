@@ -339,12 +339,19 @@ ImageGen, GeoGen, LTX, Reconstruct, GaussianSplat, NeRF and Depth.
 
 **What each machine needs**
 
-* The same cache folder: that's where results are. Give `--cache-dir <folder>`, or
-  set `WELDER_CACHE_DIR`. The command line doesn't read Preferences (the cache folder
-  and the ML folder there). `welder render` takes `--cache-dir` too.
-* To run jobs: the ML setup and the node's models. A farm service often runs as
-  another user, who has another default ML home: give `--ml-home <folder>`, or set
-  `WELDER_ML_HOME`.
+* A cache folder they all reach: that's where results are. Give `--cache-dir <folder>`,
+  or set `WELDER_CACHE_DIR`. Without either, the cache folder picked in Preferences is
+  used. `welder render` takes `--cache-dir` too.
+* The comp remembers the cache folder a result was written to. A Welder with a cache
+  folder of its own (the artist's, on a local disk) looks there too, so the finished
+  frames show without setting anything.
+* To run jobs: the ML setup and the node's models. The ML folder picked in Preferences
+  is used. A farm service often runs as another user, who has other preferences and
+  another default ML home: give `--ml-home <folder>`, or set `WELDER_ML_HOME`.
+* Room on a local disk, when the cache folder is on the network: the input frames and
+  CorridorKey's working files (tens of GB for a long 4K clip) go to the temporary
+  folder, and only the finished frames go over the network. `WELDER_ML_SCRATCH` names
+  another folder for them. Without enough room they go in the cache folder.
 * Write access to the comp's folder, to save the result in the comp (or `--no-save`).
 
 **Options**
