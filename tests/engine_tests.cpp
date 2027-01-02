@@ -15561,6 +15561,109 @@ Connections:  {
         CHECK(!netpath::onNetwork(std::filesystem::temp_directory_path().string()));
     });
 
+    // (a square-pixel comp's own footprints are checked by the Erode, Median and WarpStabilize tests above)
+    test("sweep 27: Erode and Median work the same distance across and up on the picture as shown (#245)", [] {
+        auto at = [](double par, json nodes) {
+            return Comp::fromJson({{"strata", 1}, {"format", {{"width", 64}, {"height", 64}, {"pixel_aspect", par}}}, {"frame_range", {1, 10}}, {"fps", 24}, {"nodes", nodes}}, ".");
+        };
+        auto box = [](const char* n, double x0, double y0, double x1, double y1) {
+            return json{{"name", n}, {"type", "Rectangle"}, {"params", {{"area", {x0, y0, x1, y1}}, {"color", {1, 1, 1, 1}}}}};
+        };
+        auto erode = [](const char* n, const char* in, double size, const char* shape, double blur = 0) {
+            return json{{"name", n}, {"type", "Erode"}, {"inputs", {in}}, {"params", {{"size", size}, {"shape", shape}, {"blur", blur}}}};
+        };
+        auto sum = [](const ImagePtr& im, bool across, int line) {  // how much of the line is covered
+            double s = 0;
+            for (int i = 0; i < 64; ++i) s += across ? px(im, i, line, "A") : px(im, line, i, "A");
+            return s;
+        };
+        for (double par : {2.0, 0.5, 1.5}) {
+            auto c = at(par, json::array({box("Dot", 32, 32, 33, 33), box("Big", 12, 12, 52, 52), erode("Gs", "Dot", -6, "square"), erode("Gc", "Dot", -6, "circle"),
+                                          erode("Gf", "Dot", -5, "square"), erode("Sh", "Big", 4, "square"), erode("Bl", "Big", 0, "square", 8)}));
+            for (const char* n : {"Gs", "Gc"}) {
+                auto im = render(*c, n);
+                CHECK_NEAR(sum(im, true, 32), 1 + 2 * 6 / par, 1e-4);
+                CHECK_NEAR(sum(im, false, 32), 13, 1e-4);
+            }
+            CHECK_NEAR(sum(render(*c, "Gf"), true, 32), 1 + 2 * 5 / par, 1e-4);  // part of a pixel counts by that part
+            CHECK_NEAR(sum(render(*c, "Sh"), true, 32), 40 - 2 * 4 / par, 1e-4);
+            CHECK_NEAR(sum(render(*c, "Sh"), false, 32), 32, 1e-4);
+            CHECK(px(render(*c, "Gs"), 32 + (int)(6 / par), 38, "A") > 0.99f);  // a square's corner, which a circle hasn't
+            CHECK_NEAR(px(render(*c, "Gc"), 32 + (int)(6 / par), 38, "A"), 0, 1e-6);
+            auto bl = render(*c, "Bl");  // as soft 4 pixels up as 4 / par across
+            if (par != 1.5) CHECK_NEAR(px(bl, 32, 52 + 2, "A"), par == 2 ? px(bl, 52 + 1, 32, "A") + (px(bl, 52, 32, "A") - px(bl, 53, 32, "A")) * 0.25 : px(bl, 52 + 4, 32, "A"), 0.03);
+            // a tile on its own is the same as the whole picture
+            Engine e;
+            auto whole = e.renderRegion(c->find("Gc"), 1, Box(0, 0, 64, 64));
+            e.clearMemo();
+            auto part = e.renderRegion(c->find("Gc"), 1, Box(20, 24, 31, 40));
+            for (int y = 24; y < 40; ++y)
+                for (int x = 20; x < 31; ++x) CHECK_NEAR(px(part, x, y, "A"), px(whole, x, y, "A"), 1e-6);
+        }
+        // Median 4: a window of 9 up by 5 across at aspect 2 (and 17 across at 0.5)
+        json md = {{"name", "M"}, {"type", "Median"}, {"inputs", {"B"}}, {"params", {{"size", 4}}}};
+        auto mid = [&](double par, double w, double h) {
+            return px(render(*at(par, json::array({box("B", 32 - w, 32 - h, 33 + w, 33 + h), md})), "M"), 32, 32, "A");
+        };
+        CHECK_NEAR(mid(2, 2, 2), 1, 1e-6);    // 25 of 45
+        CHECK_NEAR(mid(2, 1, 3), 0, 1e-6);    // 21 of 45
+        CHECK_NEAR(mid(1, 2, 2), 0, 1e-6);    // 25 of 81
+        CHECK_NEAR(mid(0.5, 4, 4), 1, 1e-6);  // 81 of 153
+        CHECK_NEAR(mid(0.5, 3, 4), 0, 1e-6);  // 63 of 153
+    });
+
+    test("sweep 27: WarpStabilize measures and undoes turns on the picture as shown (#245)", [] {
+        const int W = 240, H = 270, N = 8;
+        const double par = 2;
+        json kx = json::array(), kr = json::array();
+        for (int f = 1; f <= N; ++f) kx.push_back({f, std::sin(f * 1.7) * 5}), kr.push_back({f, std::sin(f * 0.9) * 4});
+        json shake = {{"translate", {{{"keys", kx}, {"interp", "linear"}}, 0}}, {"rotate", {{"keys", kr}, {"interp", "linear"}}}, {"center", {W / 2.0, H / 2.0}}};
+        auto c = Comp::fromJson({{"strata", 1}, {"format", {{"width", W}, {"height", H}, {"pixel_aspect", par}}}, {"frame_range", {1, N}}, {"fps", 24}, {"nodes", json::array({
+            {{"name", "Chk"}, {"type", "CheckerBoard"}, {"params", {{"size", 37}}}},
+            {{"name", "Tex"}, {"type", "Noise"}, {"inputs", {"Chk"}}, {"params", {{"size", 25}, {"combine", "multiply"}, {"alpha", "1"}}}},
+            {{"name", "Shaky"}, {"type", "Transform"}, {"inputs", {"Tex"}}, {"params", shake}},
+            {{"name", "Stab"}, {"type", "WarpStabilize"}, {"inputs", {"Shaky"}}, {"params", {{"result", "no motion"}, {"reference_frame", 1}, {"framing", "stabilize only"}}}},
+            {{"name", "K"}, {"type", "Constant"}, {"params", {{"color", {1, 1, 1, 1}}}}},
+            {{"name", "Fill"}, {"type", "WarpStabilize"}, {"inputs", {"K"}}, {"params", {{"result", "no motion"}, {"reference_frame", 1}}}},
+        })}}, ".");
+        Engine e;
+        const float wts[3] = {0.3f, 0.6f, 0.1f};
+        stabilize::AnalyseOptions o;
+        o.fullW = W, o.fullH = H, o.aspect = par;
+        auto lum = [&](int f) {
+            e.clearMemo();
+            ImagePtr im = e.renderRegion(c->find("Shaky"), f, Box(0, 0, W, H));
+            Image img(Box(0, 0, W, H), im->channels);
+            img.copyFrom(*im);
+            return retime::luminance(img, wts);
+        };
+        const json motion = stabilize::analyse(1, N, lum, o);
+        CHECK(motion.size() == (size_t)N && motion[0].size() == 6);
+        double worst = 0;
+        for (int f = 2; f <= N; ++f) {
+            const auto& m = motion[f - 1];
+            worst = std::max(worst, std::fabs(std::atan2(m[2].get<double>(), m[1].get<double>()) * 180 / M_PI - (std::sin(f * 0.9) - std::sin(0.9)) * 4));
+        }
+        std::printf("  worst turn error: %.3f deg\n", worst);
+        CHECK(worst < 0.1);
+        for (const char* n : {"Stab", "Fill"}) c->find(n)->params.data["motion"] = motion, c->find(n)->params.data["motion_id"] = "a";
+        auto ref = render(*c, "Shaky", 1);
+        double shaky = 0, stab = 0, hole = 1;
+        for (int f : {3, 5, 7}) {
+            auto sh = render(*c, "Shaky", f), st = render(*c, "Stab", f), fill = render(*c, "Fill", f);
+            for (int y = 60; y < H - 60; ++y)
+                for (int x = 50; x < W - 50; ++x) {
+                    shaky += std::fabs(px(sh, x, y, "G") - px(ref, x, y, "G"));
+                    stab += std::fabs(px(st, x, y, "G") - px(ref, x, y, "G"));
+                }
+            for (int y : {2, H / 2, H - 3})
+                for (int x : {2, W / 2, W - 3}) hole = std::min(hole, (double)px(fill, x, y, "A"));
+        }
+        std::printf("  difference from frame 1: shaky %.1f, stabilised %.1f\n", shaky, stab);
+        CHECK(stab < shaky * 0.15);
+        CHECK(hole > 0.99);  // the auto-scale leaves no edge in the picture
+    });
+
     std::printf("\n%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

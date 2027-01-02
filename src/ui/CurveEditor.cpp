@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <map>
 
+#include "Keymap.h"
 #include "Panels.h"
 #include "nodes/Roto.h"
 #include "nodes/Track.h"
@@ -420,6 +421,163 @@ void edit(App& app, std::function<void(Comp&)> fn) {
         writeBackShapeKeys(c);
         for (auto& n : c.nodes) n->paramsChanged();
     });
+}
+
+// ------------------------------------------------------------------ copied keys (#270)
+// The keys copied in the Curve Editor or the Dope Sheet (one clipboard for both), by curve. They're
+// pasted onto the curves they came from with the earliest one at the playhead: as they were, or
+// relative - each curve's keys moved up or down to start from the value it has there.
+struct KeyClip {
+    struct Part {
+        CurveRef curve;
+        json shape;              // the curve without its keys (its interpolation ...), for one that lost them all
+        std::vector<json> keys;  // whole: interpolation and tangents too (a shape's keys: with their points)
+    };
+    std::vector<Part> parts;
+    double first = 0;
+    size_t count = 0;
+};
+KeyClip gKeyClip;
+
+bool shapeKeysRef(const CurveRef& r) {
+    int i;
+    std::string key;
+    return shapeRef(r, i, key) && key == "points";
+}
+
+void copyKeys(App& app, const std::set<KeySel>& sel) {
+    KeyClip clip;
+    std::map<CurveRef, std::set<double>> by;
+    for (auto& k : sel) by[k.curve].insert(k.frame);
+    for (auto& [cr, frames] : by) {
+        const json* cv = curveJson(*app.comp, cr);
+        if (!cv) continue;
+        KeyClip::Part p{cr, *cv, {}};
+        p.shape["keys"] = json::array();
+        const json* keys = &(*cv)["keys"];
+        if (shapeKeysRef(cr)) {
+            int i;
+            std::string key;
+            shapeRef(cr, i, key);
+            const json* it = shapeItem(*app.comp, cr.node, i);
+            if (!it || !it->contains("anim")) continue;
+            keys = &(*it)["anim"];
+        }
+        for (auto& k : *keys) {
+            if (!k.is_array() || k.size() < 2 || !k[0].is_number()) continue;
+            const double f = k[0].get<double>();
+            if (std::none_of(frames.begin(), frames.end(), [&](double s) { return std::fabs(s - f) < 1e-6; })) continue;
+            clip.first = clip.count ? std::min(clip.first, f) : f;
+            p.keys.push_back(k);
+            ++clip.count;
+        }
+        if (!p.keys.empty()) clip.parts.push_back(std::move(p));
+    }
+    if (!clip.count) return;
+    gKeyClip = std::move(clip);
+    app.message("copied " + std::to_string(gKeyClip.count) + (gKeyClip.count == 1 ? " key" : " keys"));
+}
+
+// The plain number a curve has become since its keys were copied (they were all deleted), or null.
+json* plainValue(const Comp& c, const CurveRef& r) {
+    json* v = nullptr;
+    if (r.param.rfind("track:", 0) == 0 || r.param.rfind("aipt:", 0) == 0) return nullptr;
+    if (r.param.rfind("shape:", 0) == 0) v = shapeValue(c, r);
+    else if (Node* n = c.find(r.node); n && n->params.data.contains(r.param)) v = &n->params.data[r.param];
+    if (v && r.comp >= 0) v = v->is_array() && r.comp < (int)v->size() ? &(*v)[r.comp] : nullptr;
+    return v && v->is_number() ? v : nullptr;
+}
+
+// Why a copied curve's keys can't go back onto it ("" when they can).
+std::string pasteProblem(const Comp& c, const KeyClip::Part& p) {
+    if (!c.find(p.curve.node)) return p.curve.node + " is gone";
+    if (shapeKeysRef(p.curve)) {
+        int i;
+        std::string key;
+        shapeRef(p.curve, i, key);
+        const json* it = shapeItem(c, p.curve.node, i);
+        if (!it) return "the shape is gone";
+        const json* now = it->contains("anim") && (*it)["anim"].is_array() && !(*it)["anim"].empty() ? &(*it)["anim"][0][1]
+                          : it->contains("points")                                                   ? &(*it)["points"]
+                                                                                                     : nullptr;
+        if (!now || now->size() != p.keys[0][1].size()) return "the shape's points have changed";
+        return "";
+    }
+    return curveJson(c, p.curve) || plainValue(c, p.curve) ? "" : curveName(p.curve) + " has no curve any more";
+}
+
+// Pastes the copied keys at the playhead and selects them (in `sel`).
+void pasteKeys(App& app, std::set<KeySel>& sel, bool relative) {
+    if (!gKeyClip.count) return;
+    KeyClip clip = gKeyClip;
+    std::string why;
+    clip.parts.erase(std::remove_if(clip.parts.begin(), clip.parts.end(), [&](const KeyClip::Part& p) {
+                         const std::string w = pasteProblem(*app.comp, p);
+                         if (!w.empty()) why = w;
+                         return !w.empty();
+                     }), clip.parts.end());
+    if (!why.empty()) app.message((clip.parts.empty() ? "paste keys: " : "some keys weren't pasted: ") + why);
+    if (clip.parts.empty()) return;
+    const double by = app.frame - clip.first;
+    sel.clear();
+    for (auto& p : clip.parts)
+        for (auto& k : p.keys) sel.insert({p.curve, k[0].get<double>() + by});
+    app.checkpoint();
+    edit(app, [clip, by, relative](Comp& c) {
+        for (auto& p : clip.parts) {
+            if (shapeKeysRef(p.curve)) {  // the points themselves (they have no value to be relative to)
+                int i;
+                std::string key;
+                shapeRef(p.curve, i, key);
+                json* it = shapeItem(c, p.curve.node, i);
+                if (!it) continue;
+                json cv = {{"keys", it->contains("anim") && (*it)["anim"].is_array() ? (*it)["anim"] : json::array()}};
+                for (json k : p.keys) {
+                    k[0] = k[0].get<double>() + by;
+                    cv["keys"].push_back(k);
+                }
+                sortKeys(cv);
+                (*it)["anim"] = cv["keys"];
+                continue;
+            }
+            json* cv = curveJsonMut(c, p.curve);
+            double lift = 0;
+            if (!cv) {  // its keys were all deleted: a curve again
+                cv = plainValue(c, p.curve);
+                if (!cv) continue;
+                if (relative) lift = cv->get<double>() - p.keys[0][1].get<double>();
+                *cv = p.shape;
+            } else if (relative) {
+                json clean = *cv;
+                clean.erase("noise");  // (it's added on top of the keys)
+                lift = params::evalCurve(clean, p.keys[0][0].get<double>() + by) - p.keys[0][1].get<double>();
+            }
+            json nv = *cv;
+            for (json k : p.keys) {
+                k[0] = k[0].get<double>() + by;
+                k[1] = k[1].get<double>() + lift;
+                nv["keys"].push_back(k);
+            }
+            sortKeys(nv);  // (a pasted key takes the place of one on its frame)
+            *cv = nv;
+            writeBackTrackCurves(c);  // (a track's y is built from the track as its x left it)
+        }
+    });
+}
+
+// The keys both panels share, over them: Ctrl+C, Ctrl+V, Ctrl+Shift+V by default.
+void clipboardKeys(App& app, std::set<KeySel>& sel) {
+    if (keymap::act("keys.copy")) copyKeys(app, sel);
+    else if (keymap::act("keys.paste")) pasteKeys(app, sel, false);
+    else if (keymap::act("keys.paste_relative")) pasteKeys(app, sel, true);
+}
+void clipboardMenu(App& app, std::set<KeySel>& sel) {
+    if (ImGui::MenuItem("copy keys", keymap::label("keys.copy"), false, !sel.empty())) copyKeys(app, sel);
+    const bool have = gKeyClip.count > 0;
+    if (ImGui::MenuItem("paste keys at the playhead", keymap::label("keys.paste"), false, have)) pasteKeys(app, sel, false);
+    if (ImGui::MenuItem("paste keys relative", keymap::label("keys.paste_relative"), false, have)) pasteKeys(app, sel, true);
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        ImGui::SetTooltip("The copied keys continue from the value each curve has at the playhead");
 }
 
 }  // namespace
@@ -1089,6 +1247,7 @@ void drawCurveEditor(App& app, UiState& ui) {
     if (hovered && !st.sel.empty() && !io.WantTextInput &&
         (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace)))
         deleteSel();
+    if (hovered && st.drag == 0 && !io.WantTextInput) clipboardKeys(app, st.sel);
     if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
         if (hit.d < 1e8 && !st.sel.count(hit.key)) st.sel = {hit.key};
         ImGui::OpenPopup("##curvemenu");
@@ -1105,6 +1264,7 @@ void drawCurveEditor(App& app, UiState& ui) {
         ImGui::Separator();
         if (ImGui::MenuItem("delete keys", "Del")) deleteSel();
         ImGui::EndDisabled();
+        clipboardMenu(app, st.sel);
         ImGui::Separator();
         // before the first key / after the last: of the selected keys' curves, else every curve shown
         std::set<CurveRef> target;
@@ -1616,8 +1776,7 @@ void drawDopeSheet(App& app, UiState& ui) {
             app.requestView();
         } else st.drag = 0;
     }
-    if (hovered && !st.sel.empty() && !io.WantTextInput &&
-        (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace))) {
+    auto deleteSel = [&] {
         auto sel = st.sel;
         app.checkpoint();
         edit(app, [sel](Comp& c) {
@@ -1632,6 +1791,17 @@ void drawDopeSheet(App& app, UiState& ui) {
             }
         });
         st.sel.clear();
+    };
+    if (hovered && !st.sel.empty() && !io.WantTextInput &&
+        (ImGui::IsKeyPressed(ImGuiKey_Delete) || ImGui::IsKeyPressed(ImGuiKey_Backspace)))
+        deleteSel();
+    if (hovered && st.drag == 0 && !io.WantTextInput) clipboardKeys(app, st.sel);
+    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+        if (hit.row >= 0) {  // a key that isn't selected: it is now
+            auto ks = rowKeys(hit.row, hit.frame);
+            if (std::any_of(ks.begin(), ks.end(), [&](const KeySel& k) { return !st.sel.count(k); })) st.sel = {ks.begin(), ks.end()};
+        }
+        ImGui::OpenPopup("##dopemenu");
     }
     if (hovered && ImGui::IsKeyPressed(ImGuiKey_F) && !io.WantTextInput) {
         double a = 1e300, b = -1e300;
@@ -1649,6 +1819,12 @@ void drawDopeSheet(App& app, UiState& ui) {
     if (hovered && hit.row >= 0 && st.drag == 0)
         ImGui::SetTooltip("%s  frame %g", rows[hit.row].param.empty() ? rows[hit.row].node.c_str() : paramLabel(rows[hit.row].node, rows[hit.row].param).c_str(), hit.frame);
     dl->PopClipRect();
+    if (ImGui::BeginPopup("##dopemenu")) {
+        clipboardMenu(app, st.sel);
+        ImGui::Separator();
+        if (ImGui::MenuItem("delete keys", "Del", false, !st.sel.empty())) deleteSel();
+        ImGui::EndPopup();
+    }
     ImGui::End();
 }
 

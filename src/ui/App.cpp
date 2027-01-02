@@ -2848,6 +2848,7 @@ void App::stabLoop(std::string name, int first, int last) {
             Format full = n->input(0)->format(e, first);
             o.fullW = full.width;
             o.fullH = full.height;
+            o.aspect = squareAspect(full);
             // analysed at up to ~1280 px wide: plenty for the camera's motion, and quick
             scale = std::min(1.0, 1280.0 / std::max(1, full.width));
             for (double s = 1.0; s >= 1.0 / 16; s *= 0.5)

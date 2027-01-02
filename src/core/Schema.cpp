@@ -1842,7 +1842,7 @@ std::vector<NodeDef> build() {
                      "Motion blur from motion vectors (pixels per frame, e.g. forward.u / forward.v from BlenderRender or "
                      "SceneRender). Objects smear over a still background; with depth, foreground edges stay correct."});
     }
-    d.push_back({"Median", "Filter", withMask({Ch("channels", "channels", "rgba"), F("size", "size", 3, 0, 25, "Radius in pixels")}),
+    d.push_back({"Median", "Filter", withMask({Ch("channels", "channels", "rgba"), F("size", "size", 3, 0, 25, "Radius in pixels (with a pixel aspect: pixels up and down, as far across on the picture as shown)")}),
                  "Each pixel becomes the median of its neighbourhood: removes specks and dust, keeps edges."});
     d.push_back({"DirBlur", "Filter",
                  withMask({Ch("channels", "channels", "all"), C("BlurType", "type", "linear", {"linear", "zoom", "radial"}),

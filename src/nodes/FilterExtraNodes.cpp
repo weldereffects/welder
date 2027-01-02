@@ -74,13 +74,18 @@ public:
 };
 
 // ------------------------------------------------------------------ Median
+// A window of `size` pixels up and down, and as far across on the picture as shown (#255).
 class MedianNode : public PadFilter {
 public:
     int pad(Engine& e, double f) const override { return std::clamp((int)std::lround(params.num("size", f, 3) * e.scale()), 0, 25); }
+    int padAcross(Engine& e, double f) const {
+        return std::clamp((int)std::lround(params.num("size", f, 3) * e.scale() / pixelAspect(e, this, f)), 0, 50);
+    }
     bool grows() const override { return false; }
+    Box roi(Engine& e, int idx, const Box& req, double f) override { return idx == 0 ? req.pad(padAcross(e, f), pad(e, f)) : req; }
     void render(RenderArgs& a, Image& out) override {
-        const int r = pad(a.engine, a.frame);
-        ImagePtr src = a.fetch(input(0), a.region.pad(r, r));
+        const int r = pad(a.engine, a.frame), rx = padAcross(a.engine, a.frame);
+        ImagePtr src = a.fetch(input(0), a.region.pad(rx, r));
         out.copyFrom(*src);
         auto idx = selected(*this, out, "rgba");
         if (r <= 0 || idx.empty()) return;
@@ -95,7 +100,7 @@ public:
                         if (si < 0) continue;
                         win.clear();
                         for (int dy = -r; dy <= r; ++dy)
-                            for (int dx = -r; dx <= r; ++dx) win.push_back(src->at(x + dx, y + dy, si));
+                            for (int dx = -rx; dx <= rx; ++dx) win.push_back(src->at(x + dx, y + dy, si));
                         std::nth_element(win.begin(), win.begin() + win.size() / 2, win.end());
                         out.px(x, y)[i] = win[win.size() / 2];
                     }

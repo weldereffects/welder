@@ -9,7 +9,9 @@
 //
 // In a WarpStabilize node, "motion" is [[frame, a, b, tx, ty], ...]: frame f's
 // point p (full-resolution pixels from the frame's centre, y up) relates to the
-// first frame's q by p = [a -b; b a] q + (tx, ty).
+// first frame's q by p = [a -b; b a] q + (tx, ty). With pixels that aren't square the entries have a
+// sixth number, the pixel aspect it was measured at: x is then in units of a pixel's height (the
+// picture as shown, where a turn is a turn), and the motion keeps working as measured.
 #pragma once
 
 #include <array>
@@ -35,6 +37,7 @@ struct AnalyseOptions {
     int features = 400;
     double scale = 1.0;  // the luminance planes' size relative to full resolution
     int fullW = 0, fullH = 0;
+    double aspect = 1.0;  // how many times wider than high a pixel is shown
     std::function<bool()> cancelled;
     std::function<void(int frame)> progress;
     std::function<void(const std::string&)> log;
