@@ -172,6 +172,8 @@ Roto `shapes` are drawn first to last (the last is on top). A shape:
 * `transform` is applied about `center` (scale, then rotate in degrees, then
   translate). `opacity`, `feather` and the transform values can be animated
   like other params.
+  `aspect` (1 when left out) is the pixel aspect it was turned at: with it a
+  turn is a turn on the picture as shown.
 * `life.type` is `all`, `single` (frame `start`), `range`, `to` (up to `end`)
   or `from` (from `start`).
 * `"closed": false` makes an open spline: the curve drawn as a line `width`
@@ -335,7 +337,7 @@ EdgeExtend and EdgeClean: `matte_channel` and `matte_invert`.
 
 | Node | Inputs | Params |
 |---|---|---|
-| Cryptomatte | source | `layer` (`cryptoobject`, `cryptomaterial`, `cryptoasset`, a full name such as `ViewLayer.CryptoObject`, or `all`: every one of them), `pick_by` (with `all`: what a click in the viewer adds), `matte_list` (comma-separated names; `<8 hex digits>` for unnamed ids), `invert`, `output` (`alpha`, `premultiplied rgba`, `matte channel`: `<matte_name>.A`, `a channel each`: `<matte_name>.Combined`, then `<matte_name>.<name>` for every name in the list), `matte_name` (`matte`), `preview` (false colours per id). Names are hashed as the Cryptomatte spec says (MurmurHash3); manifests in EXR headers name the picked ids. |
+| Cryptomatte | source | `layer` (`cryptoobject`, `cryptomaterial`, `cryptoasset`, a full name such as `ViewLayer.CryptoObject`, or `all`: every one of them), `pick_by` (with `all`: what a click in the viewer adds), `matte_list` (comma-separated names; `<8 hex digits>` for unnamed ids), `invert`, `output` (`alpha`, `premultiplied rgba`, `matte channel`: `<matte_name>.A`, `a channel each`: `<matte_name>.Combined`, then `<matte_name>.<name>` for every name in the list), `matte_name` (`matte`), `picture` (the layer `premultiplied rgba` cuts out: `auto`, the Combined of `view_layer`, or the main picture with `any`; `rgba`; or a layer's full name), `preview` (false colours per id). Names are hashed as the Cryptomatte spec says (MurmurHash3); manifests in EXR headers name the picked ids. |
 | ScreenKeyer | source, garbage, core | `screen_color` [r,g,b,a], `screen_gain` (1.05), `screen_balance` (0.5), `clip_black`, `clip_white`, `screen_preblur`, `shrink_grow`, `softness` (px), `despill`, `despill_limit` (`balance`, `average`, `max`, `min`), `restore_luminance`, `output` (`final` premultiplied, `intermediate`, `matte`, `status`) |
 | PlateExtend | plate, core | `screen_type` (`green`, `blue`), `method` (`threshold`, the default when absent; `adaptive`, what new nodes get), `erode` (px, 2), `level` (1). Adaptive: `size` (px, 10), `tolerance` (0.06), `shadows` (0.5), `darks` [0,0,0], `lights` [1,1,1]. Threshold: `threshold` (0.05). Output: clean plate rgb, alpha = where the screen was found |
 | EdgeKey | fg, c (clean plate), bg, garbage, core, key (a denoised fg) | `channels` (`rgba`), `screen_type`, `screen_color` (used when c is not connected), `no_key`, `red_weight`, `blue_green_weight` (0.5), `alpha_bias`, `despill_bias` (grey 0.5), `link_bias` (true), `clip_black`, `clip_white`, `hdr`, `hdr_above` (0), `screen_subtraction` (true), `clamp_negative` (false), `screen_replace` and `inside_replace` (`none`, `source`, `hard colour`, `soft colour`) with `screen_replace_color` and `inside_replace_color`, `use_bkg_luminance`, `use_bkg_chroma`, `output` (`premultiplied`, `unpremultiplied`, `matte`, `status`) |

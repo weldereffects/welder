@@ -1966,6 +1966,12 @@ void knobBody(Ctx& c, const KnobDef& k) {
                 for (auto& v : crypto::viewLayers(c.app.channelsOf(in->name))) opts.push_back(v);
             if (!cur.empty() && std::find(opts.begin(), opts.end(), cur) == opts.end()) opts.push_back(cur);
         }
+        if (c.node->type == "Cryptomatte" && k.name == "picture") {  // every colour layer on the pipe (#245)
+            if (Node* in = c.node->input(0))
+                for (auto& l : colourLayers(c.app.channelsOf(in->name)))
+                    if (l != "rgba") opts.push_back(l);
+            if (!cur.empty() && std::find(opts.begin(), opts.end(), cur) == opts.end()) opts.push_back(cur);
+        }
         if (c.node->type == "Cryptomatte" && (k.name == "layer" || k.name == "pick_by")) {
             // the layers the input has, under whatever name its renderer gave them (Redshift: cryptoMesh, #120)
             if (Node* in = c.node->input(0))
@@ -2188,6 +2194,7 @@ void knobBody(Ctx& c, const KnobDef& k) {
                                                                              : std::vector<std::string>{})
 #endif
                            : c.node->type == "ReadGeo"     ? std::vector<std::string>{".obj"}
+                           : c.node->type == "Audio"     ? std::vector<std::string>{".wav", ".flac", ".mp3"}
                            : c.node->type == "ReadSplat" ? std::vector<std::string>{".ply"}
                            : c.node->type == "OCIOFileTransform"
                                ? std::vector<std::string>{".cube", ".3dl", ".csp", ".spi1d", ".spi3d", ".spimtx", ".cc",

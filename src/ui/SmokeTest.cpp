@@ -313,7 +313,8 @@ int tick(App& app, UiState& ui, float lastFrameMs) {
             if (!inNode || app.editsPending() || r.serial == s.serialBefore || !r.image) return false;
             const int ix = (int)std::floor((x + 60) * r.scale), iy = (int)std::floor(120 * r.scale);
             const int cr = r.image->ch("R"), cg = r.image->ch("G");
-            return r.image->at(ix, iy, cr) > 0.9f && r.image->at(ix, iy, cg) < 0.2f;
+            const Image& im = pixels(r);  // (while playing they are converted when asked for)
+            return im.at(ix, iy, cr) > 0.9f && im.at(ix, iy, cg) < 0.2f;
         };
         switch (s.sub) {
         case 0: {

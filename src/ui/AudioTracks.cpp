@@ -1,10 +1,11 @@
-// Audio on the timeline: the comp's audio tracks (Project > audio, or a sound file dropped on the
-// window) drawn as waveform lanes under the transport, and played in sync while the viewer plays
+// Audio on the timeline: the comp's audio tracks (Project > audio) and its Audio nodes (a sound file
+// dropped on the node graph, #272) drawn as waveform lanes under the transport, and played in sync while the viewer plays
 // forwards. The picture is the master: when frames take longer than real time the sound jumps to
 // stay with them.
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <optional>
 #include <unordered_map>
 
 #include "App.h"
@@ -47,6 +48,42 @@ std::string fitName(const std::string& s, float w) {
     return "...";
 }
 
+// What plays: the project's own tracks, then the Audio nodes that play with the timeline.
+struct Lane {
+    Comp::Project::AudioTrack t;
+    size_t index = 0;  // of the project's track
+    std::string node;  // or the node it is
+};
+std::vector<Lane> lanesOf(const Comp& c) {
+    std::vector<Lane> r;
+    for (size_t i = 0; i < c.project.audio.size(); ++i) r.push_back({c.project.audio[i], i, ""});
+    for (const auto& n : c.nodes) {
+        if (n->type != "Audio" || n->disabled() || !n->params.flag("play", true) || n->params.str("file", "").empty()) continue;
+        Lane l;
+        l.node = n->name;
+        l.t.path = n->params.str("file", "");
+        l.t.start = n->params.num("start", 0, 1);
+        l.t.gainDb = n->params.num("gain", 0, 0);
+        l.t.mute = n->params.flag("mute", false);
+        r.push_back(l);
+    }
+    return r;
+}
+// Change a lane's start or mute, wherever it is kept.
+void setLane(App& app, const Lane& l, std::optional<double> start, std::optional<bool> mute) {
+    app.edit([l, start, mute](Comp& c) {
+        if (l.node.empty()) {
+            if (l.index >= c.project.audio.size()) return;
+            if (start) c.project.audio[l.index].start = *start;
+            if (mute) c.project.audio[l.index].mute = *mute;
+        } else if (Node* n = c.find(l.node)) {
+            if (start) n->params.data["start"] = *start;
+            if (mute) n->params.data["mute"] = *mute;
+            n->paramsChanged();
+        }
+    });
+}
+
 }  // namespace
 
 void addAudioTrack(App& app, const std::string& path) {
@@ -67,17 +104,18 @@ void tickAudio(App& app, UiState& ui) {
     // what's audible: rebuilt when the tracks change
     static std::string builtFor;
     std::string key = std::to_string((uintptr_t)&c) + "|" + std::to_string(fps);
-    for (const auto& t : c.project.audio)
+    const auto lanes = lanesOf(c);
+    for (const auto& [t, i_, n_] : lanes)
         key += "|" + t.path + "@" + std::to_string(t.start) + "/" + std::to_string(t.gainDb) + (t.mute ? "m" : "");
     if (key != builtFor) {
         builtFor = key;
         std::vector<audio::Player::Source> src;
-        for (const auto& t : c.project.audio)
+        for (const auto& [t, i_, n_] : lanes)
             if (!t.mute)
                 if (auto clip = clipFor(app, t)) src.push_back({clip, t.start / fps, (float)gainOf(t.gainDb)});
         p.setSources(std::move(src));
     }
-    bool want = app.playing && app.playDir > 0 && !ui.audioMute && std::any_of(c.project.audio.begin(), c.project.audio.end(), [](auto& t) { return !t.mute; });
+    bool want = app.playing && app.playDir > 0 && !ui.audioMute && std::any_of(lanes.begin(), lanes.end(), [](auto& l) { return !l.t.mute; });
     // Quiet while the picture can't keep up (the playback cache still filling, a heavy comp): the
     // sound would only stutter as it keeps lining up with the frames. It comes in once playback
     // runs at the fps, with a little slack each way so it doesn't flicker on and off (#166).
@@ -106,14 +144,15 @@ void tickAudio(App& app, UiState& ui) {
 }
 
 float audioLanesHeight(const App& app, const UiState& ui) {
-    const size_t n = app.comp ? app.comp->project.audio.size() : 0;
+    const size_t n = app.comp ? lanesOf(*app.comp).size() : 0;
     return n ? (float)n * (ui.audioLaneH + 2) + ImGui::GetStyle().ItemSpacing.y : 0.0f;
 }
 
 void drawAudioLanes(App& app, UiState& ui, ImVec2 labelPos, float labelW, float x0, float x1, float y, int first, int last,
                     float margin) {
     Comp& c = *app.comp;
-    if (c.project.audio.empty()) return;
+    const auto lanes = lanesOf(c);
+    if (lanes.empty()) return;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const double fps = std::max(1.0, c.fps);
     const float rw = x1 - x0;
@@ -123,8 +162,9 @@ void drawAudioLanes(App& app, UiState& ui, ImVec2 labelPos, float labelW, float 
     const float H = ui.audioLaneH;
     static int sliding = -1;
     static double slideFrom = 0, slideStart = 0;
-    for (size_t i = 0; i < c.project.audio.size(); ++i) {
-        const auto& t = c.project.audio[i];
+    for (size_t i = 0; i < lanes.size(); ++i) {
+        const Lane& lane = lanes[i];
+        const auto& t = lane.t;
         ImGui::PushID((int)i);
         const float ty = y + (float)i * (H + 2);
         // the label: the file's name; click it to mute
@@ -134,7 +174,7 @@ void drawAudioLanes(App& app, UiState& ui, ImVec2 labelPos, float labelW, float 
         if (ImGui::Button((name + "##lbl").c_str(), ImVec2(labelW, std::min(H, ImGui::GetFrameHeight())))) {
             const bool m = !t.mute;
             app.checkpoint();
-            app.edit([i, m](Comp& cc) { if (i < cc.project.audio.size()) cc.project.audio[i].mute = m; });
+            setLane(app, lane, {}, m);
         }
         ImGui::PopStyleColor();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\nclick to %s", t.path.c_str(), t.mute ? "unmute" : "mute");
@@ -171,7 +211,7 @@ void drawAudioLanes(App& app, UiState& ui, ImVec2 labelPos, float labelW, float 
         if (ImGui::IsItemActive()) {
             if (sliding == (int)i) {
                 const double ns = std::round(slideStart + frameAt(mx) - slideFrom);
-                if (ns != t.start) app.edit([i, ns](Comp& cc) { if (i < cc.project.audio.size()) cc.project.audio[i].start = ns; });
+                if (ns != t.start) setLane(app, lane, ns, {});
             } else {
                 const int nf = std::clamp((int)std::lround(frameAt(mx)), first, last);
                 if (nf != (int)app.frame) {
@@ -188,16 +228,23 @@ void drawAudioLanes(App& app, UiState& ui, ImVec2 labelPos, float labelW, float 
             const double cur = std::round(app.frame);
             if (ImGui::MenuItem("Start at the current frame")) {
                 app.checkpoint();
-                app.edit([i, cur](Comp& cc) { if (i < cc.project.audio.size()) cc.project.audio[i].start = cur; });
+                setLane(app, lane, cur, {});
             }
             if (ImGui::MenuItem("Mute", nullptr, t.mute)) {
                 const bool m = !t.mute;
                 app.checkpoint();
-                app.edit([i, m](Comp& cc) { if (i < cc.project.audio.size()) cc.project.audio[i].mute = m; });
+                setLane(app, lane, {}, m);
             }
-            if (ImGui::MenuItem("Remove")) {
+            if (!lane.node.empty()) {
+                if (ImGui::MenuItem("Hide this lane (the node stays)")) {
+                    app.checkpoint();
+                    app.edit([name = lane.node](Comp& cc) {
+                        if (Node* n = cc.find(name)) n->params.data["play"] = false, n->paramsChanged();
+                    });
+                }
+            } else if (ImGui::MenuItem("Remove")) {
                 app.checkpoint();
-                app.edit([i](Comp& cc) { if (i < cc.project.audio.size()) cc.project.audio.erase(cc.project.audio.begin() + (long)i); });
+                app.edit([i = lane.index](Comp& cc) { if (i < cc.project.audio.size()) cc.project.audio.erase(cc.project.audio.begin() + (long)i); });
             }
             ImGui::EndPopup();
         }
@@ -281,7 +328,8 @@ void drawAudioSection(App& app, UiState& ui) {
     if (ImGui::IsItemHovered())
         ImGui::SetTooltip("Keep the sound off while playback runs slower than the fps, as when the playback cache is still\n"
                           "filling, and bring it in once frames play at full speed");
-    ImGui::TextDisabled("Plays while the viewer plays forwards. Dropping a sound file on the window adds it too.");
+    ImGui::TextDisabled("Plays while the viewer plays forwards. A sound file dropped on the node graph becomes an Audio node,\n"
+                        "which plays too and can drive knobs with its loudness.");
 }
 
 }  // namespace strata::ui

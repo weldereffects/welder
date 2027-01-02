@@ -284,6 +284,16 @@ std::vector<std::string> viewLayers(const ChannelSet& cs) {
     return out;
 }
 
+std::string pictureLayer(const ChannelSet& cs, const Params& p) {
+    auto has = [&](const std::string& l) {
+        return channelIndex(cs, l + ".R") >= 0 && channelIndex(cs, l + ".G") >= 0 && channelIndex(cs, l + ".B") >= 0;
+    };
+    const std::string pick = p.str("picture", "auto"), view = p.str("view_layer", "any");
+    if (pick == "rgba") return "";
+    if (!pick.empty() && pick != "auto") return has(pick) ? pick : "";
+    return !anyView(view) && has(view + ".Combined") ? view + ".Combined" : "";
+}
+
 std::vector<std::string> layerNames(const ChannelSet& cs, const std::string& view) {
     std::vector<std::string> out, full = cryptoPrefixes(cs);
     if (!anyView(view)) std::erase_if(full, [&](const std::string& f) { return viewOf(f) != view; });
@@ -316,6 +326,11 @@ public:
         LayerNeed n = out;  // (the view layer's name would keep everything in it)
         n.crypto = true;
         n.add(params.str("layer", "cryptoobject"));
+        if (params.str("output", "alpha") == "premultiplied rgba") {  // and the picture it cuts out
+            const std::string pick = params.str("picture", "auto"), view = params.str("view_layer", "any");
+            if (pick != "auto") n.add(pick);
+            else if (!anyView(view)) n.add(view + ".Combined");
+        }
         return n;
     }
     int maxInputs() const override { return 1; }
@@ -356,6 +371,13 @@ public:
         const bool inv = params.flag("invert", false), preview = params.flag("preview", false);
         const std::string mode = params.str("output", "alpha");
         const int A = out.ch("A"), R = out.ch("R"), G = out.ch("G"), B = out.ch("B");
+        int from[3] = {-1, -1, -1};  // premultiplied: the picture that is cut out, when it isn't the main one (#245)
+        if (mode == "premultiplied rgba") {
+            const std::string pick = params.str("picture", "auto"), l = pictureLayer(src->channels, params);
+            if (l.empty() && !pick.empty() && pick != "auto" && pick != "rgba")
+                throw RenderError(name + ": the input has no layer " + pick + " to cut out (pick another as the picture)");
+            if (!l.empty()) from[0] = src->ch(l + ".R"), from[1] = src->ch(l + ".G"), from[2] = src->ch(l + ".B");
+        }
         struct Own {
             int ch;
             uint32_t id;
@@ -414,8 +436,9 @@ public:
                 } else if (mode == "matte channel") {
                     if (!own.empty() && own[0].ch >= 0) o[own[0].ch] = m;
                 } else if (mode == "premultiplied rgba") {  // the matte as alpha, colour cut out by it
-                    for (int c : {R, G, B})
-                        if (c >= 0) o[c] *= m;
+                    const int to[3] = {R, G, B};
+                    for (int c = 0; c < 3; ++c)
+                        if (to[c] >= 0) o[to[c]] = (from[c] >= 0 ? s[from[c]] : o[to[c]]) * m;
                     if (A >= 0) o[A] = m;
                 } else if (A >= 0)
                     o[A] = m;

@@ -1039,10 +1039,19 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
             ImGui::PopStyleColor();
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Zoom (wheel; 1:1 shows every pixel)");
         }
-        if (v.res.image && v.res.scale < 1.0) {
-            ImGui::SameLine();
-            ImGui::TextDisabled("shown at 1/%d", (int)std::lround(1.0 / v.res.scale));
-        }
+        // What changes with every render has a width of its own: the row jumped back and forth while painting (#245)
+        auto slot = [](float gapBefore, const char* widest, const std::function<void()>& draw) {
+            const float w = ImGui::CalcTextSize(widest).x;
+            ImGui::SameLine(0, gapBefore);
+            draw();
+            ImGui::SameLine(0, 0);
+            ImGui::Dummy(ImVec2(std::max(0.0f, w - ImGui::GetItemRectSize().x), 1));
+        };
+        slot(8, "1/16 res", [&] {
+            const bool small = v.res.image && v.res.scale < 1.0;
+            ImGui::TextDisabled(small ? "1/%d res" : "", small ? (int)std::lround(1.0 / v.res.scale) : 1);
+            if (small && ImGui::IsItemHovered()) ImGui::SetTooltip("The picture shown was rendered at this fraction of full resolution");
+        });
         if (app.comp->project.proxyMode) {
             ImGui::SameLine();
             ImGui::TextColored(ImVec4(0.6f, 0.8f, 1.0f, 1), "PROXY");
@@ -1051,13 +1060,11 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
             ImGui::SameLine();
             ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "PAUSED (U to update)");
         }
-        if (active && app.rendering()) {
-            ImGui::SameLine(0, 12);
-            ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(themeAccent()), "rendering...");
-        } else if (v.res.image) {
-            ImGui::SameLine(0, 12);
-            ImGui::TextDisabled("%.0f ms", active ? app.lastRenderMs() : v.res.ms);
-        }
+        slot(12, "rendering...0", [&] {  // (room for "9999999 ms" too)
+            if (active && app.rendering()) ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(themeAccent()), "rendering...");
+            else if (v.res.image) ImGui::TextDisabled("%.0f ms", active ? app.lastRenderMs() : v.res.ms);
+            else ImGui::TextUnformatted("");
+        });
     };
     auto buttonRow = [&](std::initializer_list<std::function<void()>> parts) {
         bool first = true;
@@ -1466,8 +1473,12 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     const bool painting = roto && rotoBrushActive(app, ui);
     if (roto && !cinema) {  // turned off or on while painting: how the brushes want them from now on
         RotoState& r = ui.roto;
-        if (painting && r.wasPaint && v.overlays != r.wasOverlays) r.paintBare = !v.overlays;
+        if (painting && r.wasPaint && v.overlays != r.wasOverlays) r.paintBare = !v.overlays, r.autoBare = false;
         r.wasPaint = painting, r.wasOverlays = v.overlays;
+    }
+    if (active && !roto && ui.roto.autoBare) {  // (hidden by a new RotoPaint, not by Q: another node's handles show)
+        ui.roto.autoBare = false;
+        v.overlays = true;
     }
     const bool bareRoto = !v.overlays && painting;
     if (active && !v.overlays && !bareRoto && !(roto && ui.roto.overToolbar) && v.hovered && !pk.active && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
@@ -1481,9 +1492,10 @@ static void drawViewerPanel(App& app, UiState& ui, ViewerState& v, Node* vn, boo
     // centre handle is too, and moving both re-rendered the node at every step, #235.)
     if (!active) {
     } else if (v.overlays || bareRoto || (roto && !cinema)) {  // (off: a roto's tool buttons stay, #245)
-        ViewXf xf{center, v.pan, v.zoom, vpar};
+        // (through the transforms after the roto, when a later node is viewed: the shapes sit on the picture shown, #273)
+        const ViewXf xf = rotoViewXf(app, ViewXf{center, v.pan, v.zoom, vpar}, nodeA);
         ui.viewerImage = {res.image && v.tex && !v.texBounds.empty() ? v.tex : 0u, v.texBounds, v.texScale, dp};
-        updatePaintSource(app, ui, v.reqRegion, v.reqScale);  // (a clone from bg / bg1 / another frame: its picture, #225)
+        updatePaintSource(app, ui, rotoSourceRegion(app, xf, v.reqRegion, v.reqScale), v.reqScale);  // (a clone from bg / bg1 / another frame: its picture, #225)
         ui.roto.bare = !v.overlays;
         drawRotoViewer(app, ui, dl, p0, p1, xf, (v.hovered || ImGui::IsItemActive()) && !pk.active && !v.wipeDrag && !ImGui::IsMouseDown(ImGuiMouseButton_Middle));
     }

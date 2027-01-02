@@ -13,6 +13,7 @@
 #include "NoiseLib.h"
 #include <array>
 #include "Sample.h"
+#include "PictureMap.h"
 #include "Planar.h"
 #include "Scene3D.h"
 #include "Track.h"
@@ -21,6 +22,7 @@
 #include "Stabilize.h"
 #include <mutex>
 #include <optional>
+#include <set>
 #include "../gpu/Gpu.h"
 
 namespace strata {
@@ -2051,7 +2053,47 @@ private:
             }
     }
 };
+
+// The way from `from` down to `n`, as pictureMap() wants it: false when there is none.
+bool mapAlong(Engine& e, Node* from, Node* n, double frame, std::set<std::pair<Node*, double>>& seen, Mat3& out) {
+    if (!n || !seen.insert({n, frame}).second) return false;
+    if (n == from) {
+        out = Mat3();
+        return true;
+    }
+    if (n->bypassed(frame)) return mapAlong(e, from, n->input((size_t)n->mainInput()), frame, seen, out);
+    Node* to = nullptr;
+    if (n->redirect(e, frame, to)) return mapAlong(e, from, to, frame, seen, out);
+    const int first = n->mainInput(), count = (int)n->inputs.size();
+    for (int k = -1; k < count; ++k) {
+        const int i = k < 0 ? first : k;
+        if ((k >= 0 && i == first) || i < 0 || i >= count) continue;
+        if (!mapAlong(e, from, n->input((size_t)i), n->inputTime(i, frame), seen, out)) continue;
+        if (i == 0) {
+            if (auto* m = dynamic_cast<MatrixNode*>(n)) out = m->matrix(e, frame) * out;
+            else if (auto* c = dynamic_cast<CropNode*>(n)) out = Mat3::translate(c->shiftX(e, frame), c->shiftY(e, frame)) * out;
+        }
+        return true;
+    }
+    return false;
+}
 }  // namespace
+
+roto::Xf pictureMap(Engine& e, Node* from, Node* to, double frame) {
+    roto::Xf r;
+    Mat3 M;
+    std::set<std::pair<Node*, double>> seen;
+    if (!from || !to || from == to || !mapAlong(e, from, to, frame, seen, M)) return r;
+    // one scale: w is 1 in the middle of the picture (a corner pin inverted may come out negative)
+    const Format f = from->format(e, frame);
+    double w = M.m[2][0] * f.width / 2.0 + M.m[2][1] * f.height / 2.0 + M.m[2][2];
+    if (std::fabs(w) < 1e-12 || !std::isfinite(w) || std::fabs(M.det()) < 1e-18) return r;
+    if (M.m[2][0] == 0 && M.m[2][1] == 0) w = M.m[2][2];
+    r.a = M.m[0][0] / w, r.b = M.m[0][1] / w, r.tx = M.m[0][2] / w;
+    r.c = M.m[1][0] / w, r.d = M.m[1][1] / w, r.ty = M.m[1][2] / w;
+    r.g = M.m[2][0] / w, r.h = M.m[2][1] / w, r.i = M.m[2][2] / w;
+    return r;
+}
 
 void registerTransformNodes() {
     NodeRegistry::instance().add("Tracker", [] { return std::make_unique<TrackerNode>(); });

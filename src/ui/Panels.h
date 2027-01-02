@@ -267,7 +267,11 @@ struct RotoState {
     bool labelPoints = false, hideCurves = false, hidePoints = false, hideJack = false, hideJackOnMove = false;
     std::string toolNode;       // whose panel the tool was last picked for: another one starts with its own (#245)
     bool overToolbar = false;   // the mouse was on the viewer's tool buttons (last frame)
+    // the picture the viewer shows, when 2D transforms lie between the node and it (#273): the node's -> the shown one
+    bool viewMapped = false;
+    roto::Xf toView, fromView;
     bool paintBare = false;     // the overlays were turned off while painting: every brush picked hides them, until they're back on
+    bool autoBare = false;      // a new RotoPaint hid them (#245): they come back with the next node's tools
     bool wasPaint = false, wasOverlays = true;  // (how paintBare knows)
     bool bare = false;  // set by the viewer: Q hid the overlays while a brush is picked - paint on, nothing else drawn (#20)
     std::set<std::pair<int, int>> fsel; // selected feather points (Select Feather Points)
@@ -716,10 +720,46 @@ struct ViewXf {
     ImVec2 center, pan;
     float zoom = 1;
     float par = 1;  // the viewer's pixel aspect: image x is drawn par times wider (#126)
+    // The image isn't the picture shown but one from further up the graph, seen through the 2D transforms
+    // between the two (nodes/PictureMap.h): a Roto's shapes while a later node is viewed (#273).
+    bool mapped = false;
+    roto::Xf fwd, inv;    // that image -> the one shown, and back
+    float fromPar = 1;    // its pixel aspect
+    static roto::V2 project(const roto::Xf& m, double x, double y) {  // (behind the eye: far away, not mirrored)
+        const double w = std::max(1e-6, m.g * x + m.h * y + m.i);
+        return {(m.a * x + m.b * y + m.tx) / w, (m.c * x + m.d * y + m.ty) / w};
+    }
     ImVec2 toScreen(double x, double y) const {
+        if (mapped) {
+            const roto::V2 q = project(fwd, x, y);
+            x = q.x, y = q.y;
+        }
         return ImVec2(center.x + (float)((x - pan.x) * zoom * par), center.y - (float)((y - pan.y) * zoom));
     }
-    ImVec2 toImage(ImVec2 s) const { return ImVec2(pan.x + (s.x - center.x) / (zoom * par), pan.y - (s.y - center.y) / zoom); }
+    ImVec2 toImage(ImVec2 s) const {
+        const double x = pan.x + (s.x - center.x) / (zoom * par), y = pan.y - (s.y - center.y) / zoom;
+        if (!mapped) return ImVec2((float)x, (float)y);
+        const roto::V2 q = inv.apply(x, y);
+        return ImVec2((float)q.x, (float)q.y);
+    }
+    // Screen pixels for a length of 1 (up and down) at a point of the image: the zoom, and the transforms'
+    // scale there.
+    float sizeAt(double x, double y) const {
+        if (!mapped) return zoom;
+        const roto::V2 o = project(fwd, x, y), u = project(fwd, x + 0.5, y), v = project(fwd, x, y + 0.5);
+        const double area = std::fabs((u.x - o.x) * (v.y - o.y) - (u.y - o.y) * (v.x - o.x)) * 4;
+        return (float)std::clamp(zoom * std::sqrt(area * par / fromPar), 1e-4, 1e5);
+    }
+    // The same image at about the same size with nothing between: things with a width are laid out there,
+    // then moved point by point onto the screen (place).
+    ViewXf flatAt(double x, double y) const {
+        ViewXf f;
+        f.center = ImVec2(0, 0), f.pan = ImVec2((float)x, (float)y), f.zoom = sizeAt(x, y), f.par = fromPar;
+        return f;
+    }
+    ImVec2 place(const ViewXf& flat, double sx, double sy) const {
+        return toScreen(flat.pan.x + (sx - flat.center.x) / (flat.zoom * flat.par), flat.pan.y - (sy - flat.center.y) / flat.zoom);
+    }
 };
 // A node's format at full resolution (the UI's engine; the project's format if it can't be read).
 Format nodeFormatUI(App& app, Node* n, double f);
@@ -857,6 +897,9 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
 bool rotoBrushActive(App& app, UiState& ui);  // a RotoPaint's brush is the roto tool
 // A clone / reveal from bg, bg1 or another frame: render its source beside the viewer for the stroke preview (#225).
 void updatePaintSource(App& app, UiState& ui, const Box& region, double scale);
+// The viewer's own ViewXf with the transforms between the active roto and the node shown in it (#273).
+ViewXf rotoViewXf(App& app, const ViewXf& xf, const std::string& shown);
+Box rotoSourceRegion(App& app, const ViewXf& xf, const Box& region, double scale);
 bool rotoHotkeys(App& app, UiState& ui);
 // The viewer's roto tool settings row (new shapes' colour / blend / opacity / lifetime, onion skin,
 // what's shown, lock / keys for the selection), under the viewer toolbar while a Roto is open.

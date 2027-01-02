@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <functional>
 #include <future>
 #include <map>
@@ -10,6 +12,7 @@
 #include <set>
 #include <unordered_map>
 
+#include "../core/Audio.h"
 #include "../core/Comp.h"
 #include "../core/Engine.h"
 
@@ -242,6 +245,42 @@ public:
     int maxInputs() const override { return 0; }
     bool timeDependent() const override { return true; }
 };
+// An Audio node's sound: the disk is asked once a second, not at every read of a knob it drives.
+struct Sound {
+    std::shared_ptr<const audio::Clip> clip;
+    std::filesystem::file_time_type::rep written = 0;
+};
+Sound soundOf(const Node* n) {
+    struct Kept {
+        std::chrono::steady_clock::time_point asked;
+        Sound s;
+    };
+    static std::mutex mu;
+    static std::map<std::string, Kept> kept;
+    const std::string file = n->params.str("file", "");
+    if (file.empty() || !n->comp) return {};
+    const std::string path = n->comp->resolvePath(file);
+    const auto now = std::chrono::steady_clock::now();
+    std::lock_guard<std::mutex> l(mu);
+    auto it = kept.find(path);
+    if (it != kept.end() && now - it->second.asked < std::chrono::seconds(1)) return it->second.s;
+    Sound s;
+    std::error_code ec;
+    if (const auto t = std::filesystem::last_write_time(path, ec); !ec) s.written = t.time_since_epoch().count();
+    s.clip = audio::load(path);
+    kept[path] = {now, s};
+    return s;
+}
+
+// A sound file as a number: how loud it is at each frame (#272). The editor plays it too, along with the timeline's
+// own tracks (ui/AudioTracks.cpp).
+class AudioNode : public OscillatorNode {
+public:
+    uint64_t localHash(double frame) const override {  // (the file's own changes count)
+        const auto written = soundOf(this).written;
+        return hashBytes(&written, sizeof written, Node::localHash(frame));
+    }
+};
 class CycleNode : public OscillatorNode {};
 class SignalCombineNode : public ValueNode {
 public:
@@ -287,6 +326,25 @@ double seconds(const Node* n, double f) {
     return f / std::max(1e-6, fps);
 }
 
+// An Audio node's level at a frame. It is averaged over `smooth` frames, and with `fall` drops from a peak over that
+// many frames instead of at once.
+double audioLevel(const Node* n, double f, int comp) {
+    const auto clip = soundOf(n).clip;
+    if (!clip) return 0;
+    const std::string m = n->params.str("measure", "volume");
+    const int pick = m == "bass" ? 1 : m == "mids" ? 2 : m == "highs" ? 3 : m == "bass / mids / highs" ? 1 + std::clamp(comp, 0, 2) : 0;
+    const auto l = audio::loudness(clip, (audio::Band)pick);
+    if (!l) return 0;
+    const double fps = std::max(1e-6, n->comp->fps), start = num(n, "start", f, 1), smooth = std::clamp(num(n, "smooth", f, 1), 0.1, 1000.0);
+    const double fall = std::clamp(num(n, "fall", f, 0), 0.0, 1000.0);
+    auto at = [&](double g) { return l->level((g - start + 0.5 - smooth / 2) / fps, (g - start + 0.5 + smooth / 2) / fps); };
+    double v = at(f);
+    for (int k = 1; k < fall; ++k) v = std::max(v, at(f - k) * (1 - k / fall));
+    if (n->params.flag("normalize", true)) v = l->loudest > 1e-9 ? std::min(1.0, v / l->loudest) : 0;
+    else v *= std::pow(10.0, num(n, "gain", f, 0) / 20);
+    return v * num(n, "amount", f, 1);
+}
+
 class SampleNode : public ValueNode {
 public:
     int maxInputs() const override { return 1; }
@@ -310,6 +368,7 @@ int components(Node* n) {
     if (!n || !d.ok) return 1;
     if (n->type == "Dot") return components(n->input(0));
     if (n->type == "Oscillator" || n->type == "Cycle" || n->type == "CombineXYZ") return 3;
+    if (n->type == "Audio") return n->params.str("measure", "volume") == "bass / mids / highs" ? 3 : 1;
     if (n->type == "Combine" || n->type == "Math" || n->type == "MapRange") {
         int c = 1;
         for (Node* in : n->inputs) c = std::max(c, components(in));
@@ -332,7 +391,7 @@ bool isValueNode(const Node* n) {
     if (!n) return false;
     const std::string& t = n->type;
     return t == "Value" || t == "Time" || t == "Math" || t == "MapRange" || t == "CombineXYZ" || t == "Sample" ||
-           t == "Oscillator" || t == "Cycle" || t == "Combine";
+           t == "Oscillator" || t == "Cycle" || t == "Combine" || t == "Audio";
 }
 
 double sample(Node* image, double frame, const SampleSpec& s) {
@@ -400,6 +459,7 @@ double valueOf(Node* n, double f, int comp) {
         const int c = std::clamp(comp, 0, 2);
         return inOr(n, c, k[c], f, 0);
     }
+    if (t == "Audio") return audioLevel(n, f, comp);
     if (t == "Sample") return n->input(0) ? sample(n->input(0), f, specOf(n, f)) : 0.0;
     if (t == "Oscillator" || t == "Cycle") {
         static const char* ax[3] = {"x", "y", "z"};
@@ -484,6 +544,7 @@ void registerValueNodes() {
     r.add("CombineXYZ", [] { return std::make_unique<CombineNode>(); });
     r.add("Sample", [] { return std::make_unique<SampleNode>(); });
     r.add("Oscillator", [] { return std::make_unique<OscillatorNode>(); });
+    r.add("Audio", [] { return std::make_unique<AudioNode>(); });
     r.add("Cycle", [] { return std::make_unique<CycleNode>(); });
     r.add("Combine", [] { return std::make_unique<SignalCombineNode>(); });
 }

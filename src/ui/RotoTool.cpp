@@ -44,6 +44,7 @@
 #include "Tablet.h"
 #include "PanelKit.h"
 #include "imgui_internal.h"
+#include "nodes/PictureMap.h"
 #include "nodes/Planar.h"
 #include "nodes/PowerRoto.h"
 
@@ -390,6 +391,14 @@ void dashedPolyline(ImDrawList* dl, const std::vector<roto::V2>& pts, ImU32 col,
 
 Pts toScreenPts(const Pts& pts, const ViewXf& xf) {
     Pts r = pts;
+    if (xf.mapped) {  // (every handle as a position: a corner pin bends them)
+        for (auto& p : r)
+            p = roto::mapPt(p, [&](double x, double y) {
+                const ImVec2 s = xf.toScreen(x, y);
+                return roto::V2{s.x, s.y};
+            });
+        return r;
+    }
     for (auto& p : r) {
         ImVec2 s = xf.toScreen(p.x, p.y);
         p.x = s.x;
@@ -555,6 +564,26 @@ std::string paintSourceOf(const json& s, double frame) {
 // viewer's display transform, so they match - a brush its colour, and dodge, burn, blur and sharpen
 // their effect on the viewer's pixels (the viewer's shader works it out as the render does, #166);
 // tools whose result needs a render (reveal, repair, smear, eraser) show where they act, lightly, until it lands.
+// A curve of the image as a polyline on the screen.
+std::vector<roto::V2> screenLine(const Pts& pts, bool closed, const ViewXf& xf) {
+    if (!xf.mapped || pts.empty()) return roto::flatten(toScreenPts(pts, xf), closed, 1.0);
+    const roto::V2 c = centroid(pts);
+    const ViewXf flat = xf.flatAt(c.x, c.y);
+    auto line = roto::flatten(toScreenPts(pts, flat), closed, 1.0);
+    for (auto& v : line) {
+        const ImVec2 s = xf.place(flat, v.x, v.y);
+        v = {s.x, s.y};
+    }
+    return line;
+}
+
+// A circle of the image (`radius` up and down, `radius / aspect` sideways) as the screen shows it.
+void imageRing(ImDrawList* dl, const ViewXf& xf, double x, double y, double radius, double aspect, ImU32 col) {
+    ImVec2 p[48];
+    for (int k = 0; k < 48; ++k) p[k] = xf.toScreen(x + radius / aspect * std::cos(k * M_PI / 24), y + radius * std::sin(k * M_PI / 24));
+    dl->AddPolyline(p, 48, col, ImDrawFlags_Closed, 1.0f);
+}
+
 void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, const json& s) {
     const auto pts = roto::strokePoints(s, 0);
     if (pts.empty() || xf.zoom <= 0) return;
@@ -567,7 +596,8 @@ void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, cons
     x1 -= reach / brush.aspect, y1 -= reach, x2 += reach / brush.aspect, y2 += reach;
     // the coverage grid: a vertex every ~1.5 screen pixels (coarser for a huge stroke). At 3 px a hard
     // brush's edge was stepped while it was painted and turned smooth when the render landed (#225).
-    double g = xf.zoom / 1.5;
+    const double mx = (x1 + x2) / 2, my = (y1 + y2) / 2, local = xf.sizeAt(mx, my);
+    double g = local / 1.5;
     while ((x2 - x1) * (y2 - y1) * g * g > 250000) g *= 0.8;
     const int gx1 = (int)std::floor(x1 * g), gy1 = (int)std::floor(y1 * g), gx2 = (int)std::ceil(x2 * g) + 1, gy2 = (int)std::ceil(y2 * g) + 1;
     const int W = gx2 - gx1, H = gy2 - gy1;
@@ -602,6 +632,21 @@ void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, cons
         m00 = c, m01 = -sn, m10 = sn, m11 = c;
         mtx = pts[0].x - (m00 * pts[0].x + m01 * pts[0].y) - ox;
         mty = pts[0].y - (m10 * pts[0].x + m11 * pts[0].y) - oy;
+        if (xf.mapped) {  // from the picture shown back to the painted one, and (no source of its own) out again
+            auto affineAt = [](const roto::Xf& m, double x, double y) {  // (a corner pin: as it is around that point)
+                const roto::V2 o = ViewXf::project(m, x, y), u = ViewXf::project(m, x + 0.5, y), v = ViewXf::project(m, x, y + 0.5);
+                roto::Xf r;
+                r.a = (u.x - o.x) * 2, r.c = (u.y - o.y) * 2, r.b = (v.x - o.x) * 2, r.d = (v.y - o.y) * 2;
+                r.tx = o.x - r.a * x - r.b * y, r.ty = o.y - r.c * x - r.d * y;
+                return r;
+            };
+            roto::Xf M;
+            M.a = m00, M.b = m01, M.c = m10, M.d = m11, M.tx = mtx, M.ty = mty;
+            const roto::V2 from = M.apply(mx, my);
+            M = M * affineAt(xf.fwd, mx, my).inverse();
+            if (!fromSource) M = affineAt(xf.fwd, from.x, from.y) * M;
+            m00 = M.a, m01 = M.b, m10 = M.c, m11 = M.d, mtx = M.tx, mty = M.ty;
+        }
     }
     float cr = 1, cg = 1, cb = 1, ca = 0.3f;  // (what the tools without a picture here show)
     DisplayParams dp = vi.dp;
@@ -633,7 +678,7 @@ void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, cons
         dp.paint = fxMode;
         dp.paintFx[0] = (float)effect;
         dp.paintFx[1] = range == "shadows" ? 1.f : range == "midtones" ? 2.f : range == "highlights" ? 3.f : 0.f;
-        dp.paintFx[2] = (float)std::max(1.0, std::round(rb * vi.scale));
+        dp.paintFx[2] = (float)std::max(1.0, std::round(rb * local / xf.zoom * vi.scale));
         ca = 1;
     } else if (tool == "paint" && s.contains("color") && s["color"].is_array() && s["color"].size() >= 4) {
         cr = std::clamp(s["color"][0].get<float>(), 0.f, 1.f), cg = std::clamp(s["color"][1].get<float>(), 0.f, 1.f);
@@ -659,7 +704,8 @@ void drawStrokePreview(ImDrawList* dl, const ViewXf& xf, const UiState& ui, cons
                 const double ix = (gx1 + ci[k] + 0.5) / g, iy = (gy1 + cj[k] + 0.5) / g;  // image coordinates
                 ImVec2 uv = white;
                 if (textured) {
-                    const double sx = (m00 * ix + m01 * iy + mtx) * vi.scale, sy = (m10 * ix + m11 * iy + mty) * vi.scale;
+                    const roto::V2 q = xf.mapped ? ViewXf::project(xf.fwd, ix, iy) : roto::V2{ix, iy};  // (on the picture shown)
+                    const double sx = (m00 * q.x + m01 * q.y + mtx) * vi.scale, sy = (m10 * q.x + m11 * q.y + mty) * vi.scale;
                     uv = ImVec2((float)((sx - vi.bounds.x1) / vi.bounds.width()), (float)((sy - vi.bounds.y1) / vi.bounds.height()));
                 }
                 const float a = std::clamp(cv[k] * (float)opacity * ca, 0.f, 1.f);
@@ -975,10 +1021,26 @@ int shapeAtScreen(const DispList& ds, ImVec2 m) {
     return -1;
 }
 
-// Write a (possibly animated) number inside an item's transform.
-void setTransformValue(json& s, const char* key, int idx, double frame, double value, bool autokey) {
+// The pixel aspect an item's turn and skew are made at: the one written with them, `par` for an item
+// not turned yet, and square pixels for one turned before this was written (it stays as it was, #273).
+double turnAspect(const json& t, double par) {
+    if (!t.is_object()) return par;
+    if (t.contains("aspect")) return params::evalScalar(t["aspect"], 0, 1.0);
+    for (const char* k : {"rotate", "skew"})
+        if (t.contains(k)) {
+            const json& v = t[k];
+            const bool still = v.is_number() ? v.get<double>() == 0 : v.is_array() && std::all_of(v.begin(), v.end(), [](const json& e) { return e.is_number() && e.get<double>() == 0; });
+            if (!still) return 1;
+        }
+    return par;
+}
+
+// Write a (possibly animated) number inside an item's transform. `par`: the picture's pixel aspect, for a
+// turn or a skew.
+void setTransformValue(json& s, const char* key, int idx, double frame, double value, bool autokey, double par = 1) {
     json& t = s["transform"];
     if (!t.is_object()) t = json::object();
+    if (par != 1 && !t.contains("aspect") && turnAspect(t, par) == par) t["aspect"] = par;
     if (idx < 0) {
         roto::setAnimValue(t[key], frame, value, autokey);
         return;
@@ -1009,11 +1071,14 @@ struct Disp {
     bool line = false;
     double lineW = 0, lineF = 0;      // the shape's own width and feather (image px)
     std::vector<roto::V2> widthLoop, featherLoop;
-    std::vector<ImVec2> widthH, featherH, nrm;
+    std::vector<ImVec2> widthH, featherH;
+    std::vector<ImVec2> nrm;          // (in `flat`)
+    ViewXf flat;                      // where the curve was laid out: the viewer's own, unless transforms lie between (#273)
 };
 
-Disp makeDisp(const roto::Layers& items, const json& s, double frame, const ViewXf& xf) {
+Disp makeDisp(const roto::Layers& items, const json& s, double frame, const ViewXf& view) {
     Disp d;
+    ViewXf xf = view;
     if (roto::isLayer(s)) {  // a layer has nothing of its own to draw or pick
         d.visible = false;
         return d;
@@ -1035,10 +1100,16 @@ Disp makeDisp(const roto::Layers& items, const json& s, double frame, const View
             d.poly.push_back({sp.x, sp.y});
         }
         d.closed = false;
-        d.strokeWidth = (float)(s.value("size", 25.0) * xf.zoom);
+        const ImVec2 at = xf.mapped && !d.ctrlS.empty() ? xf.toImage(d.ctrlS[0]) : ImVec2();
+        d.strokeWidth = (float)(s.value("size", 25.0) * xf.sizeAt(at.x, at.y));
         return d;
     }
     d.curveImg = roto::curveAt(s, frame, parent);
+    if (view.mapped) {  // laid out without the transforms (round ends, even widths), carried through them below
+        const roto::V2 c = centroid(d.curveImg);
+        xf = view.flatAt(c.x, c.y);
+    }
+    d.flat = xf;
     d.curveS = toScreenPts(d.curveImg, xf);
     d.poly = roto::flatten(d.curveS, d.closed, 1.0, &d.segOf, &d.tOf);
     if (d.bspline) {
@@ -1110,6 +1181,16 @@ Disp makeDisp(const roto::Layers& items, const json& s, double frame, const View
         }
     }
     if (d.hasFeather) d.featherPoly = roto::flatten(roto::featherCurve(d.curveS), true, 1.0);
+    if (view.mapped) {
+        for (auto* line : {&d.poly, &d.featherPoly, &d.widthLoop, &d.featherLoop})
+            for (auto& v : *line) {
+                const ImVec2 q = view.place(xf, v.x, v.y);
+                v = {q.x, q.y};
+            }
+        for (auto* pts : {&d.ctrlS, &d.widthH, &d.featherH})
+            for (auto& p : *pts) p = view.place(xf, p.x, p.y);
+        d.curveS = toScreenPts(d.curveImg, view);
+    }
     return d;
 }
 
@@ -1347,19 +1428,24 @@ Pts reshapeItem(const Pts& from, const roto::Xf& M, const roto::Xf& Minv, roto::
 }
 
 // The freehand stroke just drawn as a new closed Bezier (Magnetic Freehand: pulled onto the edges first).
-void commitFreehand(App& app, UiState& ui, Node* n, float zoom) {
+void commitFreehand(App& app, UiState& ui, Node* n, const ViewXf& xf) {
     RotoState& r = ui.roto;
     std::vector<roto::V2> path = std::move(r.freehandPts);
     r.freehandPts.clear();
     if (path.size() < 3) return;
     double x1 = 1e30, y1 = 1e30, x2 = -1e30, y2 = -1e30;
     for (auto& p : path) x1 = std::min(x1, p.x), y1 = std::min(y1, p.y), x2 = std::max(x2, p.x), y2 = std::max(y2, p.y);
+    const float zoom = xf.sizeAt((x1 + x2) / 2, (y1 + y2) / 2);
     if ((x2 - x1) * zoom < 4 || (y2 - y1) * zoom < 4) return;  // (a click, not a shape)
     const bool magnetic = r.tool == Tool::MagneticFreehand;
     if (magnetic) {
         const roto::EdgeMap& e = viewerEdges(app);
         if (e.empty()) app.message("Magnetic Freehand: no picture in the viewer to follow - drawn as freehand");
-        else path = roto::magneticPath(e, path, r.magneticRadius, true);
+        else {  // (the edges are the shown picture's)
+            if (xf.mapped) for (auto& p : path) p = ViewXf::project(xf.fwd, p.x, p.y);
+            path = roto::magneticPath(e, path, r.magneticRadius, true);
+            if (xf.mapped) for (auto& p : path) p = xf.inv.apply(p.x, p.y);
+        }
     }
     // detail 1: within ~0.4 screen pixels of the stroke; 0: within ~6 (fewer points)
     const double tol = (0.4 + (1.0 - std::clamp(r.freehandDetail, 0.0f, 1.0f)) * 6.0) / std::max(0.05f, zoom);
@@ -1407,8 +1493,11 @@ void snapSelectedToEdges(App& app, UiState& ui, Node* n) {
         const roto::Xf M = roto::worldTransformAt(items, s, frame), Mi = M.inverse();
         for (int i : idx) {
             if (i >= (int)pts.size()) continue;
-            const roto::V2 w = M.apply(pts[i].x, pts[i].y), q = roto::snapToEdge(e, w, r.magneticRadius);
+            roto::V2 w = M.apply(pts[i].x, pts[i].y);
+            if (r.viewMapped) w = ViewXf::project(r.toView, w.x, w.y);  // (the edges are the shown picture's)
+            roto::V2 q = roto::snapToEdge(e, w, r.magneticRadius);
             if (q.x == w.x && q.y == w.y) continue;
+            if (r.viewMapped) q = r.fromView.apply(q.x, q.y);
             const roto::V2 o = Mi.apply(q.x, q.y);
             pts[i].x = o.x, pts[i].y = o.y;
             ++count;
@@ -1506,6 +1595,43 @@ bool rotoBrushActive(App& app, UiState& ui) {
     return n && paintNode(n) && paintTool(ui.roto.tool);
 }
 
+ViewXf rotoViewXf(App& app, const ViewXf& xf, const std::string& shown) {
+    ViewXf r = xf;
+    Node* n = activeRoto(app);
+    Node* to = app.node(shown);
+    if (!n || !to || n == to) return r;
+    try {
+        Engine& e = app.uiEngine();
+        e.setScale(1.0);
+        e.clearMemo();
+        r.fwd = pictureMap(e, n, to, app.frame);
+        r.mapped = !r.fwd.identity();
+        if (r.mapped) r.inv = r.fwd.inverse();
+    } catch (...) {  // (an input that can't be read)
+        r.mapped = false;
+    }
+    if (r.mapped) r.fromPar = (float)nodeAspectUI(app, n, app.frame);
+    return r;
+}
+
+// The part of the roto's own picture behind a region of the one shown (both at `scale`).
+Box rotoSourceRegion(App& app, const ViewXf& xf, const Box& region, double scale) {
+    Node* n = activeRoto(app);
+    if (!xf.mapped || !n || region.empty() || scale <= 0) return region;
+    const Box full = scaledFormat(nodeFormatUI(app, n, app.frame), scale).box();
+    const Box most = full.pad(full.width() / 2, full.height() / 2);
+    double x1 = 1e30, y1 = 1e30, x2 = -1e30, y2 = -1e30;
+    for (int k = 0; k < 4; ++k) {
+        const double x = (k & 1 ? region.x2 : region.x1) / scale, y = (k & 2 ? region.y2 : region.y1) / scale;
+        const roto::V2 q = xf.inv.apply(x, y);
+        if (xf.fwd.g * q.x + xf.fwd.h * q.y + xf.fwd.i <= 1e-6) return most;  // (past the plane's horizon)
+        x1 = std::min(x1, q.x), y1 = std::min(y1, q.y), x2 = std::max(x2, q.x), y2 = std::max(y2, q.y);
+    }
+    auto lim = [&](double v) { return (int)std::clamp(v, -1e8, 1e8); };
+    const Box b(lim(std::floor(x1 * scale)) - 2, lim(std::floor(y1 * scale)) - 2, lim(std::ceil(x2 * scale)) + 2, lim(std::ceil(y2 * scale)) + 2);
+    return b.intersect(most);
+}
+
 void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1, const ViewXf& xf, bool hoveredIn) {
     bool hovered = hoveredIn;
     Node* n = activeRoto(app);
@@ -1529,8 +1655,14 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
         r.toolNode = n->name;
         // one that already has shapes or strokes opens ready to adjust them; an empty one, ready to draw or paint (#245)
         r.tool = !itemsOf(n).empty() ? Tool::Select : paintNode(n) ? Tool::Brush : Tool::Bezier;
+        if (r.tool == Tool::Brush && ui.viewer.overlays) {  // a new RotoPaint: painting with the strokes' outlines hidden (Q shows them)
+            ui.viewer.overlays = r.wasOverlays = false;
+            r.paintBare = r.autoBare = r.bare = true;
+        }
     }
     if (!toolAvailable(n, r.tool)) r.tool = Tool::Select;
+    r.viewMapped = xf.mapped;
+    r.toView = xf.fwd, r.fromView = xf.inv;
     ImGuiIO& io = ImGui::GetIO();
     if (paintTool(r.tool)) r.brushAspect = nodeAspectUI(app, n, app.frame);
     const ImVec2 mouse = io.MousePos;
@@ -1699,7 +1831,7 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
                 const json& s = items[i];
                 if (roto::isLayer(s) || roto::isStroke(s) || !roto::shown(layers, s, f)) continue;
                 const bool closed = s.value("closed", true);
-                auto line = roto::flatten(toScreenPts(roto::curveAt(s, f, roto::parentTransformAt(layers, s, f)), xf), closed, 1.0);
+                auto line = screenLine(roto::curveAt(s, f, roto::parentTransformAt(layers, s, f)), closed, xf);
                 polyline(dl, line, c, closed, 1.0f);
             }
         }
@@ -1822,7 +1954,10 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
         double rot = 0;
         if (s.contains("transform") && s["transform"].contains("rotate")) rot = params::evalScalar(s["transform"]["rotate"], frame, 0);
         double a = rot * M_PI / 180.0;
-        jackRot = ImVec2(jack.x + (float)std::cos(a) * 45, jack.y - (float)std::sin(a) * 45);
+        const double ta = turnAspect(s.value("transform", json::object()), nodeAspectUI(app, n, frame));
+        const ImVec2 out = xf.toScreen(pj.x + std::cos(a) / ta, pj.y + std::sin(a));  // (1 px along, on the screen)
+        const float ol = std::max(1e-6f, dist(out, jack));
+        jackRot = ImVec2(jack.x + (out.x - jack.x) / ol * 45, jack.y + (out.y - jack.y) / ol * 45);
         dl->AddCircle(jack, 7, IM_COL32(120, 200, 255, 230), 0, 1.5f);
         dl->AddLine(ImVec2(jack.x - 11, jack.y), ImVec2(jack.x + 11, jack.y), IM_COL32(120, 200, 255, 230));
         dl->AddLine(ImVec2(jack.x, jack.y - 11), ImVec2(jack.x, jack.y + 11), IM_COL32(120, 200, 255, 230));
@@ -1837,8 +1972,7 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
         const bool xsp = r.tool == Tool::XSpline;
         bool bs = r.tool == Tool::BSpline || xsp;
         if (bs && preview.size() >= 3) preview = roto::toBezier(json{{"kind", xsp ? "xspline" : "bspline"}, {"closed", true}}, preview);
-        Pts sp = toScreenPts(preview, xf);
-        polyline(dl, roto::flatten(sp, bs && preview.size() >= 3, 1.0), kCurveSel, bs && preview.size() >= 3, 1.5f);
+        polyline(dl, screenLine(preview, bs && preview.size() >= 3, xf), kCurveSel, bs && preview.size() >= 3, 1.5f);
         Pts cps = toScreenPts(r.drawPts, xf);
         if (bs)
             for (size_t k = 0; k + 1 < cps.size(); ++k)
@@ -1860,8 +1994,9 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
     // ---- box preview (ellipse / rectangle)
     auto boxCorners = [&](ImVec2 a, ImVec2 b) {
         if (io.KeyShift) {  // square / circle
-            float d = std::max(std::fabs(b.x - a.x), std::fabs(b.y - a.y));
-            b = ImVec2(a.x + (b.x >= a.x ? d : -d), a.y + (b.y >= a.y ? d : -d));
+            const float par = (float)nodeAspectUI(app, n, frame);  // (as shown)
+            float d = std::max(std::fabs(b.x - a.x) * par, std::fabs(b.y - a.y));
+            b = ImVec2(a.x + (b.x >= a.x ? d : -d) / par, a.y + (b.y >= a.y ? d : -d));
         }
         return std::make_pair(a, b);
     };
@@ -1870,7 +2005,7 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
         Pts pts = r.tool == Tool::Ellipse
                       ? roto::ellipse((a.x + b.x) / 2, (a.y + b.y) / 2, std::fabs(b.x - a.x) / 2, std::fabs(b.y - a.y) / 2)
                       : roto::rectangle(std::min(a.x, b.x), std::min(a.y, b.y), std::max(a.x, b.x), std::max(a.y, b.y));
-        polyline(dl, roto::flatten(toScreenPts(pts, xf), true, 1.0), kCurveSel, true, 1.5f);
+        polyline(dl, screenLine(pts, true, xf), kCurveSel, true, 1.5f);
     }
     if (r.drag == Drag::Marquee) {
         dl->AddRectFilled(r.dragStartScreen, mouse, IM_COL32(255, 196, 80, 30));
@@ -1890,15 +2025,20 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
     }
     if (reshapeTool(r.tool) && inViewport && !overToolbar) {
         const ImVec2 at = r.drag == Drag::ReshapeSize ? r.dragStartScreen : r.drag == Drag::Reshape && r.tool == Tool::MagneticReshape ? r.dragStartScreen : mouse;
-        dl->AddCircle(at, std::max(2.0f, r.reshapeRadius * xf.zoom), IM_COL32(255, 255, 255, 170), 64, 1.0f);
-        if (r.tool == Tool::BrushReshape) dl->AddCircle(at, std::max(1.0f, r.reshapeRadius * xf.zoom * 0.35f), IM_COL32(255, 255, 255, 70), 48, 1.0f);
+        const ImVec2 o = xf.toImage(at);
+        imageRing(dl, xf, o.x, o.y, r.reshapeRadius, 1, IM_COL32(255, 255, 255, 170));
+        if (r.tool == Tool::BrushReshape) imageRing(dl, xf, o.x, o.y, r.reshapeRadius * 0.35, 1, IM_COL32(255, 255, 255, 70));
         if (r.drag == Drag::Reshape && r.tool == Tool::MagneticReshape) dl->AddLine(r.dragStartScreen, mouse, IM_COL32(255, 196, 80, 160), 1.0f);
     }
     if (paintTool(r.tool) && inViewport && !overToolbar) {
-        float rad = std::max(1.0f, r.brushSize * 0.5f * xf.zoom);
+        float rad = std::max(1.0f, r.brushSize * 0.5f * xf.sizeAt(mouseImg.x, mouseImg.y));
         ImVec2 at = r.drag == Drag::BrushSize ? r.dragStartScreen : mouse;
         const float across = xf.par / (float)r.brushAspect;  // (round, unless the viewer shows the pixels square)
-        auto ring = [&](ImVec2 c, float radius, ImU32 col) { dl->AddEllipse(c, ImVec2(radius * across, radius), col, 0, 48, 1.0f); };
+        auto ring = [&](ImVec2 c, float radius, ImU32 col) {
+            const ImVec2 o = xf.mapped ? xf.toImage(c) : ImVec2();
+            if (xf.mapped) imageRing(dl, xf, o.x, o.y, r.brushSize * 0.5 * radius / rad, r.brushAspect, col);
+            else dl->AddEllipse(c, ImVec2(radius * across, radius), col, 0, 48, 1.0f);
+        };
         ring(at, rad, IM_COL32(255, 255, 255, 180));
         if (r.brushHardness < 0.95f) ring(at, rad * std::max(0.05f, r.brushHardness), IM_COL32(255, 255, 255, 80));
         if (r.tool == Tool::Clone) {
@@ -2284,10 +2424,10 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
                 }
                 break;
             case Drag::BrushSize:
-                r.brushSize = std::clamp(r.origBrushSize + (mouse.x - r.dragStartScreen.x) / xf.zoom, 1.0f, 2000.0f);
+                r.brushSize = std::clamp(r.origBrushSize + (mouse.x - r.dragStartScreen.x) / xf.sizeAt(r.dragStartImg.x, r.dragStartImg.y), 1.0f, 2000.0f);
                 break;
             case Drag::ReshapeSize:
-                r.reshapeRadius = std::clamp(r.origBrushSize + (mouse.x - r.dragStartScreen.x) / xf.zoom, 1.0f, 5000.0f);
+                r.reshapeRadius = std::clamp(r.origBrushSize + (mouse.x - r.dragStartScreen.x) / xf.sizeAt(r.dragStartImg.x, r.dragStartImg.y), 1.0f, 5000.0f);
                 break;
             case Drag::Freehand:
                 if (!r.freehandPts.empty()) {
@@ -2348,11 +2488,12 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
                     });
                 } else {
                     ImVec2 jackImg = xf.toImage(jack);
-                    double a0 = std::atan2(r.dragStartImg.y - jackImg.y, r.dragStartImg.x - jackImg.x);
-                    double a1 = std::atan2(mouseImg.y - jackImg.y, mouseImg.x - jackImg.x);
+                    const double par = nodeAspectUI(app, n, frame), ta = turnAspect(t0, par);
+                    double a0 = std::atan2(r.dragStartImg.y - jackImg.y, (r.dragStartImg.x - jackImg.x) * ta);
+                    double a1 = std::atan2(mouseImg.y - jackImg.y, (mouseImg.x - jackImg.x) * ta);
                     double rot0 = t0.contains("rotate") ? params::evalScalar(t0["rotate"], frame, 0) : 0;
                     double rot = rot0 + (a1 - a0) * 180.0 / M_PI;
-                    editShapes(app, n->name, [si, t0, rot, frame, ak](json& sh) {
+                    editShapes(app, n->name, [si, t0, rot, frame, ak, par](json& sh) {
                         if (si >= (int)sh.size()) return;
                         json& s = sh[si];
                         s["transform"] = t0;
@@ -2360,7 +2501,7 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
                             roto::V2 c = pivotOf(s, frame);
                             s["transform"]["center"] = {std::round(c.x), std::round(c.y)};
                         }
-                        setTransformValue(s, "rotate", -1, frame, rot, ak);
+                        setTransformValue(s, "rotate", -1, frame, rot, ak, par);
                     });
                 }
                 break;
@@ -2514,8 +2655,9 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
                 if (!r.dragChanged) app.checkpoint();
                 r.dragChanged = true;
                 const Disp& d = ds[si];
-                const ImVec2 c = d.ctrlS[pi], nn = d.nrm[pi];
-                const double along = ((mouse.x - c.x) * nn.x + (mouse.y - c.y) * nn.y) / std::max(1e-6f, xf.zoom);  // image px
+                const ImVec2 nn = d.nrm[pi];
+                const ImVec2 ci = xf.toImage(d.ctrlS[pi]), c = d.flat.toScreen(ci.x, ci.y), m = d.flat.toScreen(mouseImg.x, mouseImg.y);
+                const double along = ((m.x - c.x) * nn.x + (m.y - c.y) * nn.y) / std::max(1e-6f, d.flat.zoom);  // image px
                 Pts pts = r.orig[si];
                 if (r.drag == Drag::LineWidth) {
                     const double half = std::max(0.25, -along);  // (green is on the other side)
@@ -2562,7 +2704,8 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
     if (r.drag != Drag::None && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
         if (r.drag == Drag::Box) {
             auto [a, b] = boxCorners(r.dragStartImg, mouseImg);
-            if (std::fabs(b.x - a.x) * xf.zoom > 3 && std::fabs(b.y - a.y) * xf.zoom > 3) {
+            const float size = xf.sizeAt((a.x + b.x) / 2, (a.y + b.y) / 2);
+            if (std::fabs(b.x - a.x) * size > 3 && std::fabs(b.y - a.y) * size > 3) {
                 bool ell = r.tool == Tool::Ellipse;
                 const double rx1 = std::min(a.x, b.x), ry1 = std::min(a.y, b.y), rx2 = std::max(a.x, b.x), ry2 = std::max(a.y, b.y);
                 Pts pts = ell ? roto::ellipse((a.x + b.x) / 2, (a.y + b.y) / 2, std::fabs(b.x - a.x) / 2, std::fabs(b.y - a.y) / 2)
@@ -2586,7 +2729,7 @@ void drawRotoViewer(App& app, UiState& ui, ImDrawList* dl, ImVec2 p0, ImVec2 p1,
                 r.tool = Tool::Select;  // back to selecting once the shape is made
             }
         } else if (r.drag == Drag::Freehand) {
-            commitFreehand(app, ui, n, xf.zoom);
+            commitFreehand(app, ui, n, xf);
         } else if (r.drag == Drag::Marquee) {
             ImVec2 a(std::min(r.dragStartScreen.x, mouse.x), std::min(r.dragStartScreen.y, mouse.y));
             ImVec2 b(std::max(r.dragStartScreen.x, mouse.x), std::max(r.dragStartScreen.y, mouse.y));
@@ -4188,9 +4331,10 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
             if (ch) {
                 std::string k = key;
                 double a = v[0], b = v[1];
-                auto fn = [k, a, b, frame](json& x) {
-                    setTransformValue(x, k.c_str(), 0, frame, a, false);
-                    setTransformValue(x, k.c_str(), 1, frame, b, false);
+                const double par = k == "skew" ? nodeAspectUI(app, n, frame) : 1;
+                auto fn = [k, a, b, frame, par](json& x) {
+                    setTransformValue(x, k.c_str(), 0, frame, a, false, par);
+                    setTransformValue(x, k.c_str(), 1, frame, b, false, par);
                 };
                 if (k == "center")  // (each shape's own pivot: only the shown one's)
                     editShapes(app, name, [cs, fn](json& sh) {
@@ -4209,7 +4353,8 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
             if (ImGui::IsItemActivated()) app.checkpoint();
             if (ch) {
                 double a = v;
-                itemEdit([a, frame](json& x) { setTransformValue(x, "rotate", -1, frame, a, false); });
+                const double par = nodeAspectUI(app, n, frame);
+                itemEdit([a, frame, par](json& x) { setTransformValue(x, "rotate", -1, frame, a, false, par); });
             }
             reset("transform/rotate");
         }
@@ -4221,10 +4366,11 @@ static void rotoSection(App& app, UiState& ui, Node* n, int section, bool combin
             app.checkpoint();
             double tx = val("translate", 0, 0), ty = val("translate", 1, 0), rot = val("rotate", -1, 0),
                    sx = val("scale", 0, 1), sy = val("scale", 1, 1);
-            itemEdit([tx, ty, rot, sx, sy, frame](json& x) {
+            const double par = nodeAspectUI(app, n, frame);
+            itemEdit([tx, ty, rot, sx, sy, frame, par](json& x) {
                 setTransformValue(x, "translate", 0, frame, tx, true);
                 setTransformValue(x, "translate", 1, frame, ty, true);
-                setTransformValue(x, "rotate", -1, frame, rot, true);
+                setTransformValue(x, "rotate", -1, frame, rot, true, par);
                 setTransformValue(x, "scale", 0, frame, sx, true);
                 setTransformValue(x, "scale", 1, frame, sy, true);
             });
