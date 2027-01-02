@@ -66,6 +66,7 @@
 #include <Alembic/AbcGeom/All.h>
 #include "nodes/Geo.h"
 #include "nodes/Masked.h"
+#include "nodes/PictureMap.h"
 #include "nodes/Scene3D.h"
 #include "nodes/VanishCam.h"
 #include "nodes/ai_tracker/AITrackerNode.h"
@@ -15662,6 +15663,160 @@ Connections:  {
         std::printf("  difference from frame 1: shaky %.1f, stabilised %.1f\n", shaky, stab);
         CHECK(stab < shaky * 0.15);
         CHECK(hole > 0.99);  // the auto-scale leaves no edge in the picture
+    });
+
+    test("sweep 28: a picture's points found again after the transforms below it (#273)", [] {
+        const int W = 400, H = 300;
+        const double spots[4][2] = {{120, 90}, {280, 100}, {270, 210}, {130, 200}};
+        for (const double par : {1.0, 2.0}) {
+            auto c = Comp::fromJson({{"strata", 1}, {"format", {{"width", W}, {"height", H}, {"pixel_aspect", par}}}, {"frame_range", {1, 10}}, {"fps", 24}, {"nodes", json::array({
+                {{"name", "Bg"}, {"type", "Constant"}, {"params", {{"color", {0, 0, 0, 0}}}}},
+                {{"name", "Ro"}, {"type", "RotoPaint"}, {"inputs", {"Bg"}}, {"params", {{"shapes", json::array()}}}},
+                {{"name", "T"}, {"type", "Transform"}, {"inputs", {"Ro"}}, {"params", {{"translate", {{{"keys", {{1, 0}, {9, 40}}}, {"interp", "linear"}}, -12}}, {"rotate", 20}, {"scale", 0.8}, {"center", {200, 150}}}}},
+                {{"name", "Off"}, {"type", "Transform"}, {"inputs", {"T"}}, {"params", {{"translate", {90, 0}}, {"disable", true}}}},
+                {{"name", "Bl"}, {"type", "Blur"}, {"inputs", {"Off"}}, {"params", {{"size", 1}}}},
+                {{"name", "Pin"}, {"type", "FourPoint"}, {"inputs", {"Bl"}}, {"params", {{"to1", {30, 20}}, {"to2", {380, 50}}, {"to3", {330, 260}}, {"to4", {60, 290}}}}},
+                {{"name", "Cr"}, {"type", "Crop"}, {"inputs", {"Pin"}}, {"params", {{"box", {20, 10, 390, 290}}, {"reformat", true}}}},
+                {{"name", "G"}, {"type", "Group"}, {"inputs", {"Cr"}}},
+                {{"name", "In"}, {"type", "Input"}, {"group", "G"}},
+                {{"name", "Gt"}, {"type", "Transform"}, {"group", "G"}, {"inputs", {"In"}}, {"params", {{"translate", {-7, 9}}}}},
+                {{"name", "Out"}, {"type", "Output"}, {"group", "G"}, {"inputs", {"Gt"}}},
+                {{"name", "Me"}, {"type", "Merge"}, {"inputs", {"Bg", "G"}}},
+                {{"name", "Th"}, {"type", "TimeOffset"}, {"inputs", {"Me"}}, {"params", {{"time_offset", 0}}}},
+            })}}, ".");
+            Engine e;
+            e.setScale(1.0);
+            double worst = 0;
+            for (int k = 0; k < 4; ++k) {
+                const double x = spots[k][0], y = spots[k][1];
+                c->find("Ro")->params.data["shapes"] = json::array({{{"kind", "bezier"}, {"closed", true}, {"points", {{x - 4, y - 4, 0, 0, 0, 0}, {x + 4, y - 4, 0, 0, 0, 0}, {x + 4, y + 4, 0, 0, 0, 0}, {x - 4, y + 4, 0, 0, 0, 0}}}}});
+                c->find("Ro")->paramsChanged();
+                auto im = render(*c, "Th", 5);
+                double sx = 0, sy = 0, sw = 0;
+                for (int j = 0; j < im->bounds.height(); ++j)
+                    for (int i = 0; i < im->bounds.width(); ++i) {
+                        const double w = px(im, i, j, "A");
+                        sx += w * (i + 0.5), sy += w * (j + 0.5), sw += w;
+                    }
+                e.clearMemo();
+                const roto::V2 q = pictureMap(e, c->find("Ro"), c->find("Th"), 5).apply(x, y);
+                CHECK(sw > 10);
+                worst = std::max({worst, std::fabs(sx / sw - q.x), std::fabs(sy / sw - q.y)});
+            }
+            std::printf("  pixel aspect %g: off by %.3f px at most\n", par, worst);
+            CHECK(worst < 0.15);
+            e.clearMemo();
+            CHECK(pictureMap(e, c->find("Ro"), c->find("Ro"), 5).identity());
+            CHECK(pictureMap(e, c->find("Th"), c->find("Ro"), 5).identity());  // (the roto comes before it)
+            CHECK(!pictureMap(e, c->find("Ro"), c->find("T"), 5).identity());
+        }
+    });
+
+    test("sweep 28: a shape turned at non-square pixels keeps its form as shown (#273)", [] {
+        json s = {{"kind", "bezier"}, {"points", {{90, 80}, {110, 80}, {110, 120}, {90, 120}}}, {"transform", {{"center", {100, 100}}, {"rotate", 90}}}};
+        auto span = [&] {  // the points' reach across and up
+            const roto::Xf m = roto::transformAt(s, 1);
+            double x1 = 1e9, x2 = -1e9, y1 = 1e9, y2 = -1e9;
+            for (auto& p : s["points"]) {
+                const roto::V2 q = m.apply(p[0], p[1]);
+                x1 = std::min(x1, q.x), x2 = std::max(x2, q.x), y1 = std::min(y1, q.y), y2 = std::max(y2, q.y);
+            }
+            return std::make_pair(x2 - x1, y2 - y1);
+        };
+        CHECK_NEAR(span().first, 40, 1e-9);  // turned before the aspect was kept: in plain pixels, as it was
+        s["transform"]["aspect"] = 2;        // 20 x 40 pixels twice as wide as high: a square, and a square turned
+        CHECK_NEAR(span().first, 20, 1e-9);
+        CHECK_NEAR(span().second, 40, 1e-9);
+        s["transform"]["rotate"] = 45;
+        CHECK_NEAR(span().first * 2, 40 * std::sqrt(2), 1e-9);
+        CHECK_NEAR(span().second, 40 * std::sqrt(2), 1e-9);
+    });
+
+    test("sweep 28: Cryptomatte cuts out its view layer's own picture, or the layer picked (#245)", [] {
+        const std::string file = (std::filesystem::temp_directory_path() / "welder_crypto28.exr").string();
+        const float ball = crypto::idOf("Ball");
+        ChannelSet chs = {"R", "G", "B", "A"};
+        for (const char* l : {"V1.Combined", "V2.Combined", "V2.Diffuse"})
+            for (const char* ch : {".R", ".G", ".B"}) chs.push_back(std::string(l) + ch);
+        for (const char* l : {"V1", "V2"})
+            for (const char* ch : {".CryptoObject00.R", ".CryptoObject00.G"}) chs.push_back(std::string(l) + ch);
+        Image im(Box(0, 0, 2, 2), chs);
+        for (int k = 0; k < 4; ++k) {
+            float* p = im.px(k % 2, k / 2);
+            for (size_t i = 0; i < chs.size(); ++i) {
+                const std::string& n = chs[i];
+                p[i] = n.size() == 1 ? 1.0f : n.rfind("V1.Co", 0) == 0 ? 0.2f : n.rfind("V2.Co", 0) == 0 ? 0.4f : n.rfind("V2.Di", 0) == 0 ? 0.6f : n.back() == 'R' ? ball : 0.5f;
+            }
+        }
+        ExrWriteOptions o;
+        o.type = ExrPixelType::Float;
+        writeExr(file, im, Format{2, 2}, o);
+        auto node = [](const char* n, const char* view, const char* pick) {
+            return json{{"name", n}, {"type", "Cryptomatte"}, {"inputs", {"R"}},
+                        {"params", {{"layer", "CryptoObject"}, {"view_layer", view}, {"matte_list", "Ball"}, {"output", "premultiplied rgba"}, {"picture", pick}}}};
+        };
+        auto c = comp(json::array({{{"name", "R"}, {"type", "Read"}, {"params", {{"file", file}}}}, node("Any", "any", "auto"), node("V2", "V2", "auto"), node("Main", "V2", "rgba"),
+                                   node("Pick", "any", "V2.Diffuse"), node("Gone", "any", "V9.Combined")}));
+        for (auto& [n, want] : std::vector<std::pair<const char*, double>>{{"Any", 0.5}, {"V2", 0.2}, {"Main", 0.5}, {"Pick", 0.3}}) {
+            auto r = render(*c, n);
+            CHECK_NEAR(px(r, 1, 1, "R"), want, 1e-6);
+            CHECK_NEAR(px(r, 1, 1, "A"), 0.5, 1e-6);
+            CHECK_NEAR(px(r, 1, 1, "V2.Combined.R"), 0.4, 1e-6);  // (the layers pass as they were)
+        }
+        bool threw = false;
+        try {
+            render(*c, "Gone");
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        CHECK(threw);
+        const LayerNeed need = c->find("V2")->layersNeeded(LayerNeed());  // (the viewer on one layer keeps the picture it needs)
+        CHECK(need.wants("V2.Combined") && !need.wants("V2.Diffuse"));
+        std::filesystem::remove(file);
+    });
+
+    test("sweep 28: an Audio node gives a sound's loudness, and a knob follows it (#272)", [] {
+        const auto wav = std::filesystem::temp_directory_path() / "welder_audio28.wav";
+        {  // 3 s at 48 kHz: silence, a 100 Hz sine at half scale, an 8 kHz one at a quarter
+            const int rate = 48000, n = rate * 3;
+            std::ofstream o(wav, std::ios::binary);
+            auto u32 = [&](uint32_t v) { o.write((const char*)&v, 4); };
+            auto u16 = [&](uint16_t v) { o.write((const char*)&v, 2); };
+            o.write("RIFF", 4); u32(36 + n * 2); o.write("WAVEfmt ", 8); u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16);
+            o.write("data", 4); u32(n * 2);
+            for (int i = 0; i < n; ++i) {
+                const double t = (double)i / rate;
+                u16((uint16_t)(int16_t)std::lround(32767 * (t < 1 ? 0 : t < 2 ? 0.5 * std::sin(2 * M_PI * 100 * t) : 0.25 * std::sin(2 * M_PI * 8000 * t))));
+            }
+        }
+        const json sound = {{"file", wav.string()}, {"start", 11}};
+        auto node = [&](const char* n, json more) {
+            json p = sound;
+            p.update(more);
+            return json{{"name", n}, {"type", "Audio"}, {"params", p}};
+        };
+        auto c = comp(json::array({
+            node("Vol", json::object()), node("Raw", {{"normalize", false}, {"gain", -6.0206}}), node("All", {{"measure", "bass / mids / highs"}}),
+            node("Fall", {{"fall", 10}}), node("Gone", {{"file", "/nowhere/x.wav"}}),
+            {{"name", "M"}, {"type", "MapRange"}, {"inputs", {"Vol"}}, {"params", {{"to_min", 2}, {"to_max", 4}}}},
+            {{"name", "K"}, {"type", "Constant"}, {"params", {{"color", {1, 1, 1, 1}}}}},
+            {{"name", "Gr"}, {"type", "Grade"}, {"inputs", {"K"}}, {"params", {{"multiply", {{"link", "multiply"}, {"comp", 0}, {"keep", 1}}}}}, {"knob_inputs", {{"multiply", "M"}}}}}));
+        c->fps = 24;  // the sound runs from frame 11 to 83
+        auto at = [&](const char* n, double f, int k = 0) { return values::valueOf(c->find(n), f, k); };
+        CHECK_NEAR(at("Vol", 5), 0, 1e-9);     // before it starts
+        CHECK_NEAR(at("Vol", 20), 0, 1e-6);    // its silence
+        CHECK_NEAR(at("Vol", 47), 1, 0.06);    // the loudest part
+        CHECK_NEAR(at("Vol", 71), 0.5, 0.03);  // half of that
+        CHECK_NEAR(at("Vol", 90), 0, 1e-9);    // over
+        CHECK_NEAR(at("Raw", 47), 0.5 * std::sqrt(0.5) * 0.5, 0.01);  // its real level, 6 dB down
+        CHECK(values::components(c->find("All")) == 3 && values::components(c->find("Vol")) == 1);
+        CHECK(at("All", 47, 0) > 0.9 && at("All", 71, 0) < 0.01);  // the low tone is bass, the high one isn't
+        CHECK(at("All", 71, 2) > 0.9 && at("All", 47, 2) < 0.01);
+        CHECK(at("Fall", 84) > 0.3 && at("Fall", 84) < at("Fall", 83) && at("Vol", 84) < 1e-6);
+        CHECK_NEAR(at("Gone", 47), 0, 1e-12);
+        CHECK_NEAR(px(render(*c, "Gr", 20), 3, 3, "R"), 2, 1e-4);  // and the Grade follows
+        CHECK_NEAR(px(render(*c, "Gr", 71), 3, 3, "R"), 3, 0.07);
+        std::filesystem::remove(wav);
     });
 
     std::printf("\n%d checks, %d failed\n", g_checks, g_failed);

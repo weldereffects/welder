@@ -64,12 +64,12 @@ cat > "$WORK/sq.weld" <<'JSON'
  "nodes": [{"name": "Bg", "type": "Constant", "params": {"color": [0.1, 0.1, 0.1, 1]}},
            {"name": "Roto1", "type": "RotoPaint", "inputs": ["Bg"], "params": {"shapes": []}}]}
 JSON
-out=$(run "at=1000,560;rototool=Brush;key=q;drag=500,400,700,450;drag=500,500,700,550;shapejson=Roto1" bare)
-ok "strokes hidden with Q: still paints" 'python3 -c "import json,sys; sys.exit(0 if len(json.loads(sys.argv[1]))==2 else 1)" "$(echo "$out" | grep shapejson | cut -d" " -f3-)"'
+out=$(run "at=1000,560;rototool=Brush;drag=500,400,700,450;drag=500,500,700,550;shapejson=Roto1" bare)
+ok "a new RotoPaint paints with the strokes hidden" 'python3 -c "import json,sys; sys.exit(0 if len(json.loads(sys.argv[1]))==2 else 1)" "$(echo "$out" | grep shapejson | cut -d" " -f3-)"'
 # The tool a panel opens with, and the tool buttons and the overlays (#245). The buttons: Select at y 203, Brush at y 322 (the bar above is a row taller for Select).
-ok "an empty RotoPaint opens with the brush" '[ "$(run "rotostate" state | head -1)" = "KEYS rotostate Brush, overlays on" ]'
-out=$(run "at=1000,560;key=q;click=66,203;rotostate;click=66,322;rotostate;key=q;rotostate;click=66,203;click=66,322;rotostate" buttons)
-ok "Q while painting; Select brings the overlays back; the brush hides them again, until Q" \
+ok "an empty RotoPaint opens with the brush, the strokes hidden" '[ "$(run "rotostate" state | head -1)" = "KEYS rotostate Brush, overlays off" ]'
+out=$(run "at=1000,560;click=66,203;rotostate;click=66,322;rotostate;key=q;rotostate;click=66,203;click=66,322;rotostate" buttons)
+ok "Strokes hidden while painting; Select brings the overlays back; the brush hides them again, until Q" \
   '[ "$(echo "$out" | grep rotostate)" = "$(printf "KEYS rotostate %s\n" "Select All, overlays on" "Brush, overlays off" "Brush, overlays on" "Brush, overlays on")" ]'
 out=$(run "at=1000,560;click=66,203;key=q;rotostate;click=66,322;rotostate" stay)
 ok "with Select and the overlays off the tool buttons stay" \

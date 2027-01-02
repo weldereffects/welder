@@ -46,6 +46,9 @@ std::vector<Layer> layersFor(const ChannelSet& cs, const std::string& layer, con
 // The channels a Cryptomatte adds for its output (channel, the matte list entry in it or "" for all of them
 // together).
 std::vector<std::pair<std::string, std::string>> matteChannels(const Params& p);
+// The picture "premultiplied rgba" cuts out: the layer whose R, G and B it reads ("" : the main one). By the node's
+// `picture`, or on "auto" the Combined of the view layer it picks ids by.
+std::string pictureLayer(const ChannelSet& cs, const Params& p);
 // The id covering pixel `px` most (0 coverage: none).
 bool topId(const float* px, const Layer& L, float& id);
 

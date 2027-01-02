@@ -158,6 +158,10 @@ std::string subtitleOnly(const Node* n) {
             const std::string a = n->params.str("waveform_x", "sine"), b = n->params.str("waveform_y", "sine"), c = n->params.str("waveform_z", "sine");
             return "(" + (a == b && b == c ? a : a + " / " + b + " / " + c) + ")";
         }
+        if (n->type == "Audio") {
+            const std::string f = n->params.str("file", "");
+            return f.empty() ? "" : std::filesystem::path(f).filename().string() + "\n(" + n->params.str("measure", "volume") + ")";
+        }
         if (n->type == "Cycle") return "(" + n->params.str("mode_x", "normal") + ")";
         if (n->type == "Combine") return "(" + n->params.str("mode", "add") + ")";
     }
@@ -1075,7 +1079,7 @@ void graphDropFiles(App& app, UiState& ui, const std::vector<std::string>& paths
             return;  // a folder's other files: ignored
         } else if (e == ".nk" || e == ".nkind" || e == ".nknc") nkFiles.push_back(p);
         else if (brand::isCompFile(p)) comps.push_back(p);
-        else if (audio::isAudioFile(p)) addAudioTrack(app, p);  // a sound: onto the timeline
+        else if (audio::isAudioFile(p)) make.push_back({"Audio", {{"file", p}, {"start", app.comp->firstFrame}}});  // a sound: it plays, and its level can drive knobs (#272)
         else if (e == ".obj") make.push_back({"ReadGeo", {{"file", p}}});
         else if (e == ".ply") make.push_back({"ReadSplat", {{"file", p}}});
         else if (luts.count(e)) make.push_back({"OCIOFileTransform", {{"file", p}}});

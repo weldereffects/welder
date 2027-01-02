@@ -363,6 +363,22 @@ std::vector<NodeDef> build() {
                       When(I("seed", "seed", 0, 0, 100), "waveform_x=noise")},
                      "A modulator (like EmberGen's): base + amount x a sine / triangle / square / saw / noise wave, for X, Y and "
                      "Z. Expose a knob (right-click > Expose as input) and connect it; a whole XY / XYZ knob takes X, Y, Z."});
+        d.push_back({"Audio", "Value",
+                     {InfoRow("signal", "signal"), File("file", "file"),
+                      Tip(I("start", "start frame", 1, -100000, 100000), "The frame the sound starts on"),
+                      F("gain", "gain (dB)", 0, -60, 24, "How loud it plays"),
+                      B("play", "play with the timeline", true, "It gets a lane under the timeline, and is heard while the viewer plays forwards"),
+                      B("mute", "mute", false, "Silent; its output goes on"),
+                      Div("Output"),
+                      Tip(C("measure", "measure", "volume", {"volume", "bass", "mids", "highs", "bass / mids / highs"}),
+                          "What the node gives out: how loud the sound is at each frame, all of it or one band (bass: below 250 Hz, highs: "
+                          "above 4 kHz). bass / mids / highs: all three, as X, Y and Z"),
+                      B("normalize", "loudest is 1", true, "1 at the sound's loudest moment, however quiet the file. Off: its real level (1: full scale), with the gain"),
+                      F("amount", "amount", 1, 0, 10, "Times this"),
+                      F("smooth", "smooth (frames)", 1, 1, 30, "Averaged over this many frames"),
+                      F("fall", "fall (frames)", 0, 0, 60, "How long it takes to drop after a peak. 0: at once")},
+                     "A sound file (WAV, FLAC, MP3) on the timeline whose loudness drives other knobs: expose a knob (right-click > "
+                     "Expose as input) and connect this to it. A MapRange between them sets how far the knob moves."});
         const std::vector<std::string> modes = {"normal", "reverse", "ping-pong"};
         d.push_back({"Cycle", "Value",
                      {InfoRow("signal", "signal"), Div("Main"), C("mode_x", "mode X", "normal", modes),
@@ -1019,6 +1035,9 @@ std::vector<NodeDef> build() {
                   Tip(C("output", "output", "alpha", {"alpha", "premultiplied rgba", "matte channel", "a channel each"}),
                       "matte channel: into a layer of its own, the picture and its alpha as they were. a channel each: one channel "
                       "of that layer for every name in the list, and Combined with all of them together"),
+                  When(Tip(C("picture", "picture", "auto", {"auto", "rgba"}),
+                           "The layer that is cut out. auto: the Combined of the view layer picked above, or the main picture with any"),
+                       "output=premultiplied rgba"),
                   When(Tip(S("matte_name", "matte name", "matte"), "The layer the matte goes in. Give each Cryptomatte its own, or the last one replaces the others"),
                        "output=matte channel|a channel each"),
                   B("preview", "preview colours", false)},
@@ -3063,7 +3082,7 @@ std::vector<std::string> suggestedNodes(const std::string& type, int input, cons
     if (l == "depth") return {"Depth", "Read", "Shuffle", "Ramp"};
     if (l == "bg" || l == "bg1") return {"Read", "Grade", "Transform", "Reformat", "Blur", "Constant"};
     if (cat == "Deep") return {"DeepRead", "DeepFromImage", "DeepMerge", "DeepTransform", "DeepGrade"};
-    if (cat == "Value") return {"Value", "Math", "Oscillator", "Time", "MapRange"};
+    if (cat == "Value") return {"Value", "Math", "Oscillator", "Time", "MapRange", "Audio"};
     if (cat == "3D" && !is({"SceneRender", "Scene3D", "CameraTracker", "VanishingCamera"})) return {"Read", "Card", "ReadGeo", "TransformGeo", "Axis"};
     if (cat == "Keyer") return {"Read", "Denoise", "Reformat", "Crop", "Grade"};
     if (type == "Write") return {"Reformat", "Grade", "ColorCorrect", "Merge", "Crop", "Read"};

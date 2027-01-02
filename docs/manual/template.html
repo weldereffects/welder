@@ -418,6 +418,7 @@ Welder.app/Contents/MacOS/welder nk     comp.weld -o shot.nk</pre><!--/os-->
         <tr><td>Value · Time</td><td>A typed or animated number · the frame × speed + offset</td></tr>
         <tr><td>Math · MapRange</td><td>Add, multiply, power, sine, wrap … · one range mapped onto another</td></tr>
         <tr><td>Oscillator · Cycle</td><td>A wave (sine, square, saw, noise) · a repeating ramp, for X, Y and Z</td></tr>
+        <tr><td>Audio</td><td>How loud a sound file is at each frame: all of it, or its bass, mids and highs. It also plays with the timeline</td></tr>
         <tr><td>Combine · CombineXYZ</td><td>Two signals mixed · one value per part of an XY / XYZ knob</td></tr>
       </table></div>
       <p class="muted">Example: Noise → Sample → MapRange 0–1 to 2–40 → a Blur's exposed size makes the blur breathe. <kbd>Ctrl</kbd><kbd>Z</kbd> / <kbd>Ctrl</kbd><kbd>Y</kbd> undo and redo every edit.</p>
@@ -450,7 +451,7 @@ Welder.app/Contents/MacOS/welder nk     comp.weld -o shot.nk</pre><!--/os-->
     <!-- ============================================================ -->
     <section id="roto">
       <div class="sec-head"><span class="eyebrow">Shapes and strokes</span><h2>Roto, paint &amp; warping</h2></div>
-      <p>Roto (<kbd>O</kbd>) draws mattes and RotoPaint (<kbd>P</kbd>) adds strokes. Open the panel and the viewer shows the classic tool groups down its left edge: click a group for its tool; hold it, right-click it or click its corner arrow for the group's other tools. After you finish a shape it returns to Select.</p>
+      <p>Roto (<kbd>O</kbd>) draws mattes and RotoPaint (<kbd>P</kbd>) adds strokes. Open the panel and the viewer shows the classic tool groups down its left edge: click a group for its tool; hold it, right-click it or click its corner arrow for the group's other tools. After you finish a shape it returns to Select. View a node further down and the shapes and strokes follow the 2D transforms in between (Transform, FourPoint, Tracker, PlanarTracker, Reformat…): draw and adjust them on the picture you see.</p>
       <div class="table-wrap"><table>
         <tr><th>Group</th><th>Key</th><th>Tools</th></tr>
         <tr><td>Select</td><td></td><td><strong>Select All</strong> (points, tangents, feathers, shapes, the transform jack), <strong>Select Splines</strong> (whole shapes), <strong>Select Points</strong>, <strong>Select Feather Points</strong>. <kbd>Ctrl</kbd> breaks a tangent; marquee in empty space</td></tr>

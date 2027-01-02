@@ -4,6 +4,7 @@ AddChannels
 AddMix
 AdjustBBox
 AppendClip
+Audio
 AutoMatch
 Bilateral
 BlackOutside

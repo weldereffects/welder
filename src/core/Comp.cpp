@@ -332,7 +332,7 @@ bool Comp::dependsOn(const Node* n, const Node* upstream) const {
 namespace {
 // Value nodes (nodes/ValueNodes.h) give numbers: they feed exposed knobs and each other, not pixels.
 bool givesValue(const Node* n) {
-    static const std::set<std::string> t = {"Value", "Time", "Math", "MapRange", "CombineXYZ", "Sample", "Oscillator", "Cycle", "Combine"};
+    static const std::set<std::string> t = {"Value", "Time", "Math", "MapRange", "CombineXYZ", "Sample", "Oscillator", "Cycle", "Combine", "Audio"};
     return n && t.count(n->type) > 0;
 }
 }  // namespace

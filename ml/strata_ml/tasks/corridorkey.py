@@ -229,6 +229,11 @@ def write_inputs(ctx, p, src, hint, work):
     return frames, (w, h), first_hint, hint_dir, in_dir
 
 
+def settle(alpha):
+    """Solid is 1 and empty is 0: the model leaves them a rounding step short, flickering between 0.9995 and 1."""
+    return np.where(alpha >= 0.999, np.float32(1), np.where(alpha <= 0.001, np.float32(0), alpha))
+
+
 def exr_flags(cv2):
     """Half float EXR, uncompressed: Welder's frames are half float already, and the plates are read once, by
     CorridorKey on this machine, so compressing them only costs time (OpenCV builds without the compression flag:
@@ -650,6 +655,7 @@ def run_core(ctx, p):
             if full:
                 with big:
                     rgba = restore_detail(rgba, src.rgb(frames[i]))
+            rgba[..., 3] = settle(rgba[..., 3])
             ctx.write_frame("rgba", frames[i], rgba, channels=["R", "G", "B", "A"], dtype=np.float16)
 
         ready = time.time()

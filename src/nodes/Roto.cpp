@@ -216,12 +216,15 @@ Xf transformAt(const json& s, double frame) {
         double kx = num(t, "skew", 0, frame, 0), ky = num(t, "skew", 1, frame, 0);
         double cx = num(t, "center", 0, frame, 0), cy = num(t, "center", 1, frame, 0);
         double cs = std::cos(rot), sn = std::sin(rot);
+        // "aspect": the pixel aspect the turn was made at (as shown, a turned shape keeps its form, #273)
+        const double par = std::clamp(num(t, "aspect", -1, frame, 1), 0.01, 100.0);
         // R * K * S, K = [[1, kx], [ky, 1]] (a shear)
         const double s00 = sx, s01 = kx * sy, s10 = ky * sx, s11 = sy;
         m.a = cs * s00 - sn * s10;
         m.b = cs * s01 - sn * s11;
         m.c = sn * s00 + cs * s10;
         m.d = sn * s01 + cs * s11;
+        m.b /= par, m.c *= par;
         m.tx = tx + cx - (m.a * cx + m.b * cy);
         m.ty = ty + cy - (m.c * cx + m.d * cy);
     }

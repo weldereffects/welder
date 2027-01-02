@@ -276,6 +276,11 @@ class CorridorKeyTask(unittest.TestCase):
         self.assertGreater(float(o[35, 201, 3]), 0.8)
         self.assertLess(float(o[35, 206, 3]), 0.1)
 
+    def test_solid_is_one_and_empty_is_zero(self):
+        a = self.ck.settle(np.array([0.0, 0.0004, 0.002, 0.5, 0.998, 0.99951, 1.0], np.float32))
+        self.assertEqual(a.dtype, np.float32)
+        np.testing.assert_allclose(a, [0, 0, 0.002, 0.5, 0.998, 1, 1], atol=1e-7)
+
     def test_says_where_the_time_went_and_when_the_network_slowed_it(self):
         import unittest.mock as mock
         jd, r = self.run_core("t", [1], [green_plate()])
